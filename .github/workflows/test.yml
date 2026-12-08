@@ -1,0 +1,23 @@
+name: Pay Zone tests
+
+# Runs the automatic tests (dev/test.js) whenever files are uploaded or changed. No internet, about a minute.
+# A red X here means a change altered what the scan or stress test produces; the log says what.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Run the tests
+        run: node dev/test.js
