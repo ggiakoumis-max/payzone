@@ -1,0 +1,80 @@
+// Pay Zone Rules v1.1 (4 Oct 2026): the one copy of the trading rules.
+// Used by the daily scan (engine/scan.js) and the stress test (scan/backtest.js), so the two can never drift apart.
+'use strict';
+
+const RULES = Object.freeze({
+  trendN: 200,   // buy only above the 200-day average
+  entryN: 55,    // ... on a close above the highest high of the previous 55 days
+  atrN: 20,      // average true range (Wilder) length
+  atrM: 3.5,     // trailing stop: best close since buying minus 3.5 x ATR
+  paraX: 1,      // parabolic lock: after +100% in 15 days ...
+  paraM: 2,      // ... the stop tightens to 2 x ATR
+  rsN: 50,       // beating Bitcoin: coin price in BTC above its own 50-day average
+  coreN: 150,    // Bitcoin core: hold Bitcoin above its 150-day average, cash below
+  safetyK: 2,    // Bybit safety stop-loss sits 2 x ATR below the exit stop
+  cost: 0.002,   // trading cost per side (fee + slippage)
+  maxPicks: 8,   // up to 8 picks ...
+  risk: 0.015,   // ... each sized so its stop loses 1.5% of the account (max 40% in one coin)
+  maxWeight: 0.4,
+  maxRisk: 0.35, // ignore setups whose stop is more than 35% away
+  pickTop: 50    // picks only from the 50 most-traded coins (30-day volume)
+});
+
+const DAY = 864e5;
+
+// Indicators for one coin. d = { t: [ms open times], h, l, c } (completed daily candles, oldest first).
+// btcClose(t) returns Bitcoin's close for the same day, or undefined.
+function indicators(d, btcClose, isBtc, P = RULES) {
+  const N = d.c.length, C = d.c, H = d.h, L = d.l;
+  const sma = Array(N).fill(null), sma150 = Array(N).fill(null), atr = Array(N).fill(null);
+  let s = 0, s2 = 0;
+  for (let i = 0; i < N; i++) {
+    s += C[i]; if (i >= P.trendN) s -= C[i - P.trendN]; if (i >= P.trendN - 1) sma[i] = s / P.trendN;
+    s2 += C[i]; if (i >= P.coreN) s2 -= C[i - P.coreN]; if (i >= P.coreN - 1) sma150[i] = s2 / P.coreN;
+  }
+  const tr = C.map((x, i) => i ? Math.max(H[i] - L[i], Math.abs(H[i] - C[i - 1]), Math.abs(L[i] - C[i - 1])) : H[i] - L[i]);
+  let a = null;
+  for (let i = 0; i < N; i++) {
+    if (i === P.atrN - 1) a = tr.slice(0, P.atrN).reduce((x, y) => x + y) / P.atrN;
+    else if (i >= P.atrN) a = (a * (P.atrN - 1) + tr[i]) / P.atrN;
+    atr[i] = a;
+  }
+  // beating Bitcoin; a missing Bitcoin day restarts the 50-day window. Bitcoin itself always passes.
+  const rsOk = Array(N).fill(!!isBtc), rsVs = Array(N).fill(null);
+  if (!isBtc) {
+    const q = []; let sum = 0;
+    for (let i = 0; i < N; i++) {
+      const b = btcClose(d.t[i]); if (!b) { q.length = 0; sum = 0; continue; }
+      const r = C[i] / b; q.push(r); sum += r; if (q.length > P.rsN) sum -= q.shift();
+      if (q.length === P.rsN) { rsVs[i] = r / (sum / P.rsN) - 1; rsOk[i] = rsVs[i] > 0; }
+    }
+  }
+  return { sma, sma150, atr, rsOk, rsVs };
+}
+
+// Walk one coin's history through the buy and sell rules.
+// Returns every trade { ei, xi, entry, risk, peak, exit } (xi/exit null while open) and the open position, if any.
+// useRS false = the same rules without the beat-Bitcoin filter (for comparisons).
+function walk(d, ind, P = RULES, useRS = true) {
+  const N = d.c.length, C = d.c, H = d.h;
+  const trades = [];
+  let pos = null;
+  for (let i = P.trendN; i < N; i++) {
+    let hh = -Infinity;
+    for (let k = i - P.entryN; k < i; k++) hh = Math.max(hh, H[k]);
+    if (pos) {
+      pos.peak = Math.max(pos.peak, C[i]);
+      if (P.paraX && i >= 15 && C[i] / C[i - 15] >= 1 + P.paraX) pos.m = P.paraM;
+      pos.stop = Math.max(pos.stop, pos.peak - pos.m * ind.atr[i]);
+      if (C[i] < pos.stop) { const t = trades[trades.length - 1]; t.xi = i; t.exit = C[i]; t.peak = pos.peak; pos = null; }
+    } else if (C[i] > ind.sma[i] && C[i] > hh && (!useRS || ind.rsOk[i])) {
+      const stop = C[i] - P.atrM * ind.atr[i];
+      pos = { ei: i, entry: C[i], peak: C[i], stop, m: P.atrM };
+      trades.push({ ei: i, xi: null, entry: C[i], risk: (C[i] - stop) / C[i], peak: C[i], exit: null });
+    }
+  }
+  if (pos) trades[trades.length - 1].peak = pos.peak;
+  return { trades, open: pos };
+}
+
+module.exports = { RULES, DAY, indicators, walk };

@@ -1,0 +1,227 @@
+// Pay Zone daily scan (Rules v1.1). Pure calculation: the caller supplies the data sources.
+//   scan(top, { list, bybit, klines }) -> the scan result written to site/data/scan.json
+//   list(top)     -> coins by market cap [{ id, symbol, name, tags, market_cap_rank, market_cap, current_price,
+//                     price_change_percentage_24h, price_change_percentage_7d_in_currency }]
+//   bybit         -> array of coin symbols with a USDT spot pair on Bybit, or null if unknown
+//   klines(sym)   -> Binance-format daily candles [openTime, open, high, low, close, vol, closeTime, quoteVol], or null
+// History: v18 standalone runner; v19 (Dec 2026) shares engine/rules.js with the stress test and drops unused code paths.
+'use strict';
+const { RULES: P, DAY, indicators, walk } = require('./rules');
+
+const ENGINE = 19;
+const LIVE0 = Date.UTC(2026, 9, 1); // Live record start: a model $1,000 on these rules from 1 Oct 2026
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const rd = (x, n = 4) => x == null ? null : +(+x).toPrecision(n);
+const day = t => new Date(t).toISOString().slice(0, 10);
+
+// Left out of the universe: stablecoins, wrapped/staked/bridged copies, tokenised gold and similar
+const STABLE = new Set('USDT USDC DAI USDS USDE USD1 USDG PYUSD RLUSD USYC USDY BUIDL FDUSD TUSD USDP GUSD FRAX LUSD USDD USD0 USDX EURC EURT SUSDE SUSDS BFUSD USDF USDTB USR DEUSD CRVUSD GHO USDB USDL USTB OUSG USX'.split(' '));
+const BADNAME = /wrapped|staked|bridged|restaked|liquid stak|tokeni[sz]ed|treasur|heloc|gold|stable|\busd\b|dollar|euro|mapped|binance-peg|ondo us|\beur/i;
+const excluded = c => STABLE.has(c.symbol.toUpperCase()) || BADNAME.test(c.name) || (c.tags || []).includes('stablecoin') ||
+  (Math.abs((c.current_price || 0) - 1) < 0.03 && Math.abs(c.price_change_percentage_24h || 0) < 1) ||
+  /^(W|ST|WST|CB|WE|R|EZ|M|JITO|B|LS|OS)?(BTC|ETH|SOL)$/.test(c.symbol.toUpperCase()) && !['BTC', 'ETH', 'SOL'].includes(c.symbol.toUpperCase());
+
+// Daily candles for one coin, or the reason there are none
+async function history(c, klines) {
+  let k = null;
+  try { k = await klines(c.symbol.toUpperCase()); } catch (e) { k = null; }
+  if (!Array.isArray(k) || !k.length) return { why: 'not on Binance' };
+  const now = Date.now(), done = k.filter(x => x[6] < now); // completed candles only
+  // the same ticker can be a different coin on Binance: require the price within 10% of the market-cap list
+  if (Math.abs(+k[k.length - 1][4] / c.current_price - 1) >= 0.1) return { why: 'different coin on Binance' };
+  if (done.length < 220) return { why: 'less than 220 days of history' };
+  return { src: 'binance', t: done.map(x => x[0]), h: done.map(x => +x[2]), l: done.map(x => +x[3]), c: done.map(x => +x[4]), v: done.map(x => +x[7]) };
+}
+
+// The rules applied to one coin: today's status, levels and its full trade record
+function run(d, btcMap, isBtc, noRS) {
+  const N = d.c.length, C = d.c, H = d.h;
+  if (N < P.trendN + 20) return null;
+  const ind = indicators(d, t => btcMap && btcMap.get(Math.floor(t / DAY)), isBtc || !!noRS);
+  if (!isBtc && !btcMap && !noRS) ind.rsOk.fill(false);
+  const { trades, open } = walk(d, ind, P, true);
+  const { sma, sma150, atr, rsOk, rsVs } = ind;
+  const S = P.trendN, i = N - 1, px = C[i];
+
+  // system equity on this coin alone (backtest column), same order of operations as before v19
+  const heldFrom = new Map(), entryAt = new Set(), exitAt = new Set();
+  trades.forEach(t => { entryAt.add(t.ei); if (t.xi != null) exitAt.add(t.xi); });
+  let eq = 1, pk = 1, mdd = 0, held = false;
+  for (let k = S; k < N; k++) {
+    if (held) eq *= C[k] / C[k - 1];
+    if (exitAt.has(k)) { eq *= 1 - P.cost; held = false; }
+    else if (entryAt.has(k)) { eq *= 1 - P.cost; held = true; }
+    pk = Math.max(pk, eq); mdd = Math.min(mdd, eq / pk - 1);
+  }
+  const closed = trades.filter(t => t.xi != null);
+  const wins = closed.filter(t => t.exit > t.entry).length;
+  const tl = closed.map(t => ({ t: d.t[t.ei], risk: t.risk, ret: (t.exit / t.entry) * (1 - P.cost) * (1 - P.cost) - 1, mfe: t.peak / t.entry - 1 }));
+  const trs = trades.map(t => ({ et: d.t[t.ei], ep: t.entry, risk: t.risk, xt: t.xi != null ? d.t[t.xi] : null, xp: t.xi != null ? t.exit : null }));
+  const last = trades[trades.length - 1];
+  const lastSigI = last ? (last.xi != null ? last.xi : last.ei) : -1;
+  const lastExit = closed[closed.length - 1];
+  const fresh = lastSigI === i;
+  const sellNow = fresh && last && last.xi === i;
+  let nextHH = -Infinity;
+  for (let k = i - P.entryN + 1; k <= i; k++) nextHH = Math.max(nextHH, H[k]);
+  const stopNow = open ? Math.max(open.stop, open.peak - open.m * atr[i]) : null;
+  return {
+    asOf: day(d.t[i]), px, days: N,
+    trend: px > sma[i], vs200: px / sma[i] - 1, gc: null,
+    status: open ? (fresh ? 'buy' : 'in') : (sellNow ? 'sell' : 'out'),
+    sellWhy: sellNow ? 'stop' : null,
+    sellRet: sellNow ? last.exit / last.entry - 1 : null,
+    entryDate: open ? day(d.t[open.ei]) : null, entryPx: open ? open.entry : null,
+    stop: stopNow, tight: !!open && open.m !== P.atrM,
+    safety: open ? stopNow - P.safetyK * atr[i] : null, // Bybit stop-loss: safety net below the close-based stop
+    rs: rsOk[i], rsVs: rsVs[i], lastExit: lastExit ? day(d.t[lastExit.xi]) : null, lastExitRet: lastExit ? lastExit.exit / lastExit.entry - 1 : null,
+    exitLow: null,
+    trigger: open ? null : nextHH,          // a close above this (and above the 200-day, beating Bitcoin) = buy
+    sma200: sma[i], sma150: sma150[i],
+    atrPct: atr[i] / px,
+    mom90: N > 90 ? px / C[i - 90] - 1 : null,
+    atrNow: atr[i], barsIn: open ? i - open.ei : null, tl,
+    trs: trs.filter(x => x.et >= LIVE0 - DAY * 400 && (x.xt == null || x.xt >= LIVE0)),
+    qv30: d.v ? d.v.slice(-30).reduce((a, b) => a + b, 0) / Math.min(30, d.v.length) : null,
+    rec: (() => { const o = { t: [], c: [], s150: [], s200: [], m90: [], v200: [] }; for (let k = 0; k < N; k++) if (d.t[k] >= LIVE0) { o.t.push(d.t[k]); o.c.push(C[k]); o.s150.push(sma150[k]); o.s200.push(sma[k]); o.m90.push(k >= 90 ? C[k] / C[k - 90] - 1 : null); o.v200.push(C[k] / sma[k] - 1); } return o; })(),
+    momT: C.map((x, k) => k >= 90 ? [d.t[k], x / C[k - 90] - 1] : null).filter(Boolean),
+    bt: { from: day(d.t[S]), sys: eq, hold: px / C[S], dd: mdd, trades: closed.length, win: closed.length ? wins / closed.length : null }
+  };
+}
+
+// How past signals worked out, pooled
+function summarise(a) {
+  if (!a.length) return { n: 0 };
+  const w = a.filter(x => x.ret > 0), l = a.filter(x => x.ret <= 0);
+  const avg = v => v.length ? v.reduce((s, x) => s + x.ret, 0) / v.length : null;
+  const reach = k => a.filter(x => x.mfe >= k * x.risk).length / a.length;
+  return { n: a.length, win: rd(w.length / a.length, 3), r1: rd(reach(1), 3), r2: rd(reach(2), 3), r3: rd(reach(3), 3),
+    avgWin: rd(avg(w), 3), avgLoss: rd(avg(l), 3), avgRet: rd(avg(a), 3) };
+}
+
+// Live record: a model $1,000 following the rules from LIVE0, replayed from today's data
+function liveRecord(rows, btcMap) {
+  const btc = rows.find(r => r.sym === 'BTC'); if (!btc || !btc.rec.t.length) return null;
+  const days = btc.rec.t, cost = P.cost, risk = P.risk;
+  const elig = rows.filter(r => r.pickable);
+  elig.forEach(r => { try { const r2 = run(r._d, btcMap, false, true); r.trsNoRS = r2 ? r2.trs : []; } catch (e) { r.trsNoRS = []; } });
+  const pxOn = (r, t) => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.c[i] : null; };
+  const pctArr = (arr, v) => arr.filter(x => x != null && x < v).length / Math.max(1, arr.filter(x => x != null).length - 1);
+  function sim(key, withPicks) {
+    const T = []; if (withPicks) elig.forEach(r => (r[key] || []).forEach(tr => { if (tr.et >= LIVE0) T.push(Object.assign({ sym: r.sym, row: r }, tr)); }));
+    let idle = 1000, parked = false; const pos = [], eq = [], closed = [];
+    days.forEach((t, di) => {
+      const bc = btc.rec.c[di];
+      if (parked && di) idle *= bc / btc.rec.c[di - 1];
+      if (!parked) idle += idle * 0.04 / 365;
+      const coreUp = bc > btc.rec.s150[di]; if (coreUp !== parked) { idle *= 1 - cost; parked = coreUp; }
+      for (let k = pos.length - 1; k >= 0; k--) { const p = pos[k]; if (p.tr.xt === t) { let v = p.q * p.tr.xp * (1 - cost); if (parked) v *= 1 - cost; idle += v;
+        closed.push({ sym: p.tr.sym, in: day(p.tr.et), out: day(t), ret: rd(p.tr.xp / p.tr.ep * (1 - cost) * (1 - cost) - 1, 3), usd: Math.round(v - p.cost) }); pos.splice(k, 1); } }
+      let val = idle; pos.forEach(p => { const c = pxOn(p.tr.row, t); if (c != null) p.last = c; val += p.q * p.last; });
+      if (bc > btc.rec.s200[di]) {
+        const cand = T.filter(tr => tr.et === t); const ms = rows.map(r => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.m90[i] : null; }), vs = rows.map(r => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.v200[i] : null; });
+        cand.forEach(tr => { const i = tr.row.rec.t.indexOf(t); tr.sc = 0.6 * pctArr(ms, tr.row.rec.m90[i]) + 0.2 * pctArr(vs, tr.row.rec.v200[i]); });
+        cand.sort((a, b) => b.sc - a.sc).forEach(tr => { if (pos.length >= P.maxPicks || pos.some(p => p.tr.sym === tr.sym)) return;
+          const amt = Math.min(val * Math.min(P.maxWeight, risk / tr.risk), idle); if (amt < 1) return; idle -= amt; let net = amt * (1 - cost); if (parked) net *= 1 - cost;
+          pos.push({ tr, q: net / tr.ep, last: tr.ep, cost: amt }); });
+      }
+      let v2 = idle; pos.forEach(p => v2 += p.q * p.last); eq.push(Math.round(v2 * 100) / 100);
+    });
+    return { eq, closed, open: pos.map(p => ({ sym: p.tr.sym, in: day(p.tr.et), entry: rd(p.tr.ep, 6), now: rd(p.last, 6), ret: rd(p.last / p.tr.ep - 1, 3), usd: Math.round(p.q * p.last - p.cost) })), inBtc: parked };
+  }
+  const main = sim('trs', true), noRS = sim('trsNoRS', true), core = sim('trs', false);
+  return { start: day(LIVE0), rules: 'v1.1', days: days.map(day), eq: main.eq, btc: btc.rec.c.map(c => Math.round(1000 * c / btc.rec.c[0] * 100) / 100), core: core.eq, noRS: noRS.eq,
+    closed: main.closed, open: main.open, inBtc: main.inBtc };
+}
+
+async function scan(TOP, opts) {
+  const list = await opts.list(TOP);
+  const skipped = list.slice(0, 80).filter(excluded).map(c => c.symbol.toUpperCase());
+  const uni = list.filter(c => !excluded(c)).slice(0, TOP);
+  const bybit = opts.bybit ? new Set(opts.bybit) : null;
+
+  // 1. price history
+  const rows = [], failed = [], hist = [];
+  for (const c of uni) {
+    try { hist.push([c, await history(c, opts.klines)]); } catch (e) { failed.push({ sym: c.symbol.toUpperCase(), why: String(e).slice(0, 80) }); }
+    await sleep(opts.pause == null ? 120 : opts.pause);
+  }
+  const bh = hist.find(([c, d]) => c.symbol.toUpperCase() === 'BTC' && d.src);
+  const btcMap = bh ? new Map(bh[1].t.map((t, i) => [Math.floor(t / DAY), bh[1].c[i]])) : null;
+
+  // 2. the rules on every coin
+  hist.forEach(([c, d]) => {
+    const sym = c.symbol.toUpperCase();
+    if (!d.src) { failed.push({ sym, why: d.why }); return; }
+    try {
+      const r = run(d, btcMap, sym === 'BTC');
+      if (!r) { failed.push({ sym, why: 'less than 220 days of history' }); return; }
+      rows.push(Object.assign({ sym, name: c.name, rank: c.market_cap_rank, mcap: c.market_cap, chg7d: (c.price_change_percentage_7d_in_currency || 0) / 100, src: d.src, uniIdx: uni.indexOf(c), _d: d }, r));
+    } catch (e) { failed.push({ sym, why: String(e).slice(0, 80) }); }
+  });
+  // pick-eligible = the 50 most-traded coins (30-day volume), as in the backtest, and on Bybit spot
+  rows.filter(r => r.qv30 != null).sort((a, b) => b.qv30 - a.qv30).forEach((r, i) => r.volRank = i + 1);
+  rows.forEach(r => { r.pickable = r.sym !== 'BTC' && r.volRank != null && r.volRank <= P.pickTop && (!bybit || bybit.has(r.sym)); });
+  [...rows].filter(r => r.mom90 != null).sort((a, b) => b.mom90 - a.mom90).forEach((r, i) => r.momRank = i + 1);
+
+  // 3. past signals, pooled by momentum tier and by volatility (similar coins)
+  const byT = new Map();
+  rows.forEach(r => r.momT.forEach(([t, m]) => { if (!byT.has(t)) byT.set(t, []); byT.get(t).push(m); }));
+  const pctAt = (t, m) => { const a = byT.get(t); if (!a || a.length < 10) return null; return a.filter(x => x < m).length / (a.length - 1 || 1); };
+  const tier = p => p >= 0.8 ? 'top' : p >= 0.5 ? 'upper' : 'lower';
+  const pool = { top: [], upper: [], lower: [], all: [] };
+  rows.forEach(r => r.tl.forEach(tr => {
+    const mt = r.momT.find(x => x[0] === tr.t); if (!mt) return;
+    const p = pctAt(tr.t, mt[1]); if (p == null) return;
+    pool[tier(p)].push(tr); pool.all.push(tr);
+  }));
+  const stats = { top: summarise(pool.top), upper: summarise(pool.upper), lower: summarise(pool.lower), all: summarise(pool.all) };
+  // similar coins = same daily swing at entry (risk = 3.5 x ATR / price); cuts at 5.7% and 7.3% a day (terciles of the backtest trades)
+  const volTier = rk => rk == null || !(rk > 0) ? null : rk < 0.2 ? 'low' : rk < 0.255 ? 'mid' : 'high';
+  const vpool = { low: [], mid: [], high: [] };
+  rows.forEach(r => r.tl.forEach(tr => { const k = volTier(tr.risk); if (k) vpool[k].push(tr); }));
+  stats.vol = { low: summarise(vpool.low), mid: summarise(vpool.mid), high: summarise(vpool.high) };
+  rows.forEach(r => { r.own = Object.assign(summarise(r.tl), { since: r.bt.from }); });
+
+  // 4. picks: fresh or near-trigger setups, ranked by momentum, trend and closeness to entry
+  const pctNow = (arr, v) => arr.filter(x => x < v).length / Math.max(1, arr.length - 1);
+  const moms = rows.filter(r => r.mom90 != null).map(r => r.mom90), trends = rows.map(r => r.vs200);
+  const cands = [];
+  rows.forEach(r => {
+    if (!r.trend || r.mom90 == null || !r.pickable) return;
+    let type = null, entry, stop, dist = 0;
+    if (r.status === 'buy') { type = 'buy'; entry = r.px; stop = r.stop; }
+    else if (r.status === 'in' && r.barsIn <= 5 && r.px / r.entryPx - 1 <= 0.05) { type = 'recent'; entry = r.px; stop = r.stop; }
+    else if (r.status === 'out' && r.rs && r.trigger / r.px - 1 <= 0.08) { type = 'pending'; entry = r.trigger; stop = r.trigger - P.atrM * r.atrNow; dist = r.trigger / r.px - 1; }
+    if (!type) return;
+    const risk = (entry - stop) / entry; if (!(risk > 0 && risk <= P.maxRisk)) return;
+    const mp = pctNow(moms, r.mom90), tp = pctNow(trends, r.vs200), close = type === 'pending' ? 1 - dist / 0.08 : 1;
+    const score = Math.round(100 * (0.6 * mp + 0.2 * tp + 0.2 * close));
+    cands.push({ sym: r.sym, name: r.name, type, px: rd(r.px, 6), entry: rd(entry, 6), stop: rd(stop, 6), risk: rd(risk, 3), dist: rd(dist, 3),
+      safety: rd(stop - P.safetyK * r.atrNow, 6), rsVs: rd(r.rsVs, 3), score, momPct: rd(mp, 2), mom90: rd(r.mom90, 3), vs200: rd(r.vs200, 3),
+      tier: tier(mp), odds: stats[tier(mp)], vol: volTier(risk), peer: volTier(risk) ? stats.vol[volTier(risk)] : null,
+      coin: { trades: r.tl.length, wins: r.tl.filter(x => x.ret > 0).length }, own: r.own, entryDate: r.entryDate });
+  });
+  // market: no new picks while Bitcoin is below its 200-day average; the core holds Bitcoin above its 150-day average
+  const btcRow = rows.find(r => r.sym === 'BTC');
+  const market = { btcUp: btcRow ? btcRow.trend : null, btcVs200: btcRow ? rd(btcRow.vs200, 3) : null, btcPx: btcRow ? rd(btcRow.px, 6) : null, sma200: btcRow ? rd(btcRow.sma200, 6) : null,
+    coreUp: btcRow && btcRow.sma150 ? btcRow.px > btcRow.sma150 : null, sma150: btcRow ? rd(btcRow.sma150, 6) : null };
+  const ranked = cands.sort((a, b) => b.score - a.score).slice(0, P.maxPicks);
+  const picks = market.btcUp === false ? [] : ranked;
+  const watch = market.btcUp === false ? ranked.map(k => k.sym) : [];
+
+  let live; try { live = liveRecord(rows, btcMap); } catch (e) { live = { error: String(e).slice(0, 120) }; }
+  const coins = rows.map(r => ({
+    sym: r.sym, name: r.name, rank: r.rank, mcap: Math.round(r.mcap), px: rd(r.px, 6), chg7d: rd(r.chg7d, 3), src: r.src, days: r.days, asOf: r.asOf,
+    trend: r.trend, gc: r.gc, vs200: rd(r.vs200, 3), status: r.status, sellWhy: r.sellWhy, sellRet: rd(r.sellRet, 3),
+    entryDate: r.entryDate, entryPx: rd(r.entryPx, 6), stop: rd(r.stop, 6), exitLow: rd(r.exitLow, 6), trigger: rd(r.trigger, 6),
+    safety: rd(r.safety, 6), rs: r.rs, rsVs: rd(r.rsVs, 3), lastExit: r.lastExit, lastExitRet: rd(r.lastExitRet, 3), top50: !!(r.volRank && r.volRank <= P.pickTop), volRank: r.volRank || null,
+    atrPct: rd(r.atrPct, 3), mom90: rd(r.mom90, 3), momRank: r.momRank || null, tight: r.tight || false,
+    bybit: bybit ? bybit.has(r.sym) : null, trailPct: r.stop != null ? rd((r.px - r.stop) / r.px, 3) : null,
+    bt: { from: r.bt.from, sys: rd(r.bt.sys, 3), hold: rd(r.bt.hold, 3), dd: rd(r.bt.dd, 3), trades: r.bt.trades, win: rd(r.bt.win, 2) },
+    own: r.own
+  }));
+  return { ranAt: new Date().toISOString(), rules: 'Pay Zone v1.1', engine: ENGINE, live, top: TOP, count: coins.length, skipped, failed, market, picks, watch, stats, exchange: bybit ? 'Bybit spot' : null, coins };
+}
+
+module.exports = { scan, run, excluded, ENGINE, LIVE0 };
