@@ -7,6 +7,8 @@
 //   RESEND_KEY  Resend API key                           - email alert (optional)
 //   EMAIL_TO    address for the email alert              - email alert (optional)
 //   SITE_URL    address of the Pay Zone page             - link in the alert (optional)
+//   MY_TRADES   your open trades, copied from the page   - trade alerts (optional)
+//   ACCOUNT     your account size in USD, e.g. 5000      - pick sizes in the alert (optional, default 1000)
 //   FORCE=1     run even if today's scan is already done
 'use strict';
 const fs = require('fs'), path = require('path');
@@ -116,8 +118,14 @@ async function bybitList() {
     picks: scan.picks.map(k => k.sym), btcUp: scan.market.btcUp, coreUp: scan.market.coreUp, live: scan.live && scan.live.eq ? scan.live.eq[scan.live.eq.length - 1] : null });
   fs.writeFileSync(HIST, JSON.stringify(hist.slice(-400)));
 
-  const { text, html, subject } = buildAlert(scan, prev, process.env.SITE_URL);
-  console.log('\n' + text + '\n');
+  let mine = null;
+  if (process.env.MY_TRADES) { try { mine = JSON.parse(process.env.MY_TRADES); log('Your trades:', Array.isArray(mine) ? mine.length : 0); } catch (e) { log('MY_TRADES is not valid, so your trades were skipped. Copy it again from the page.'); } }
+  const account = +String(process.env.ACCOUNT || '').replace(/[^0-9.]/g, '') || 0;
+  const brisbaneDay = new Date(Date.now() + 10 * 3600e3).getUTCDay(); // 1 = Monday
+  const { text, html, subject, quiet } = buildAlert(scan, prev, process.env.SITE_URL, mine, { account, full: !!process.env.FORCE || brisbaneDay === 1 });
+  // this log is public: never print your trades or account size
+  if (mine || account) log(`Alert built (${quiet ? 'quiet day' : 'full summary'}, ${text.split('\n').length} lines). Not printed here because it includes your trades or account size.`);
+  else console.log('\n' + text + '\n');
   const sent = await Promise.allSettled([sendTelegram(text), sendEmail(subject, text, html)]);
   sent.forEach((r, i) => log(['Telegram', 'Email'][i] + ':', r.status === 'fulfilled' ? r.value : 'FAILED ' + r.reason));
 })().catch(async e => { console.error(e); await sendTelegram('Pay Zone scan FAILED: ' + String(e).slice(0, 200) + '. The page still shows the previous scan.').catch(() => {}); process.exitCode = 1; });
