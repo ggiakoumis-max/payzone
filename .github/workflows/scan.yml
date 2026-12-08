@@ -3,8 +3,13 @@ name: Pay Zone daily scan
 on:
   schedule:
     - cron: '7 0 * * *'    # 10:07 am Brisbane, just after the daily close
-    - cron: '37 1 * * *'   # retry 11:37 am (skips itself if the first run worked)
-    - cron: '7 4 * * *'    # retry 2:07 pm
+    # GitHub runs schedules "best effort" and sometimes drops them, so there are
+    # several retries; each one stops in seconds if today's scan is already done.
+    - cron: '43 0 * * *'   # 10:43 am
+    - cron: '37 1 * * *'   # 11:37 am
+    - cron: '19 2 * * *'   # 12:19 pm
+    - cron: '7 4 * * *'    # 2:07 pm
+    - cron: '31 6 * * *'   # 4:31 pm
   workflow_dispatch:       # "Run workflow" button in the Actions tab (works from the GitHub phone app)
     inputs:
       force:
@@ -38,6 +43,8 @@ jobs:
           RESEND_KEY: ${{ secrets.RESEND_KEY }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
           SITE_URL: ${{ vars.SITE_URL }}
+          MY_TRADES: ${{ secrets.MY_TRADES }}
+          ACCOUNT: ${{ secrets.ACCOUNT }}
           FORCE: ${{ github.event.inputs.force == 'true' && '1' || '' }}
         run: node scan/run.js
       - name: Save the results (the page updates from these files)

@@ -1,0 +1,51 @@
+name: Pay Zone stress test
+
+# Rebuilds the backtest from Binance data (delisted coins included) and checks every year,
+# nearby settings and a tune-then-test split. Results show on the page under Details → Stress test.
+on:
+  workflow_dispatch:          # "Run workflow" button in the Actions tab
+  schedule:
+    - cron: '23 5 1 * *'      # 1st of every month, 3:23 pm Brisbane
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: payzone-scan         # never at the same time as the daily scan
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Run the stress test
+        run: node scan/backtest.js
+      - name: Save the results
+        run: |
+          git config user.name "Pay Zone scan"
+          git config user.email "payzone-scan@users.noreply.github.com"
+          git add site/data/robust.json
+          if git diff --cached --quiet; then echo "No changes"; else git commit -m "Stress test $(date -u +%Y-%m-%d)" && git pull --rebase && git push; fi
+
+  deploy:
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4
