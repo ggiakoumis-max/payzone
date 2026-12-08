@@ -38,6 +38,9 @@ function tradeLines(scan, prev, mine) {
 function buildAlert(scan, prev, siteUrl, mine, opts) {
   opts = opts || {};
   const acct = opts.account > 0 ? opts.account : 1000;
+  // PLAN (since 8 Dec 2026, after the first stress test): 'core' = the Bitcoin core is the plan and coin picks are optional,
+  // sized at 1% risk. 'picks' = the original v1.1 plan with picks at 1.5% risk. Set with the GitHub variable PLAN.
+  const core = opts.plan !== 'picks', riskK = core ? 0.01 : 0.015;
   const M = scan.market || {}, P = M.btcUp === false ? [] : (scan.picks || []), c = scan.coins || [];
   const btc = c.find(x => x.sym === 'BTC'), L = [];
   const pm = prev && prev.market;
@@ -46,25 +49,26 @@ function buildAlert(scan, prev, siteUrl, mine, opts) {
   const TL = tradeLines(scan, prev, mine);
   if (TL.length) L.push('YOUR TRADES', ...TL, '');
   L.push(`📅 ${day(btc.asOf)} daily close · ${c.filter(x => x.trend).length}/${c.length} coins in uptrend`);
-  L.push(`${M.coreUp ? '🟢 Bitcoin core: HOLD' : '🟡 Bitcoin core: CASH (Bybit Earn)'} · BTC ${price(M.btcPx)} vs 150-day ${price(M.sma150)}`);
+  L.push(`${core ? 'THE PLAN · ' : ''}${M.coreUp ? '🟢 Bitcoin core: HOLD' : '🟡 Bitcoin core: CASH (Bybit Earn)'} · BTC ${price(M.btcPx)} vs 150-day ${price(M.sma150)}`);
+  if (core) L.push(M.coreUp ? `Hold Bitcoin. Move to cash if a daily close is below ${price(M.sma150)}.` : `Hold USDT in Bybit Earn. Buy Bitcoin back if a daily close is above ${price(M.sma150)}.`);
   if (M.btcUp === false) {
-    L.push('No new picks today.' + ((scan.watch || []).length ? ' Watching: ' + scan.watch.join(', ') + '.' : '') + ' Open positions follow their own stops.');
+    L.push((core ? 'No optional picks today' : 'No new picks today') + ' (Bitcoin below its 200-day average).' + ((scan.watch || []).length ? ' Watching: ' + scan.watch.join(', ') + '.' : '') + ' Open positions follow their own stops.');
   } else if (!P.length) {
-    L.push('No picks today.');
+    L.push(core ? 'No optional picks today.' : 'No picks today.');
   } else {
-    L.push('', `TOP PICKS (1.5% risk, ${usd(acct)} account):`);
+    L.push('', core ? `OPTIONAL PICKS · higher risk, not part of the plan (if you take any: 1% risk, ${usd(acct)} account):` : `TOP PICKS (1.5% risk, ${usd(acct)} account):`);
     let left = acct;
-    P.forEach((k, i) => { const amt = Math.max(0, Math.min(0.4 * acct, 0.015 * acct / k.risk, left)); left -= amt;
+    P.forEach((k, i) => { const amt = Math.max(0, Math.min(0.4 * acct, riskK * acct / k.risk, left)); left -= amt;
       const win = (k.peer && k.peer.win != null ? k.peer.win : (scan.stats.all || {}).win);
       L.push(`${i + 1}. ${k.sym}: ${k.type === 'pending' ? 'wait, buy above ' + price(k.entry) : 'buy now ~' + price(k.entry)} · exit stop ${price(k.stop)} (${pct(-k.risk)}) · Bybit safety ${price(k.safety)} · similar coins win ${Math.round(win * 100)}% · ${usd(amt)}`);
       const src = k.peer && k.peer.n >= 30 && k.peer.r1 != null ? k.peer : (scan.stats || {}).all || {};
       if (k.risk > 0) L.push(`   milestones (guide, not sell orders): ${[1, 2, 3].map(n => `+${n}R ${price(k.entry * (1 + n * k.risk))}${src['r' + n] != null ? ` (${Math.round(src['r' + n] * 100)}%)` : ''}`).join(' · ')}`); });
-    L.push(`${M.coreUp ? 'Bitcoin core' : 'Cash in Bybit Earn'}: ${usd(left)}`);
+    L.push(core ? `Anything not in optional picks stays in the Bitcoin core plan.` : `${M.coreUp ? 'Bitcoin core' : 'Cash in Bybit Earn'}: ${usd(left)}`);
   }
   const sells = c.filter(x => x.status === 'sell' && x.top50);
   if (sells.length) L.push('', 'Exits today: ' + sells.map(x => `${x.sym} ${pct(x.sellRet)}`).join(', ') + '. If you hold any, sell on Bybit.');
   const lv = scan.live;
-  if (lv && lv.eq && lv.eq.length) { const e = a => usd(a[a.length - 1]); L.push('', `📈 Live record since ${day(lv.start)}: ${e(lv.eq)} vs Bitcoin core ${e(lv.core)} · Bitcoin ${e(lv.btc)}`); }
+  if (lv && lv.eq && lv.eq.length) { const e = a => usd(a[a.length - 1]); L.push('', core ? `📈 Live record since ${day(lv.start)} ($1,000): Bitcoin core plan ${e(lv.core)} · with picks ${e(lv.eq)} · Bitcoin ${e(lv.btc)}` : `📈 Live record since ${day(lv.start)}: ${e(lv.eq)} vs Bitcoin core ${e(lv.core)} · Bitcoin ${e(lv.btc)}`); }
   L.push('', (siteUrl ? `Full page: ${siteUrl}\n` : '') + 'Past results, educational only, not financial advice.');
   const text = `PAY ZONE · ${day(btc.asOf)}\n` + L.join('\n');
   const html = `<div style="font-family:-apple-system,Segoe UI,sans-serif;font-size:15px;line-height:1.5;color:#131722">${text.split('\n').map(x => x ? x.replace(/&/g, '&amp;').replace(/</g, '&lt;') : '&nbsp;').join('<br>')}</div>`;
@@ -79,7 +83,7 @@ function buildAlert(scan, prev, siteUrl, mine, opts) {
     const holdN = TL.filter(x => x.startsWith('🟢')).length, otherN = TL.length - holdN;
     const q = [`PAY ZONE · ${day(btc.asOf)} · ✅ no action today`,
       `${M.coreUp ? '🟢 Bitcoin core: HOLD' : '🟡 Bitcoin core: CASH (Bybit Earn)'} · BTC ${price(M.btcPx)} (150-day ${price(M.sma150)})`,
-      M.btcUp === false ? `No new picks while Bitcoin is below its 200-day average (${price(M.sma200)}).` : P.length ? `Picks unchanged: ${P.map(k => k.sym).join(', ')}.` : 'No picks today.'];
+      M.btcUp === false ? `No ${core ? 'optional ' : 'new '}picks while Bitcoin is below its 200-day average (${price(M.sma200)}).` : P.length ? `${core ? 'Optional picks' : 'Picks'} unchanged: ${P.map(k => k.sym).join(', ')}.` : `No ${core ? 'optional ' : ''}picks today.`];
     if (TL.length) q.push(`Your trades: ${holdN ? holdN + ' on hold' : ''}${holdN && otherN ? ', ' : ''}${otherN ? otherN + ' to check on the page' : ''}.`);
     q.push(`Full summary on Mondays${siteUrl ? ' · ' + siteUrl : ''}`);
     const qt = q.join('\n');

@@ -9,6 +9,7 @@
 //   SITE_URL    address of the Pay Zone page             - link in the alert (optional)
 //   MY_TRADES   your open trades, copied from the page   - trade alerts (optional)
 //   ACCOUNT     your account size in USD, e.g. 5000      - pick sizes in the alert (optional, default 1000)
+//   PLAN        'core' (default): Bitcoin core is the plan, picks optional · 'picks': original v1.1 plan
 //   FORCE=1     run even if today's scan is already done
 'use strict';
 const fs = require('fs'), path = require('path');
@@ -103,6 +104,7 @@ async function bybitList() {
   const bybit = await bybitList();
   log('Scanning', UNIVERSE, 'coins…');
   const scan = await window.TR_SCAN(UNIVERSE, { list: coinList, bybit, klines, noCmc: true });
+  scan.plan = process.env.PLAN === 'picks' ? 'picks' : 'core';
   scan.source = { candles: binanceOK ? 'Binance' : 'OKX', list: process.env.CG_KEY ? 'CoinGecko' : 'CoinMarketCap', seconds: Math.round((Date.now() - t0) / 1000) };
   log(`Done in ${scan.source.seconds}s: ${scan.coins.length} coins, ${scan.picks.length} picks, candles from ${scan.source.candles}`);
 
@@ -122,7 +124,7 @@ async function bybitList() {
   if (process.env.MY_TRADES) { try { mine = JSON.parse(process.env.MY_TRADES); log('Your trades:', Array.isArray(mine) ? mine.length : 0); } catch (e) { log('MY_TRADES is not valid, so your trades were skipped. Copy it again from the page.'); } }
   const account = +String(process.env.ACCOUNT || '').replace(/[^0-9.]/g, '') || 0;
   const brisbaneDay = new Date(Date.now() + 10 * 3600e3).getUTCDay(); // 1 = Monday
-  const { text, html, subject, quiet } = buildAlert(scan, prev, process.env.SITE_URL, mine, { account, full: !!process.env.FORCE || brisbaneDay === 1 });
+  const { text, html, subject, quiet } = buildAlert(scan, prev, process.env.SITE_URL, mine, { account, plan: scan.plan, full: !!process.env.FORCE || brisbaneDay === 1 });
   // this log is public: never print your trades or account size
   if (mine || account) log(`Alert built (${quiet ? 'quiet day' : 'full summary'}, ${text.split('\n').length} lines). Not printed here because it includes your trades or account size.`);
   else console.log('\n' + text + '\n');
