@@ -43,6 +43,7 @@ jobs:
           RESEND_KEY: ${{ secrets.RESEND_KEY }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
           SITE_URL: ${{ vars.SITE_URL }}
+          PLAN: ${{ vars.PLAN }}
           MY_TRADES: ${{ secrets.MY_TRADES }}
           ACCOUNT: ${{ secrets.ACCOUNT }}
           FORCE: ${{ github.event.inputs.force == 'true' && '1' || '' }}
