@@ -171,7 +171,7 @@ window.TR_SCAN = async function (TOP, opts) {
     try {
       const isBtc = c.symbol.toUpperCase() === 'BTC';
       const r = run(d, btcMap, isBtc);
-      if (!r) { failed.push({ sym: c.symbol.toUpperCase(), why: 'less than 220 days of history' }); return; }
+      if (!r) { failed.push({ sym: c.symbol.toUpperCase(), why: d.src === 'none' ? 'not on Binance' : 'less than 220 days of history' }); return; }
       rows.push(Object.assign({ sym: c.symbol.toUpperCase(), name: c.name, rank: c.market_cap_rank, mcap: c.market_cap, chg7d: (c.price_change_percentage_7d_in_currency || 0) / 100, src: d.src, uniIdx: uni.indexOf(c), _d: d }, r));
     } catch (e) { failed.push({ sym: c.symbol.toUpperCase(), why: String(e).slice(0, 80) }); }
   });
