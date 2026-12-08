@@ -29,6 +29,8 @@ Daily crypto trend scanner, Rules v1.1. Runs on GitHub Actions every morning aft
 
 Variable (same page, "Variables" tab): `SITE_URL` = the address of your Pay Zone page, https://ggiakoumis-max.github.io/payzone/
 
+Optional variable `PLAN`: leave it unset for the current plan (Bitcoin core is the plan, coin picks are optional at 1% risk, chosen after the 8 Dec 2026 stress test). Set it to `picks` to go back to the original v1.1 plan with picks at 1.5% risk.
+
 The page is served by GitHub Pages (Settings → Pages → Source: GitHub Actions). It is not indexed by search engines; your own trades are saved only in your browser, never in this repository. Use “Download backup” on the page to keep a copy, and “Restore from backup” on a new device.
 
 ## Alerts
