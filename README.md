@@ -1,50 +1,57 @@
-# Pay Zone (standalone)
+# Pay Zone
 
-Daily crypto trend scanner, Rules v1.1. Runs on GitHub Actions every morning after the 10:00 am Brisbane daily close, with no Mac and no Claude needed.
+Daily crypto trend scanner. Runs on GitHub Actions every morning after the 10:00 am Brisbane daily close, sends a Telegram message, and publishes the page at https://ggiakoumis-max.github.io/payzone/. No Mac and no Claude needed.
 
-## What's in here
+**The plan (since 8 Dec 2026):** the Bitcoin core. Hold Bitcoin while it closes above its 150-day average, USDT in Bybit Earn below it. Coin picks are optional (1% risk), because the stress test found they made less than the core alone since 2022. Rules v1.1, unchanged since 4 Oct 2026.
 
-| Folder | What it does |
+## How the code is laid out
+
+| Path | What it does |
 |---|---|
-| `engine/engine.js` | The Pay Zone rules (same engine as the claude.ai version) |
-| `scan/run.js` | Daily runner: coin list, price history, scan, saves results |
-| `scan/alert.js` | Builds and sends the Telegram and email alert, including your own trades |
-| `scan/backtest.js` | Monthly stress test: every year, nearby settings, tune-then-test (writes `site/data/robust.json`) |
-| `site/` | The Pay Zone page. `site/data/` is updated by every scan |
-| `.github/workflows/scan.yml` | The schedule: 10:07 am Brisbane, with retries up to 4:31 pm in case GitHub drops a run; publishes the page after each scan |
+| `engine/rules.js` | **The one copy of the trading rules**: settings, indicators, and the buy/sell walk through a coin's history |
+| `engine/scan.js` | The daily scan: picks, stops, Bitcoin core, past-signal odds and the live record (uses `rules.js`) |
+| `scan/sources.js` | Where the data comes from: CoinGecko / CoinMarketCap list, Binance (or OKX) candles, Bybit coin list |
+| `scan/run.js` | The daily runner: runs the scan, saves `site/data/`, sends the alert |
+| `scan/alert.js` | Builds the Telegram / email message, including your own trades |
+| `scan/backtest.js` | The monthly stress test (uses `rules.js`): every year, nearby settings, tune-then-test |
+| `site/index.html` | The page layout |
+| `site/payzone.css` | The page's styles |
+| `site/app.js` | The page's code (the same code runs on the claude.ai copy) |
+| `site/data-github.js` | GitHub page only: reads `site/data/` and keeps your trades in this browser |
+| `site/data/` | Written by the scans: `scan.json`, `history.json`, `robust.json` (stress test), `bybit.json`; `strategy.json` is the Oct 2026 backtest table |
+| `dev/test.js` | Automatic tests (no internet). `node dev/test.js` |
+| `dev/fake.js` | A made-up market for the tests |
+| `dev/build-claude.js` | Builds the claude.ai copy of the page from the same parts |
+| `dev/golden.json` | Reference results the tests compare against |
+| `.github/workflows/scan.yml` | Daily scan: 10:07 am Brisbane, with retries up to 4:31 pm in case GitHub drops a run; publishes the page |
+| `.github/workflows/backtest.yml` | Stress test: 1st of each month, or from the Actions tab |
+| `.github/workflows/test.yml` | Runs the tests after every upload |
 | `.github/workflows/pages.yml` | Publishes the page whenever files change |
-| `.github/workflows/backtest.yml` | Runs the stress test on the 1st of each month, or from the Actions tab |
 
-## Secrets (Settings → Secrets and variables → Actions)
+## Secrets and settings (Settings → Secrets and variables → Actions)
 
 | Name | What | Where to get it |
 |---|---|---|
-| `CG_KEY` | CoinGecko demo API key | coingecko.com → Developers → free Demo plan |
-| `TG_TOKEN` | Telegram bot token | Telegram → @BotFather → /newbot |
-| `TG_CHAT` | Your Telegram chat id | message your bot, then see the setup guide |
-| `RESEND_KEY` | Email sending key | resend.com → API Keys |
-| `EMAIL_TO` | Your email address | the address you signed up to Resend with |
+| `TG_TOKEN`, `TG_CHAT` | Telegram alert | @BotFather → /newbot; your chat id from @userinfobot |
+| `ACCOUNT` | Your account size, e.g. `2000` | your own figure; pick sizes in the alert use it (default 1000) |
 | `MY_TRADES` | Your open trades, for trade alerts | the page → My trades → “Copy for Telegram alerts” |
-| `ACCOUNT` | Your account size in USD, e.g. `5000` | your own figure; pick sizes in the alert use it (default 1000) |
+| `CG_KEY` | CoinGecko demo key (optional) | coingecko.com → Developers |
+| `RESEND_KEY`, `EMAIL_TO` | Email alert (optional) | resend.com |
 
-Variable (same page, "Variables" tab): `SITE_URL` = the address of your Pay Zone page, https://ggiakoumis-max.github.io/payzone/
+Variables tab: `SITE_URL` = the page address. Optional `PLAN`: leave unset for the Bitcoin-core plan; set to `picks` to go back to the original v1.1 plan with picks at 1.5% risk.
 
-Optional variable `PLAN`: leave it unset for the current plan (Bitcoin core is the plan, coin picks are optional at 1% risk, chosen after the 8 Dec 2026 stress test). Set it to `picks` to go back to the original v1.1 plan with picks at 1.5% risk.
-
-The page is served by GitHub Pages (Settings → Pages → Source: GitHub Actions). It is not indexed by search engines; your own trades are saved only in your browser, never in this repository. Use “Download backup” on the page to keep a copy, and “Restore from backup” on a new device.
+Secrets never appear in the code or in the public Actions log; your trades and account size are not printed there either.
 
 ## Alerts
 
-Every day after the scan you get one Telegram message. On a quiet day (no new buy, no exit, no Bitcoin core switch, nothing to do on your trades) it is a single short line. On action days, Mondays and manual runs you get the full summary. You still get a message every day, so if one doesn't arrive, check the Actions tab.
+One Telegram message a day. Quiet days get one short line; Mondays, manual runs and any day with something to do (a buy, an exit, a Bitcoin core switch, a stop to raise) get the full summary. If a message doesn't arrive, check the Actions tab. A separate Claude scheduled task checks at 4:47 pm Brisbane that the scan ran.
 
-Your trades and account size are never printed in the public Actions log.
+## The claude.ai copy
 
-## Run it now
+The Pay Zone page on claude.ai is built from the same files (`node dev/build-claude.js`) and shows the same data, copied from this repository at 11:47 am and 4:47 pm Brisbane by the Claude scheduled task "Pay Zone GitHub sync & check". Trades are logged only on the GitHub page.
 
-Actions tab → "Pay Zone daily scan" → Run workflow (tick "Scan again" to force a re-run).
+## Changing things safely
 
-## Data sources
+Run `node dev/test.js` before and after a change. The reference check fails if the scan or stress test would produce different results; after a deliberate rule change, run `node dev/test.js --update` and keep the new `dev/golden.json`.
 
-Coin list from CoinGecko (falls back to CoinMarketCap). Daily candles from Binance; if Binance blocks the server's region, OKX is used automatically. The Bybit coin list is saved in `site/data/bybit.json` and refreshed whenever Bybit is reachable.
-
-Educational tool only. Not financial advice.
+Educational tool only. Not financial advice. Past results don't predict future ones.
