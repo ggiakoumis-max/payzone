@@ -297,6 +297,8 @@ a.btn{text-decoration:none;display:inline-flex;align-items:center}
 .track{margin-top:2px}
 .closed .tbl td.l{text-align:left}
 /* v33: backup + stress test + milestones */
+.optnote{background:var(--g3s);border:1px solid var(--g3);border-left:4px solid var(--g3);border-radius:8px;padding:10px 14px;font-size:13.5px;color:var(--ink-2)} .optnote b{color:var(--ink)}
+#planSec .core{padding:16px 18px} #planSec .core .t{font-size:24px}
 .oddsd>summary{cursor:pointer;font-size:12.5px;color:var(--ink-2);padding:6px 0;min-height:30px;list-style-position:inside} .oddsd>summary b{font-family:var(--mono);font-size:12.5px}
 .oddsd[open]>summary{margin-bottom:4px}
 .miles{display:flex;flex-direction:column;gap:5px;border:1px solid var(--grid);border-radius:6px;padding:8px 10px;background:linear-gradient(180deg,var(--g1s),var(--surface) 70%)}
@@ -389,6 +391,14 @@ tr.hl td{background:var(--gold-soft)!important;font-weight:600}
   <div class="strip" id="strip" aria-live="polite"></div>
 
 
+  <section style="display:flex;flex-direction:column;gap:10px" id="planSec">
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px">
+      <h2 class="sec" id="planTitle">The plan: Bitcoin core</h2>
+      <span class="fine" id="planNote">Since the 8 Dec 2026 stress test: since 2022 the Bitcoin core alone made more than with coin picks, with smaller falls</span>
+    </div>
+    <div class="core" id="core"></div>
+  </section>
+
   <section style="display:flex;flex-direction:column;gap:12px" id="mtSec">
     <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px">
       <h2 class="sec">My trades</h2>
@@ -425,21 +435,21 @@ tr.hl td{background:var(--gold-soft)!important;font-weight:600}
 
   <section style="display:flex;flex-direction:column;gap:12px" id="picksSec">
     <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px">
-      <h2 class="sec">Top 8 picks</h2>
+      <h2 class="sec" id="picksTitle">Optional coin picks</h2>
       <span class="fine">From the 50 most-traded coins, only coins beating Bitcoin · ranked by momentum, trend and closeness to entry</span>
     </div>
+    <div class="optnote" id="optNote"><b>Optional, higher risk.</b> Not part of the plan. The stress test found that coin picks paid off hugely in the 2020–21 altcoin boom, but since 2022 they made less than the Bitcoin core alone, with deeper falls (−41% vs −25%). If you take one, size it at 1% risk and follow its stops. If picks start winning again, the live record and the monthly stress test will show it.</div>
     <div class="sizebar">
       <span class="mkt" id="mkt"><i></i>Bitcoin filter</span>
       <label for="acct">Account size ($)<input type="number" id="acct" min="0" step="100" value="1000"></label>
-      <label for="riskp">Risk per trade (%)<input type="number" id="riskp" min="0.5" max="5" step="0.5" value="1.5"></label>
+      <label for="riskp">Risk per trade (%)<input type="number" id="riskp" min="0.5" max="5" step="0.5" value="1"></label>
       <label for="mode">Idle cash
         <select id="mode"><option value="full">Hold in Bitcoin (full account)</option><option value="low">Keep as cash (lower risk)</option></select></label>
       <span class="fine">Each pick is sized so its stop loses this % of the account, max 40% in one coin</span>
     </div>
     <div class="key"><b>Colour key</b><span class="sw"><i></i>Strong</span><span class="sw"><i></i>Good</span><span class="sw"><i></i>Fair</span><span class="sw"><i></i>Weak</span><span class="fine">Applied to win rate, average trade, stop width, profit/loss and room to the stop.</span></div>
-    <div class="core" id="core"></div>
     <div class="picks" id="picks"><div class="empty">Loading…</div></div>
-    <div class="expect"><b>What to expect.</b> Most of Pay Zone's long-run gain has come from the Bitcoin core: holding Bitcoin above its 150-day average and cash below it. The coin picks are the higher-risk booster. They win about 4 trades in 10; the profit comes from a few big winners that are much larger than the losses. Expect runs of small losses, and stick to the stops and the position sizes.</div>
+    <div class="expect"><b>What to expect.</b> The plan is the Bitcoin core: Bitcoin while it closes above its 150-day average, USDT in Bybit Earn below it. It beat buy-and-hold in every period tested, with about a third of the worst fall. The coin picks are optional: they win about 4 trades in 10 and depend on a few big winners, which mostly came in altcoin booms like 2020–21. If you take them, keep them small and stick to the stops.</div>
     <p class="note"><b>Score</b> ranks today's setups against each other (60% 90-day momentum, 20% trend strength, 20% closeness to entry). It sets the order and which picks get funded first; it is not a win chance. <b>Similar coins</b> is how past signals on coins with a similar daily swing worked out; <b>All</b> pools every past signal. These are past averages, not predictions. <b>Price milestones</b> are 1, 2 and 3 times the trade's risk above the entry, with how often past trades on similar coins got there. They are a guide, not sell orders: the trailing stop decides the exit and follows about 1R behind the best close, so each milestone reached locks in more profit. Selling at targets instead cut returns by 20–45% in testing, because a few big winners pay for all the small losses.</p>
   </section>
 
@@ -459,6 +469,7 @@ tr.hl td{background:var(--gold-soft)!important;font-weight:600}
   <section class="card" id="howSec">
     <h2 class="sec">How it works <span class="v11">Rules v1.1 · 4 Oct 2026</span></h2>
     <ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;color:var(--ink-2);font-size:14px;max-width:80ch">
+      <li><b>The plan (since 8 Dec 2026):</b> the Bitcoin core below. Coin picks are optional at 1% risk, because the stress test found they made less than the core alone since 2022.</li>
       <li><b>Bitcoin core:</b> money not in picks sits in Bitcoin while it closes above its 150-day average, and as USDT in Bybit Earn below it. This is the base of the system.</li>
       <li><b>Bitcoin filter:</b> no new picks while Bitcoin is below its 200-day average. Coins you hold keep following their stops.</li>
       <li><b>Which coins:</b> the 50 most-traded coins (30-day volume) that you can buy on Bybit spot, and only coins beating Bitcoin (their price in Bitcoin is above its 50-day average).</li>
@@ -627,7 +638,7 @@ tr.hl td{background:var(--gold-soft)!important;font-weight:600}
     $('strip').innerHTML = `
       <div><span class="label">Market breadth</span><span class="big">${up}<small> / ${c.length} in uptrend</small></span><div class="meter" aria-hidden="true"><i style="width:${(breadth * 100).toFixed(0)}%"></i></div><span class="sub">${breadth >= .6 ? 'Broad strength' : breadth >= .35 ? 'Mixed market' : 'Weak market'}</span></div>
       <div><span class="label">Bitcoin core</span><span class="big ${coreUp === false ? 'neg' : 'pos'}">${coreUp == null ? '—' : coreUp ? 'HOLD' : 'CASH'}</span><span class="sub">${M.sma150 ? `Bitcoin ${coreUp ? 'above' : 'below'} its 150-day average (${price(M.sma150)})` : ''}</span></div>
-      <div><span class="label">Today's picks</span><span class="big">${M.btcUp === false ? '<span class="neg">Paused</span>' : P.length}<small>${M.btcUp === false ? '' : P.length === 1 ? ' pick' : ' picks'}</small></span><span class="sub">${M.btcUp === false ? 'Bitcoin below its 200-day average' : `${nb} to buy now · ${np} waiting for a trigger`}</span></div>
+      <div><span class="label">${scan && scan.plan === 'picks' ? "Today's picks" : 'Optional picks'}</span><span class="big">${M.btcUp === false ? '<span class="neg">Paused</span>' : P.length}<small>${M.btcUp === false ? '' : P.length === 1 ? ' pick' : ' picks'}</small></span><span class="sub">${M.btcUp === false ? 'Bitcoin below its 200-day average' : `${nb} to buy now · ${np} waiting for a trigger`}</span></div>
       <div><span class="label">Bitcoin</span><span class="big">${btc ? price(btc.px) : '—'}</span><span class="sub">${btc ? `${btc.trend ? 'above' : 'below'} its 200-day average${M.btcVs200 != null ? ' (' + pct(M.btcVs200, 0) + ')' : ''}` : ''}</span></div>`;
     // missed-scan warning: compare the scanned close with the latest completed daily close (10:00 am Brisbane)
     const DAYMS = 864e5, expect = Math.floor((Date.now() - 6e5) / DAYMS) * DAYMS - DAYMS, got = Date.parse((c[0] && c[0].asOf || '') + 'T00:00:00Z');
@@ -640,13 +651,13 @@ tr.hl td{background:var(--gold-soft)!important;font-weight:600}
     $('toonew').textContent = [tooNewL.length ? 'Too new or no data this scan: ' + tooNewL.map(f => f.sym).join(', ') + '.' : '', offBn.length ? `Not on Binance, so never a pick: ${offBn.length} coins (${offBn.slice(0, 8).map(f => f.sym).join(', ')}${offBn.length > 8 ? '…' : ''}).` : ''].filter(Boolean).join(' ');
   }
 
-  let acct = 1000, riskP = 1.5, mode = 'full';
-  try { const v = JSON.parse(localStorage.getItem('tr-size3') || 'null'); if (v) { acct = +v.acct || 1000; riskP = +v.riskP || 1.5; mode = v.mode || 'full'; } } catch (e) {}
+  let acct = 1000, riskP = 1, mode = 'full';
+  try { const v = JSON.parse(localStorage.getItem('tr-size3') || 'null'); if (v) { acct = +v.acct || 1000; riskP = +v.riskP || 1; mode = v.mode || 'full'; } } catch (e) {}
   $('acct').value = acct; $('riskp').value = riskP; $('mode').value = mode;
   const saveSize = () => { try { localStorage.setItem('tr-size3', JSON.stringify({ acct, riskP, mode })); } catch (e) {} };
   $('mode').addEventListener('change', e => { mode = e.target.value; saveSize(); if (scan) renderPicks(); renderTrades(); });
   $('acct').addEventListener('input', e => { acct = Math.max(0, +e.target.value || 0); saveSize(); if (scan) renderPicks(); renderTrades(); });
-  $('riskp').addEventListener('input', e => { riskP = Math.min(5, Math.max(0.5, +e.target.value || 1.5)); saveSize(); if (scan) renderPicks(); renderTrades(); });
+  $('riskp').addEventListener('input', e => { riskP = Math.min(5, Math.max(0.5, +e.target.value || 1)); saveSize(); if (scan) renderPicks(); renderTrades(); });
   const usd = v => '$' + Math.round(v).toLocaleString('en-US');
   const fracOf = k => Math.min(0.4, (riskP / 100) / k.risk);
   function renderCore(M, P) {
@@ -654,14 +665,15 @@ tr.hl td{background:var(--gold-soft)!important;font-weight:600}
     const coreUp = M && M.coreUp != null ? M.coreUp : up, line = M && (M.sma150 || M.sma200);
     const openT = mtReady ? trades.filter(t => t.status !== 'closed') : [];
     const held = openT.reduce((s, t) => { const c = coinOf(t.sym); return s + (c ? qtyOf(t) * c.px : t.cost); }, 0);
-    const used = openT.length ? Math.min(1, held / (acct || 1)) : Math.min(1, fracsFor(up ? (P || []) : []).reduce((s, f) => s + f, 0));
+    const coreMode = !scan || scan.plan !== 'picks';
+    const used = openT.length ? Math.min(1, held / (acct || 1)) : coreMode ? 0 : Math.min(1, fracsFor(up ? (P || []) : []).reduce((s, f) => s + f, 0));
     const rest = acct * (1 - used);
     const inBtc = mode === 'full' && coreUp;
     $('core').className = 'core' + (inBtc ? '' : ' cash');
     $('core').innerHTML = `<span class="t">${inBtc ? 'Bitcoin: HOLD' : 'Cash: Bybit Earn'}</span>
       <span class="d">${inBtc ? `Money not in picks sits in Bitcoin while it stays above its 150-day average${line ? ` (${price(line)})` : ''}. Sell it to cash on a daily close below. When a new pick fires, pay for it by selling that much Bitcoin.`
         : mode === 'low' ? 'Lower-risk mode: money not in picks sits as USDT in Bybit Earn (Flexible Savings) earning interest. Redeem what you need when a pick fires.' : `Bitcoin is below its 150-day average, so money not in picks sits as USDT in Bybit Earn (Flexible Savings) earning interest until Bitcoin closes back above ${line ? price(line) : 'it'}. Redeem what you need when a pick fires.`}</span>
-      <span class="v">${usd(rest)}<small>${Math.round((1 - used) * 100)}% of account · ${openT.length ? `your ${openT.length} open trade${openT.length === 1 ? '' : 's'} hold ${usd(acct * used)}` : `today's picks use ${usd(acct * used)}`}</small></span>`;
+      <span class="v">${usd(rest)}<small>${Math.round((1 - used) * 100)}% of account · ${openT.length ? `your ${openT.length} open trade${openT.length === 1 ? '' : 's'} hold ${usd(acct * used)}` : coreMode ? 'the whole account follows the plan' : `today's picks use ${usd(acct * used)}`}</small></span>`;
   }
   const fracsFor = P => { let left = 1; return P.map(k => { const f = Math.max(0, Math.min(fracOf(k), left)); left -= f; return f; }); };
   function alloc(k, i, fr) {
@@ -688,6 +700,9 @@ tr.hl td{background:var(--gold-soft)!important;font-weight:600}
     if (M && M.btcUp != null) { $('mkt').className = 'mkt' + (M.btcUp ? '' : ' off');
       $('mkt').innerHTML = `<i></i>Bitcoin filter: ${M.btcUp ? 'on, Bitcoin ' + pct(M.btcVs200, 0) + ' above its 200-day average' : 'no new picks, Bitcoin ' + pct(M.btcVs200, 0) + ' vs its 200-day average'}`; }
     const P = scan.picks;
+    const picksPlan = scan.plan === 'picks';
+    $('picksTitle').textContent = picksPlan ? 'Top 8 picks' : 'Optional coin picks'; $('optNote').hidden = picksPlan;
+    $('planTitle').textContent = picksPlan ? 'Bitcoin core' : 'The plan: Bitcoin core'; $('planNote').hidden = picksPlan;
     renderCore(M, P);
     if (M && M.btcUp === false) { $('picks').innerHTML = `<div class="filteron"><b>No new picks: Bitcoin is below its 200-day average</b><span>New coin buys pause in weak markets like this. Coins you already hold keep following their own stops. Picks return once Bitcoin closes back above ${price(M.sma200)}.</span>${(scan.watch || []).length ? `<span class="fine">Would-be picks to watch: ${scan.watch.map(esc).join(', ')}</span>` : ''}</div>`; return; }
     if (!P) { $('picks').innerHTML = '<div class="empty">Top picks appear after the next daily scan (10:20 am Brisbane).</div>'; return; }
