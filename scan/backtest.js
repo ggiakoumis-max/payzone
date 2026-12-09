@@ -205,6 +205,10 @@ function summary(eq, closed, g0) {
   [0.01, 0.015].forEach(risk => GATES.forEach(g => { const P = Object.assign({}, V11, { risk, gate: g }); const a = run(P, S19), b = run(P, S22);
     const pick = r => ({ final: r.final, dd: r.dd, trades: r.trades, win: r.win, under: r.under, years: Object.fromEntries(Object.entries(r.years).map(([y, v]) => [y, rd(v, 3)])) });
     gate.push({ gate: g, risk, s2019: pick(a), s2022: pick(b) }); }));
+  // tighter stops: does a closer exit stop make buying below Bitcoin's 200-day safe? (1% risk; size grows as the stop tightens)
+  const stops = [];
+  [2, 2.5, 3, 3.5].forEach(atrM => ['200', 'none'].forEach(g => { const P = Object.assign({}, V11, { risk: 0.01, atrM, gate: g }); const a = run(P, S19), b = run(P, S22);
+    stops.push({ atrM, gate: g, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, y2022: rd(a.years[2022], 3), under: a.under }); }));
 
   let ref = null; try { const s = JSON.parse(fs.readFileSync(STRAT, 'utf8')); const row = l => s.rows.find(r => r.label.startsWith(l));
     ref = { v11: { s2019: row('Pay Zone v1.1')?.s2019?.[0], s2022: row('Pay Zone v1.1')?.s2022?.[0] }, core: { s2019: row('Bitcoin core')?.s2019?.[0], s2022: row('Bitcoin core')?.s2022?.[0] } }; } catch (e) {}
@@ -215,7 +219,7 @@ function summary(eq, closed, g0) {
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },
-    gate, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
+    gate, stops, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
     verdict: { picksWon, fullYears: fullYears.length, beatBoth, cells: cells.length,
       tunedBeatV11: wf.tuned.b > wf.v11.b, v11BeatCoreB: wf.v11.b > wf.core.b }
   };
