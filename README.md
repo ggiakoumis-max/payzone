@@ -23,7 +23,7 @@ Daily crypto trend scanner. Runs on GitHub Actions every morning after the 10:00
 | `dev/fake.js` | A made-up market for the tests |
 | `dev/build-claude.js` | Builds the claude.ai copy of the page from the same parts |
 | `dev/golden.json` | Reference results the tests compare against |
-| `.github/workflows/scan.yml` | Daily scan: 10:07 am Brisbane, with retries up to 4:31 pm in case GitHub drops a run; publishes the page |
+| `.github/workflows/scan.yml` | Daily scan: checks every hour (GitHub often starts scheduled runs hours late); the first check after the 10:00 am Brisbane close scans, sends the alert and publishes the page, the rest stop in seconds |
 | `.github/workflows/backtest.yml` | Stress test: 1st of each month, or from the Actions tab |
 | `.github/workflows/test.yml` | Runs the tests after every upload |
 | `.github/workflows/pages.yml` | Publishes the page whenever files change |
