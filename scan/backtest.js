@@ -112,10 +112,14 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
     if (coreUp !== parked) { idle *= 1 - cost; parked = coreUp; }
     for (let k = pos.length - 1; k >= 0; k--) { const p = pos[k];
       if (p.tr.xt != null && p.tr.xt - G0 <= g) { let v = p.q * p.tr.xp * (1 - cost); if (parked) v *= 1 - cost; idle += v;
-        closed.push({ ret: p.tr.xp / p.tr.ep * (1 - cost) * (1 - cost) - 1, delisted: !!p.tr.delisted }); pos.splice(k, 1); } }
+        closed.push({ ret: p.tr.xp / p.tr.ep * (1 - cost) * (1 - cost) - 1, delisted: !!p.tr.delisted, under: p.under, cost: p.cost, gain: v - p.cost }); pos.splice(k, 1); } }
     let val = idle; pos.forEach(p => { const x = close(coins[p.ci], g); if (x != null) p.last = x; val += p.q * p.last; });
     const cand = byDay.get(g);
-    if (cand && isFinite(btc.sma[bi]) && bc > btc.sma[bi]) {
+    // when new picks are allowed (see the "gate" test below): '200' = Bitcoin above its 200-day average (v1.1),
+    // '150' = above its 150-day average, 'half' = always, at half size while Bitcoin is below its 200-day, 'none' = always
+    const up200 = isFinite(btc.sma[bi]) && bc > btc.sma[bi], gate = P.gate || '200';
+    const open = gate === '200' ? up200 : gate === '150' ? coreUp : true, size = gate === 'half' && !up200 ? 0.5 : 1;
+    if (cand && open) {
       const ms = [], vs = [];
       top100[g].forEach(ci => { const c = coins[ci], i = c.idx[g]; if (i >= 90) ms.push(c.d.c[i] / c.d.c[i - 90] - 1); if (i >= 0 && isFinite(c.sma[i])) vs.push(c.d.c[i] / c.sma[i] - 1); });
       const pct = (arr, v) => arr.filter(x => x < v).length / Math.max(1, arr.length - 1);
@@ -123,9 +127,9 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
         x.sc = 0.6 * (i >= 90 ? pct(ms, c.d.c[i] / c.d.c[i - 90] - 1) : 0) + 0.2 * pct(vs, c.d.c[i] / c.sma[i] - 1); return x; })
         .sort((a, b) => b.sc - a.sc).forEach(x => {
           if (pos.length >= P.maxPicks || pos.some(p => p.ci === x.ci)) return;
-          const amt = Math.min(val * Math.min(RULES.maxWeight, P.risk / x.tr.risk), idle); if (amt < 1) return;
+          const amt = Math.min(val * Math.min(RULES.maxWeight, size * P.risk / x.tr.risk), idle); if (amt < 1) return;
           idle -= amt; let net = amt * (1 - cost); if (parked) net *= 1 - cost;
-          pos.push({ ci: x.ci, tr: x.tr, q: net / x.tr.ep, last: x.tr.ep, cost: amt });
+          pos.push({ ci: x.ci, tr: x.tr, q: net / x.tr.ep, last: x.tr.ep, cost: amt, under: !up200 });
         });
     }
     let v2 = idle; pos.forEach(p => v2 += p.q * p.last); eq.push(v2);
@@ -137,6 +141,13 @@ function btcHold(M, from, to) {
   for (let g = g0; g <= g1; g++) { const i = M.btc.ff[g]; const c = i >= 0 ? M.btc.d.c[i] : null; if (first == null && c) first = c; eq.push(c && first ? 1000 * c / first : 1000); }
   return summary(eq, [], g0);
 }
+// the picks bought while Bitcoin was below its 200-day average: how many, how often they won, average result, dollars made or lost
+function underStats(closed) {
+  const u = closed.filter(x => x.under), w = u.filter(x => x.ret > 0);
+  return { trades: u.length, win: u.length ? rd(w.length / u.length, 3) : null, avg: u.length ? rd(u.reduce((a, x) => a + x.ret, 0) / u.length, 3) : null,
+    best: u.length ? rd(Math.max(...u.map(x => x.ret)), 3) : null, worst: u.length ? rd(Math.min(...u.map(x => x.ret)), 3) : null,
+    dollars: Math.round(u.reduce((a, x) => a + (x.gain || 0), 0)) };
+}
 function summary(eq, closed, g0) {
   let pk = 0, dd = 0; eq.forEach(v => { pk = Math.max(pk, v); dd = Math.min(dd, v / pk - 1); });
   const years = {}; let prev = 1000, yPrev = null;
@@ -144,7 +155,7 @@ function summary(eq, closed, g0) {
   if (yPrev != null) years[yPrev] = eq[eq.length - 1] / prev - 1;
   const monthly = []; eq.forEach((v, k) => { const d = iso(g0 + G0 + k); if (d.endsWith('-01') || k === eq.length - 1) monthly.push([d, Math.round(v)]); });
   return { final: Math.round(eq[eq.length - 1]), dd: rd(dd, 3), trades: closed.length, win: closed.length ? rd(closed.filter(x => x.ret > 0).length / closed.length, 3) : null,
-    delistedLosses: closed.filter(x => x.delisted).length, years, monthly };
+    delistedLosses: closed.filter(x => x.delisted).length, years, monthly, under: underStats(closed) };
 }
 
 (async () => {
@@ -189,6 +200,12 @@ function summary(eq, closed, g0) {
   [0.01, 0.015, 0.02].forEach(risk => [5, 8].forEach(maxPicks => { const P = Object.assign({}, V11, { risk, maxPicks }); const a = run(P, S19), b = run(P, S22);
     sizing.push({ risk, maxPicks, v11: risk === V11.risk && maxPicks === V11.maxPicks, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd }); }));
 
+  // when new picks are allowed: v1.1 (Bitcoin above its 200-day) vs earlier restarts, at the core plan's 1% and the picks plan's 1.5% risk
+  const GATES = ['200', '150', 'half', 'none'], gate = [];
+  [0.01, 0.015].forEach(risk => GATES.forEach(g => { const P = Object.assign({}, V11, { risk, gate: g }); const a = run(P, S19), b = run(P, S22);
+    const pick = r => ({ final: r.final, dd: r.dd, trades: r.trades, win: r.win, under: r.under, years: Object.fromEntries(Object.entries(r.years).map(([y, v]) => [y, rd(v, 3)])) });
+    gate.push({ gate: g, risk, s2019: pick(a), s2022: pick(b) }); }));
+
   let ref = null; try { const s = JSON.parse(fs.readFileSync(STRAT, 'utf8')); const row = l => s.rows.find(r => r.label.startsWith(l));
     ref = { v11: { s2019: row('Pay Zone v1.1')?.s2019?.[0], s2022: row('Pay Zone v1.1')?.s2022?.[0] }, core: { s2019: row('Bitcoin core')?.s2019?.[0], s2022: row('Bitcoin core')?.s2022?.[0] } }; } catch (e) {}
 
@@ -198,13 +215,14 @@ function summary(eq, closed, g0) {
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },
-    years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
+    gate, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
     verdict: { picksWon, fullYears: fullYears.length, beatBoth, cells: cells.length,
       tunedBeatV11: wf.tuned.b > wf.v11.b, v11BeatCoreB: wf.v11.b > wf.core.b }
   };
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
   fs.writeFileSync(OUT, JSON.stringify(out));
   log(`Done in ${out.seconds}s.`);
+  gate.forEach(r => log(`Gate ${r.gate} at ${r.risk * 100}% risk: from 2019 $${r.s2019.final} (worst ${Math.round(r.s2019.dd * 100)}%), from 2022 $${r.s2022.final} (worst ${Math.round(r.s2022.dd * 100)}%); bought under the 200-day: ${r.s2019.under.trades} trades, win ${r.s2019.under.win}, avg ${r.s2019.under.avg}, $${r.s2019.under.dollars}`));
   log(`From 2019: Pay Zone $${v11.final} (worst fall ${Math.round(v11.dd * 100)}%), Bitcoin core $${core.final}, Bitcoin $${btc.final}`);
   log(`From 2022: Pay Zone $${v11b.final}, Bitcoin core $${coreb.final}, Bitcoin $${btcb.final}`);
   if (ref) log(`October table for comparison: Pay Zone $${ref.v11.s2019} / $${ref.v11.s2022}, Bitcoin core $${ref.core.s2019} / $${ref.core.s2022}`);
