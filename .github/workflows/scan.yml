@@ -2,14 +2,10 @@ name: Pay Zone daily scan
 
 on:
   schedule:
-    - cron: '7 0 * * *'    # 10:07 am Brisbane, just after the daily close
-    # GitHub runs schedules "best effort" and sometimes drops them, so there are
-    # several retries; each one stops in seconds if today's scan is already done.
-    - cron: '43 0 * * *'   # 10:43 am
-    - cron: '37 1 * * *'   # 11:37 am
-    - cron: '19 2 * * *'   # 12:19 pm
-    - cron: '7 4 * * *'    # 2:07 pm
-    - cron: '31 6 * * *'   # 4:31 pm
+    # GitHub starts scheduled runs late, sometimes by many hours, and drops some. So the scan is checked
+    # every hour: the first run after the 10:00 am Brisbane daily close does the scan, the rest stop in
+    # seconds ("Already scanned today") and publish nothing. Free on a public repository.
+    - cron: '7 * * * *'
   workflow_dispatch:       # "Run workflow" button in the Actions tab (works from the GitHub phone app)
     inputs:
       force:
@@ -29,6 +25,8 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.save.outputs.changed }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -49,16 +47,17 @@ jobs:
           FORCE: ${{ github.event.inputs.force == 'true' && '1' || '' }}
         run: node scan/run.js
       - name: Save the results (the page updates from these files)
+        id: save
         run: |
           git config user.name "Pay Zone scan"
           git config user.email "payzone-scan@users.noreply.github.com"
           git add site/data
-          if git diff --cached --quiet; then echo "No changes"; else git commit -m "Scan $(date -u +%Y-%m-%d)" && git push; fi
+          if git diff --cached --quiet; then echo "No changes"; else git commit -m "Scan $(date -u +%Y-%m-%d)" && git push && echo "changed=true" >> "$GITHUB_OUTPUT"; fi
 
   # Publish the page (site/ folder) to GitHub Pages after every scan
   deploy:
     needs: scan
-    if: always()
+    if: needs.scan.outputs.changed == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
