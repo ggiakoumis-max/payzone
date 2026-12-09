@@ -5,7 +5,7 @@ on:
     # GitHub starts scheduled runs late, sometimes by many hours, and drops some. So the scan is checked
     # every hour: the first run after the 10:00 am Brisbane daily close does the scan, the rest stop in
     # seconds ("Already scanned today") and publish nothing. Free on a public repository.
-    - cron: '7 * * * *'
+    - cron: '*/5 * * * *'   # TEMPORARY test: back to '7 * * * *' after the check
   workflow_dispatch:       # "Run workflow" button in the Actions tab (works from the GitHub phone app)
     inputs:
       force:
