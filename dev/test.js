@@ -108,7 +108,8 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(Array.isArray(r.gate) && r.gate.length === 8 && r.gate.every(x => isFinite(x.s2019.final)), 'missing the when-to-buy (gate) comparison');
     const g200 = r.gate.find(x => x.gate === '200' && x.risk === 0.015);
     ok(g200.s2019.final === r.main.s2019.v11.final, 'the 200-day gate should match v1.1 exactly');
-    delete r.ranAt; delete r.seconds; delete r.gate;
+    ok(Array.isArray(r.stops) && r.stops.length === 8, 'missing the tighter-stop comparison');
+    delete r.ranAt; delete r.seconds; delete r.gate; delete r.stops;
     same('stress-test', r);
   });
 
