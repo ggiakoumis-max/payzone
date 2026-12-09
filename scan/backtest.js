@@ -136,6 +136,36 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
   }
   return summary(eq, closed, g0);
 }
+// ---------- the core on its own, with other switch rules ----------
+// n = moving-average length, confirm = closes in a row on the new side before switching, mix = share of each coin (e.g. {BTC: 0.5, ETH: 0.5});
+// each coin is held while its own close is above its own average and parked in cash (4% a year) otherwise. n 150, confirm 1, BTC only = the Bitcoin core.
+function coreOnly(M, from, to, { n = 150, confirm = 1, mix = { BTC: 1 } } = {}) {
+  const g0 = Math.max(gOf(from), G0) - G0, g1 = Math.min(gOf(to), M.lastG) - G0, cost = FIX.cost;
+  const legs = Object.entries(mix).map(([sym, w]) => {
+    const c = M.coins.find(x => x.sym === sym); if (!c) throw new Error('no data for ' + sym);
+    const C = c.d.c, avg = new Float64Array(C.length).fill(NaN); let s = 0;
+    for (let i = 0; i < C.length; i++) { s += C[i]; if (i >= n) s -= C[i - n]; if (i >= n - 1) avg[i] = s / n; }
+    return { c, avg, v: 1000 * w, held: false, prev: null, streak: 0, switches: 0 };
+  });
+  const eq = [];
+  for (let g = g0; g <= g1; g++) {
+    let tot = 0;
+    legs.forEach(L => {
+      const i = L.c.ff[g];
+      if (i >= 0) {
+        const px = L.c.d.c[i];
+        if (L.held && L.prev) L.v *= px / L.prev; else if (!L.held) L.v *= 1 + FIX.cashYield / 365;
+        L.prev = px;
+        const up = isFinite(L.avg[i]) && px > L.avg[i];
+        L.streak = up !== L.held ? L.streak + 1 : 0;
+        if (L.streak >= confirm) { L.v *= 1 - cost; L.held = up; L.streak = 0; L.switches++; }
+      } else if (!L.held) L.v *= 1 + FIX.cashYield / 365;
+      tot += L.v;
+    });
+    eq.push(tot);
+  }
+  const r = summary(eq, [], g0); r.switches = legs.reduce((a, L) => a + L.switches, 0); return r;
+}
 function btcHold(M, from, to) {
   const g0 = Math.max(gOf(from), G0) - G0, g1 = Math.min(gOf(to), M.lastG) - G0, eq = []; let first = null;
   for (let g = g0; g <= g1; g++) { const i = M.btc.ff[g]; const c = i >= 0 ? M.btc.d.c[i] : null; if (first == null && c) first = c; eq.push(c && first ? 1000 * c / first : 1000); }
@@ -210,6 +240,15 @@ function summary(eq, closed, g0) {
   [2, 2.5, 3, 3.5].forEach(atrM => ['200', 'none'].forEach(g => { const P = Object.assign({}, V11, { risk: 0.01, atrM, gate: g }); const a = run(P, S19), b = run(P, S22);
     stops.push({ atrM, gate: g, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, y2022: rd(a.years[2022], 3), under: a.under }); }));
 
+  // the core's own switch rule: average length, waiting for 2 closes, Bitcoin + Ethereum
+  const coreTests = [];
+  const CT = [['150-day (now)', { n: 150 }], ['100-day', { n: 100 }], ['200-day', { n: 200 }],
+    ['150-day, 2 closes', { n: 150, confirm: 2 }], ['150-day, 3 closes', { n: 150, confirm: 3 }],
+    ['100-day, 2 closes', { n: 100, confirm: 2 }], ['200-day, 2 closes', { n: 200, confirm: 2 }],
+    ['50/50 BTC+ETH, 150-day', { n: 150, mix: { BTC: 0.5, ETH: 0.5 } }], ['70/30 BTC+ETH, 150-day', { n: 150, mix: { BTC: 0.7, ETH: 0.3 } }]];
+  CT.filter(([, o]) => Object.keys(o.mix || { BTC: 1 }).every(sym => M.coins.some(c => c.sym === sym))).forEach(([label, o]) => { const a = coreOnly(M, S19, end, o), b = coreOnly(M, S22, end, o);
+    coreTests.push({ label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, switches: a.switches, years: Object.fromEntries(Object.entries(a.years).map(([y, v]) => [y, rd(v, 3)])) }); });
+
   let ref = null; try { const s = JSON.parse(fs.readFileSync(STRAT, 'utf8')); const row = l => s.rows.find(r => r.label.startsWith(l));
     ref = { v11: { s2019: row('Pay Zone v1.1')?.s2019?.[0], s2022: row('Pay Zone v1.1')?.s2022?.[0] }, core: { s2019: row('Bitcoin core')?.s2019?.[0], s2022: row('Bitcoin core')?.s2022?.[0] } }; } catch (e) {}
 
@@ -219,7 +258,7 @@ function summary(eq, closed, g0) {
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },
-    gate, stops, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
+    gate, stops, coreTests, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
     verdict: { picksWon, fullYears: fullYears.length, beatBoth, cells: cells.length,
       tunedBeatV11: wf.tuned.b > wf.v11.b, v11BeatCoreB: wf.v11.b > wf.core.b }
   };
