@@ -177,12 +177,15 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
 // ---------- the core on its own, with other switch rules ----------
 // n = moving-average length, confirm = closes in a row on the new side before switching, mix = share of each coin (e.g. {BTC: 0.5, ETH: 0.5});
 // each coin is held while its own close is above its own average and parked in cash (4% a year) otherwise. n 150, confirm 1, BTC only = the Bitcoin core.
-function coreOnly(M, from, to, { n = 150, confirm = 1, mix = { BTC: 1 } } = {}) {
+// Weinstein stage-analysis versions (see coreTests): weekly = switch only on the weekly close (Sunday's daily close, UTC);
+// wk30 = the average is the 30-week average of weekly closes; rise = only buy when the average is higher than it was `rise` days ago.
+function coreOnly(M, from, to, { n = 150, confirm = 1, mix = { BTC: 1 }, weekly = false, wk30 = false, rise = 0 } = {}) {
   const g0 = Math.max(gOf(from), G0) - G0, g1 = Math.min(gOf(to), M.lastG) - G0, cost = FIX.cost;
   const legs = Object.entries(mix).map(([sym, w]) => {
     const c = M.coins.find(x => x.sym === sym); if (!c) throw new Error('no data for ' + sym);
     const C = c.d.c, avg = new Float64Array(C.length).fill(NaN); let s = 0;
-    for (let i = 0; i < C.length; i++) { s += C[i]; if (i >= n) s -= C[i - n]; if (i >= n - 1) avg[i] = s / n; }
+    if (wk30) { const wk = []; let last = NaN; for (let i = 0; i < C.length; i++) { if (c.d.t[i] % 7 === 3) { wk.push(C[i]); if (wk.length > 30) wk.shift(); if (wk.length === 30) last = wk.reduce((a, x) => a + x) / 30; } avg[i] = last; } }
+    else for (let i = 0; i < C.length; i++) { s += C[i]; if (i >= n) s -= C[i - n]; if (i >= n - 1) avg[i] = s / n; }
     return { c, avg, v: 1000 * w, held: false, prev: null, streak: 0, switches: 0 };
   });
   const eq = [];
@@ -194,7 +197,9 @@ function coreOnly(M, from, to, { n = 150, confirm = 1, mix = { BTC: 1 } } = {}) 
         const px = L.c.d.c[i];
         if (L.held && L.prev) L.v *= px / L.prev; else if (!L.held) L.v *= 1 + FIX.cashYield / 365;
         L.prev = px;
-        const up = isFinite(L.avg[i]) && px > L.avg[i];
+        const rising = !rise || (i >= rise && L.avg[i] > L.avg[i - rise]);
+        let up = isFinite(L.avg[i]) && px > L.avg[i] && (L.held || rising);
+        if (weekly && L.c.d.t[i] % 7 !== 3) up = L.held; // between weekly closes: no change
         L.streak = up !== L.held ? L.streak + 1 : 0;
         if (L.streak >= confirm) { L.v *= 1 - cost; L.held = up; L.streak = 0; L.switches++; }
       } else if (!L.held) L.v *= 1 + FIX.cashYield / 365;
@@ -305,7 +310,10 @@ function summary(eq, closed, g0) {
   const CT = [['150-day (now)', { n: 150 }], ['100-day', { n: 100 }], ['200-day', { n: 200 }],
     ['150-day, 2 closes', { n: 150, confirm: 2 }], ['150-day, 3 closes', { n: 150, confirm: 3 }],
     ['100-day, 2 closes', { n: 100, confirm: 2 }], ['200-day, 2 closes', { n: 200, confirm: 2 }],
-    ['50/50 BTC+ETH, 150-day', { n: 150, mix: { BTC: 0.5, ETH: 0.5 } }], ['70/30 BTC+ETH, 150-day', { n: 150, mix: { BTC: 0.7, ETH: 0.3 } }]];
+    ['50/50 BTC+ETH, 150-day', { n: 150, mix: { BTC: 0.5, ETH: 0.5 } }], ['70/30 BTC+ETH, 150-day', { n: 150, mix: { BTC: 0.7, ETH: 0.3 } }],
+    ['Weinstein: 150-day, weekly close', { n: 150, weekly: true }], ['Weinstein: 30-week average, weekly close', { wk30: true, weekly: true }],
+    ['Weinstein: 150-day, rising average', { n: 150, rise: 20 }], ['Weinstein: 150-day, weekly close, rising average', { n: 150, weekly: true, rise: 20 }],
+    ['Weinstein: 30-week average, weekly close, rising', { wk30: true, weekly: true, rise: 28 }]];
   CT.filter(([, o]) => Object.keys(o.mix || { BTC: 1 }).every(sym => M.coins.some(c => c.sym === sym))).forEach(([label, o]) => { const a = coreOnly(M, S19, end, o), b = coreOnly(M, S22, end, o);
     coreTests.push({ label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, switches: a.switches, years: Object.fromEntries(Object.entries(a.years).map(([y, v]) => [y, rd(v, 3)])) }); });
 
