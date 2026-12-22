@@ -109,8 +109,9 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     const g200 = r.gate.find(x => x.gate === '200' && x.risk === 0.015);
     ok(g200.s2019.final === r.main.s2019.v11.final, 'the 200-day gate should match v1.1 exactly');
     ok(Array.isArray(r.stops) && r.stops.length === 8, 'missing the tighter-stop comparison');
+    ok(Array.isArray(r.tp) && r.tp.length === 14 && r.tp[7].s2019 === r.main.s2019.v11.final, 'take-profit comparison missing, or its "none" row differs from v1.1');
     ok(Array.isArray(r.coreTests) && r.coreTests.length >= 7 && r.coreTests[0].s2019 === r.main.s2019.core.final && r.coreTests[0].s2022 === r.main.s2022.core.final, 'the core comparison should match the Bitcoin core exactly');
-    delete r.ranAt; delete r.seconds; delete r.gate; delete r.stops; delete r.coreTests;
+    delete r.ranAt; delete r.seconds; delete r.gate; delete r.stops; delete r.coreTests; delete r.tp;
     same('stress-test', r);
   });
 
