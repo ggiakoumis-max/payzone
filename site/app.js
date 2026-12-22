@@ -128,6 +128,53 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
         : mode === 'low' ? 'Lower-risk mode: money not in picks sits as USDT in Bybit Earn (Flexible Savings) earning interest. Redeem what you need when a pick fires.' : `Bitcoin is below its 150-day average, so money not in picks sits as USDT in Bybit Earn (Flexible Savings) earning interest until Bitcoin closes back above ${line ? price(line) : 'it'}. Redeem what you need when a pick fires.`}</span>
       <span class="v">${usd(rest)}<small>${Math.round((1 - used) * 100)}% of account · ${openT.length ? `your ${openT.length} open trade${openT.length === 1 ? '' : 's'} hold ${usd(acct * used)}` : coreMode ? 'the whole account follows the plan' : `today's picks use ${usd(acct * used)}`}</small></span>`;
   }
+  // v35: Bitcoin cycle clock. Context only: where Bitcoin is in its ~4-year halving cycle and where past tops and
+  // bottoms fell. Never changes a signal; the plan still follows the 150-day rule. Dates of past halvings are fixed;
+  // the next halving date is an estimate (it happens at block 1,050,000, so it can move by a few weeks).
+  const CYC = { halvings: ['2012-11-28', '2016-07-09', '2020-05-11', '2024-04-20'], next: '2028-04-15',
+    past: [ // [halving, top date, top price, bottom date, bottom price]; bottom = the low before the NEXT halving
+      ['2012-11-28', '2013-12-04', 1150, '2015-01-14', 170], ['2016-07-09', '2017-12-17', 19700, '2018-12-15', 3200],
+      ['2020-05-11', '2021-11-10', 69000, '2022-11-21', 15500], ['2024-04-20', '2025-10-06', 126000, null, null]] };
+  const dayN = s => Date.parse(s + 'T00:00:00Z') / 864e5;
+  const dShort = n => new Date(n * 864e5).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  function renderCycle(M) {
+    const el = $('cyc'); if (!el) return;
+    const now = new Date(), today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 864e5;
+    const H = CYC.halvings.map(dayN), last = H.filter(h => h <= today).pop(), next = dayN(CYC.next), T = next - last, d = today - last, toNext = next - today;
+    // where past tops/bottoms fell (last 3 cycles; 2013's top came early, at 371 days)
+    const tops = CYC.past.slice(1).map(c => dayN(c[1]) - dayN(c[0])), bots = CYC.past.filter(c => c[3]).map(c => H[CYC.halvings.indexOf(c[0]) + 1] - dayN(c[3]));
+    const tLo = Math.min(...tops), tHi = Math.max(...tops), bLo = Math.min(...bots, 500), bHi = Math.max(...bots);
+    const Z = [[0, tLo - 15, 'z2', 'Past bull runs'], [tLo - 15, tHi + 15, 'z4', 'Past tops'], [tHi + 15, T - bHi, 'z3', 'Past bear markets'],
+      [T - bHi, T - bLo, 'z1', 'Past bottoms (the “500-day” area)'], [T - bLo, T, 'z2', 'Past recoveries into the halving']];
+    const zone = Z.find(z => d >= z[0] && d < z[1]) || Z[Z.length - 1];
+    const PH = { z2: d < T / 2 ? `In past cycles Bitcoin climbed in this stretch after the halving. Past tops came ${tLo}–${tHi} days after it.` : `In past cycles Bitcoin recovered from its low into the halving. Past bottoms came ${Math.min(...bots)}–${bHi} days before the halving, and the “500-day” mark was ${dShort(next - 500)}.`,
+      z4: `Past tops came ${tLo}–${tHi} days after the halving. Historically a time for caution, not buying.`,
+      z3: `In past cycles Bitcoin fell or drifted in this stretch. Past bottoms came ${Math.min(...bots)}–${bHi} days before the next halving (about ${dShort(next - bHi)} – ${dShort(next - Math.min(...bots))} this cycle).`,
+      z1: `Past bottoms fell ${Math.min(...bots)}–${bHi} days before a halving. The “500-day rule” says around ${dShort(next - 500)} this cycle.` };
+    const mark500 = next - 500, m500 = mark500 - today;
+    const pos = v => (Math.max(0, Math.min(T, v)) / T * 100).toFixed(2) + '%';
+    const trend = M && M.coreUp != null ? (M.coreUp
+      ? `<div class="trend on">🟢 <b>Pay Zone's 150-day rule: HOLD Bitcoin.</b> The price trend is up, so the plan holds Bitcoin whatever the clock says.</div>`
+      : `<div class="trend off">🟡 <b>Pay Zone's 150-day rule: CASH.</b> ${zone[2] === 'z1' || (zone[2] === 'z2' && d > T / 2) ? 'The clock says a bottom may be near or past, but the price has not confirmed it. ' : ''}The plan buys Bitcoin back only when it closes above its 150-day average${M.sma150 ? ` (${price(M.sma150)})` : ''}.</div>`) : '';
+    const fmt = v => v == null ? '—' : '$' + v.toLocaleString('en-US');
+    const rows = CYC.past.map((c, i) => { const h = dayN(c[0]), nh = H[i + 1];
+      return `<tr><td class="l">${dShort(h)}</td><td>${dShort(dayN(c[1]))}</td><td>${dayN(c[1]) - h} days after</td><td>≈ ${fmt(c[2])}</td><td>${c[3] ? dShort(dayN(c[3])) : '<span class="muted">not yet known</span>'}</td><td>${c[3] ? (nh - dayN(c[3])) + ' days before' : '—'}</td><td>${c[3] ? '≈ ' + fmt(c[4]) : '—'}</td></tr>`; }).join('');
+    el.innerHTML = `
+      <div class="purpose"><b>What this is:</b> a calendar showing where Bitcoin sits in its roughly 4-year “halving” cycle, and where past tops and bottoms fell. <b>What it is not:</b> a buy or sell signal. Pay Zone's plan still follows only the 150-day rule. The pattern comes from just 3–4 past cycles, and the next one can be different.</div>
+      <div class="phase"><i class="${zone[2]}k"></i>${zone[3]}<em>${PH[zone[2]]}</em></div>
+      <div class="now">
+        <div><small>Since last halving</small><b>${d} days</b><span>${dShort(last)}</span></div>
+        <div><small>To next halving</small><b>${toNext} days</b><span>est. ${dShort(next)} (can move a few weeks)</span></div>
+        <div><small>“500-day” mark</small><b>${m500 > 0 ? 'in ' + m500 + ' days' : -m500 + ' days ago'}</b><span>${dShort(mark500)}, 500 days before the halving</span></div>
+      </div>
+      <div><div class="scale" style="position:relative;height:16px;margin:0 0 2px"><span class="tday" style="left:${pos(d)}">today ▼</span></div><div class="track" role="img" aria-label="Halving cycle from ${dShort(last)} to ${dShort(next)}; today is day ${d} of about ${T}">${Z.map(z => `<span class="${z[2]}" style="width:${((z[1] - z[0]) / T * 100).toFixed(2)}%" title="${z[3]}"></span>`).join('')}<b class="you" style="left:${pos(d)}" title="Today"></b></div>
+      <div class="scale" style="margin-top:4px"><span>Halving ${dShort(last).replace(/^\d+ /, '')}</span><span>Next halving ~${dShort(next).replace(/^\d+ /, '')}</span></div></div>
+      <div class="key">${[['z2', 'Past bull runs / recoveries'], ['z4', 'Past tops'], ['z3', 'Past bear markets'], ['z1', 'Past bottoms']].map(([k, l]) => `<span><i class="${k}k"></i>${l}</span>`).join('')}</div>
+      ${trend}
+      <details><summary>Past cycles</summary><div class="tbl" style="margin-top:8px"><table><thead><tr><th class="l nosort">Halving</th><th class="nosort">Top</th><th class="nosort">Days</th><th class="nosort">Top price</th><th class="nosort">Next bottom</th><th class="nosort">Days to next halving</th><th class="nosort">Bottom price</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="fine" style="margin:6px 0 0">Approximate daily-close highs and lows. Only 3–4 cycles, so treat the windows as rough. Big funds and ETFs now move Bitcoin more than before, which may change the pattern.</p></details>`;
+  }
+  renderCycle(null);
   const fracsFor = P => { let left = 1; return P.map(k => { const f = Math.max(0, Math.min(fracOf(k), left)); left -= f; return f; }); };
   function alloc(k, i, fr) {
     const f = fr == null ? fracOf(k) : fr;
@@ -156,7 +203,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     const picksPlan = scan.plan === 'picks';
     $('picksTitle').textContent = picksPlan ? 'Top 8 picks' : 'Optional coin picks'; $('optNote').hidden = picksPlan;
     $('planTitle').textContent = picksPlan ? 'Bitcoin core' : 'The plan: Bitcoin core'; $('planNote').hidden = picksPlan;
-    renderCore(M, P);
+    renderCore(M, P); renderCycle(M);
     if (M && M.btcUp === false) { $('picks').innerHTML = `<div class="filteron"><b>No new picks: Bitcoin is below its 200-day average</b><span>New coin buys pause in weak markets like this. Coins you already hold keep following their own stops. Picks return once Bitcoin closes back above ${price(M.sma200)}.</span>${(scan.watch || []).length ? `<span class="fine">Would-be picks to watch: ${scan.watch.map(esc).join(', ')}</span>` : ''}</div>`; return; }
     if (!P) { $('picks').innerHTML = '<div class="empty">Top picks appear after the next daily scan (10:20 am Brisbane).</div>'; return; }
     if (!P.length) { $('picks').innerHTML = '<div class="empty">No coins qualify today. A pick needs a fresh buy signal, a signal in the last 5 days that is still near its entry, or an uptrending coin within 8% of its buy trigger.</div>'; return; }

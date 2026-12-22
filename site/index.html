@@ -5,7 +5,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Source+Sans+3:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
-<link rel="stylesheet" href="payzone.css?v=34">
+<link rel="stylesheet" href="payzone.css?v=35">
 </head><body>
 <!-- PAGE START: everything between the PAGE markers is shared with the claude.ai copy (dev/build-claude.js) -->
 <div class="wrap">
@@ -42,6 +42,14 @@
       <span class="fine" id="planNote">Since the 8 Dec 2026 stress test: since 2022 the Bitcoin core alone made more than with coin picks, with smaller falls</span>
     </div>
     <div class="core" id="core"></div>
+  </section>
+
+  <section style="display:flex;flex-direction:column;gap:10px" id="cycSec">
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px">
+      <h2 class="sec">Bitcoin cycle clock</h2>
+      <span class="fine">A rough guide for context. It does not change the plan or any signal.</span>
+    </div>
+    <div class="cyc" id="cyc"></div>
   </section>
 
   <div class="empty only-claude" id="mtPointer"><b>My trades</b> are kept on your GitHub page, so there is one record: <a href="https://ggiakoumis-max.github.io/payzone/" target="_blank" rel="noopener">open it</a>.</div>
@@ -161,6 +169,6 @@
   <footer>Coins ranked by market cap (CoinGecko, or CoinMarketCap as a fallback). Prices from Binance daily candles (OKX if Binance is unreachable); coins not on Binance are listed under “How it works” and never picked. The system and its past tests are for education only, not financial advice. Past results don't predict future ones, and small coins can fall to zero.</footer>
 </div>
 <!-- PAGE END -->
-<script src="data-github.js?v=34"></script>
-<script src="app.js?v=34"></script>
+<script src="data-github.js?v=35"></script>
+<script src="app.js?v=35"></script>
 </body></html>

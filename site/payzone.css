@@ -378,3 +378,33 @@ tr.hl td{background:var(--gold-soft)!important;font-weight:600}
 .env-claude .only-claude{display:block!important}
 .only-claude a{color:var(--accent);font-weight:600}
 .env-claude #mtSec,.env-claude .pick .track,.env-claude #bkCsv{display:none!important}
+
+/* v35: Bitcoin cycle clock (context only, never a signal) */
+.cyc{background:var(--surface);border:1px solid var(--rule);border-left:4px solid var(--violet);border-radius:8px;padding:14px 16px;display:flex;flex-direction:column;gap:12px}
+.cyc .purpose{background:var(--violet-soft);border-radius:6px;padding:9px 12px;font-size:13px;color:var(--ink-2);line-height:1.45}
+.cyc .purpose b{color:var(--ink)}
+.cyc .now{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.cyc .now div{background:var(--surface-2);border:1px solid var(--rule);border-radius:6px;padding:8px 10px;display:flex;flex-direction:column;gap:2px}
+.cyc .now small{font-size:11px;color:var(--ink-3);text-transform:uppercase;letter-spacing:.04em}
+.cyc .now b{font-family:var(--mono);font-size:17px;font-weight:600}
+.cyc .now span{font-size:12px;color:var(--ink-2)}
+.cyc .phase{font-family:var(--display);font-size:19px;font-weight:700;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cyc .phase i{width:12px;height:12px;border-radius:50%;display:inline-block;flex:none}
+.cyc .phase em{font-style:normal;font-family:var(--sans);font-size:13px;font-weight:400;color:var(--ink-2)}
+.cyc .track{position:relative;height:30px;border-radius:6px;overflow:hidden;display:flex;border:1px solid var(--rule)}
+.cyc .track span{height:100%}
+.cyc .track .you{position:absolute;top:-2px;bottom:-2px;width:3px;background:var(--ink);border-radius:2px;box-shadow:0 0 0 2px var(--surface)}
+.cyc .scale{display:flex;justify-content:space-between;font-size:11px;color:var(--ink-3);margin-top:-6px}
+.cyc .key{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--ink-2)}
+.cyc .key i{width:10px;height:10px;border-radius:2px;display:inline-block;margin-right:5px;vertical-align:-1px}
+.cyc .z1{background:color-mix(in srgb,var(--g1) 42%,transparent)} .cyc .z1k{background:var(--g1)}
+.cyc .z2{background:color-mix(in srgb,var(--g2) 42%,transparent)} .cyc .z2k{background:var(--g2)}
+.cyc .z3{background:color-mix(in srgb,var(--g3) 42%,transparent)} .cyc .z3k{background:var(--g3)}
+.cyc .z4{background:color-mix(in srgb,var(--g4) 42%,transparent)} .cyc .z4k{background:var(--g4)}
+.cyc .z0{background:var(--surface-2)} .cyc .z0k{background:var(--ink-3)}
+.cyc details summary{cursor:pointer;font-size:13px;color:var(--ink-2)}
+.cyc .tbl td,.cyc .tbl th{white-space:nowrap}
+.cyc .trend{font-size:13px;border-radius:6px;padding:8px 12px;border:1px solid var(--rule)}
+.cyc .trend.on{background:var(--g1s)} .cyc .trend.off{background:var(--hold-soft)}
+.cyc .scale .tday{position:absolute;transform:translateX(-50%);color:var(--ink);font-weight:600;white-space:nowrap}
+.cyc .track .z1{background:color-mix(in srgb,var(--g1) 75%,transparent)}
