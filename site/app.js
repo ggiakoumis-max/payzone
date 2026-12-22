@@ -175,6 +175,25 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
       <p class="fine" style="margin:6px 0 0">Approximate daily-close highs and lows. Only 3–4 cycles, so treat the windows as rough. Big funds and ETFs now move Bitcoin more than before, which may change the pattern.</p></details>`;
   }
   renderCycle(null);
+  // v36: market heat. Bitcoin's 7-day funding rate (yearly), from the daily scan. Same levels as engine/heat.js.
+  const HEAT = [0, 0.1, 0.3, 0.5];
+  function renderHeat(h) {
+    const el = $('heat'); if (!el) return;
+    if (!h || h.fund7 == null || !isFinite(h.fund7)) { el.hidden = true; return; }
+    const f = h.fund7, lv = f < HEAT[0] ? 0 : f < HEAT[1] ? 1 : f < HEAT[2] ? 2 : f < HEAT[3] ? 3 : 4;
+    const L = [['k1', 'Negative', 'Bets on a fall are crowded. In the past this was often near rebounds: Bitcoin rose 8.6% on average over the next 30 days.'],
+      ['k2', 'Normal', 'No sign of overheating.'], ['k3', 'Warm', 'Leverage building, usually still fine.'],
+      ['k4', 'Hot', 'Liquidation risk high. In the past Bitcoin fell 10% or more within a month about 1 time in 3.'],
+      ['k5', 'Very hot', 'Euphoric. Sharp swings both ways.']][lv];
+    // gauge from -20% to +80% a year
+    const lo = -0.2, hi = 0.8, w = v => ((Math.min(hi, Math.max(lo, v)) - lo) / (hi - lo) * 100);
+    const segs = [[lo, 0, 'k1'], [0, 0.1, 'k2'], [0.1, 0.3, 'k3'], [0.3, 0.5, 'k4'], [0.5, hi, 'k5']];
+    el.hidden = false;
+    el.innerHTML = `<div class="hd"><b><span class="dot ${L[0]}"></span>Market heat: ${L[1]}</b><span>Bitcoin funding ${(f * 100).toFixed(1)}% a year (7-day average, ${esc(h.src || '')})</span></div>
+      <div class="gauge" role="img" aria-label="Funding ${(f * 100).toFixed(1)}% a year, ${L[1]}">${segs.map(z => `<span class="${z[2]}" style="width:${(w(z[1]) - w(z[0])).toFixed(1)}%"></span>`).join('')}<b class="you" style="left:${w(f).toFixed(1)}%"></b></div>
+      <div class="ticks">${[[0, '0'], [0.1, '10%'], [0.3, '30%'], [0.5, '50%']].map(([v, l]) => `<span style="left:${w(v).toFixed(1)}%">${l}</span>`).join('')}</div>
+      <span class="fine">${L[2]} Funding is the fee traders using borrowed money pay each other; very high means many leveraged buyers who can be forced to sell. Tested as a buy/sell rule in Dec 2026: it helped in 2020–21 and hurt since 2022, so it is context only.</span>`;
+  }
   const fracsFor = P => { let left = 1; return P.map(k => { const f = Math.max(0, Math.min(fracOf(k), left)); left -= f; return f; }); };
   function alloc(k, i, fr) {
     const f = fr == null ? fracOf(k) : fr;
@@ -203,7 +222,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     const picksPlan = scan.plan === 'picks';
     $('picksTitle').textContent = picksPlan ? 'Top 8 picks' : 'Optional coin picks'; $('optNote').hidden = picksPlan;
     $('planTitle').textContent = picksPlan ? 'Bitcoin core' : 'The plan: Bitcoin core'; $('planNote').hidden = picksPlan;
-    renderCore(M, P); renderCycle(M);
+    renderCore(M, P); renderCycle(M); renderHeat(scan.heat);
     if (M && M.btcUp === false) { $('picks').innerHTML = `<div class="filteron"><b>No new picks: Bitcoin is below its 200-day average</b><span>New coin buys pause in weak markets like this. Coins you already hold keep following their own stops. Picks return once Bitcoin closes back above ${price(M.sma200)}.</span>${(scan.watch || []).length ? `<span class="fine">Would-be picks to watch: ${scan.watch.map(esc).join(', ')}</span>` : ''}</div>`; return; }
     if (!P) { $('picks').innerHTML = '<div class="empty">Top picks appear after the next daily scan (10:20 am Brisbane).</div>'; return; }
     if (!P.length) { $('picks').innerHTML = '<div class="empty">No coins qualify today. A pick needs a fresh buy signal, a signal in the last 5 days that is still near its entry, or an uptrending coin within 8% of its buy trigger.</div>'; return; }
