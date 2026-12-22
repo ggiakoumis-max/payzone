@@ -116,9 +116,16 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
 
   // ---- the Telegram alert ----
   const coreUpScan = JSON.parse(JSON.stringify(result)); coreUpScan.market.coreUp = true; coreUpScan.market.btcUp = true;
+  await test('cycle clock: alert and page use the same dates', () => {
+    const { cycle, HALVINGS, NEXT } = require('../engine/cycle');
+    const app = fs.readFileSync(path.join(ROOT, 'site', 'app.js'), 'utf8');
+    ok(app.includes(`halvings: ['${HALVINGS.join("', '")}'], next: '${NEXT}'`), 'site/app.js CYC dates differ from engine/cycle.js');
+    const c = cycle('2026-12-23');
+    ok(c.d === 977 && c.toNext === 479 && c.m500 === -21 && /recoveries/.test(c.phase), 'unexpected cycle numbers ' + JSON.stringify(c));
+  });
   await test('alert: quiet day sends one short message', () => {
     const a = buildAlert(result, result, 'https://x/', null, {});
-    ok(a.quiet && a.text.includes('no action today') && a.text.split('\n').length <= 6, 'not a short quiet message');
+    ok(a.quiet && a.text.includes('no action today') && a.text.includes('Cycle clock') && a.text.split('\n').length <= 7, 'not a short quiet message');
   });
   await test('alert: a Bitcoin core switch sends the full summary with THE PLAN first', () => {
     const a = buildAlert(coreUpScan, result, '', null, {});
