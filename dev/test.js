@@ -84,7 +84,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(result.failed.length > 0 && [...why].every(w => ['not on Binance', 'different coin on Binance', 'less than 220 days of history'].includes(w)), 'unexpected reasons: ' + [...why]);
   });
   await test('scan: same results as the reference', () => {
-    const r = JSON.parse(JSON.stringify(result)); delete r.ranAt;
+    const r = JSON.parse(JSON.stringify(result)); delete r.ranAt; if (r.live) delete r.live.bot;
     same('scan', r);
   });
   await test('scan: picks on a day with buy signals (made-up market cut 1,200 days earlier)', async () => {
@@ -94,7 +94,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     const r = await scan(100, Object.assign({}, scanInputs(early), { pause: 0 }));
     ok(r.picks.length > 0, 'expected picks on that day');
     r.picks.forEach(k => ok(k.stop < k.entry, k.sym + ' stop above entry'));
-    const x = JSON.parse(JSON.stringify(r)); delete x.ranAt;
+    const x = JSON.parse(JSON.stringify(r)); delete x.ranAt; if (x.live) delete x.live.bot;
     same('scan-with-picks', x);
   });
 
@@ -112,8 +112,9 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(Array.isArray(r.tp) && r.tp.length === 14 && r.tp[7].s2019 === r.main.s2019.v11.final, 'take-profit comparison missing, or its "none" row differs from v1.1');
     ok(Array.isArray(r.early) && r.early.length === 5 && r.early.every(x => isFinite(x.s2019)), 'early-momentum comparison missing');
     ok(r.funding && r.funding.after.length === 5 && r.funding.core.length === 7 && r.funding.picks.length === 3, 'funding test missing');
+    ok(r.exec && r.exec.picks.length === 6 && r.exec.core.length === 3 && r.exec.picks[0].s2019 === r.tp[0].s2019, 'harsh-execution test missing, or its first row differs from the backtest');
     ok(Array.isArray(r.coreTests) && r.coreTests.length >= 12 && r.coreTests[0].s2019 === r.main.s2019.core.final && r.coreTests[0].s2022 === r.main.s2022.core.final, 'the core comparison should match the Bitcoin core exactly');
-    delete r.ranAt; delete r.seconds; delete r.gate; delete r.stops; delete r.coreTests; delete r.tp; delete r.early; delete r.funding;
+    delete r.ranAt; delete r.seconds; delete r.gate; delete r.stops; delete r.coreTests; delete r.tp; delete r.early; delete r.funding; delete r.exec;
     same('stress-test', r);
   });
 
@@ -131,6 +132,10 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     const app = fs.readFileSync(path.join(ROOT, 'site', 'app.js'), 'utf8');
     ok(app.includes(`const HEAT = [${LEVELS.join(', ')}];`), 'site/app.js HEAT levels differ from engine/heat.js');
     ok(heat(-0.01).label === 'negative' && heat(0.06).label === 'normal' && heat(0.35).label === 'hot' && heatLine({ fund7: 0.06 }).includes('6% a year'), 'heat levels wrong');
+  });
+  await test('bot dry run: runs alongside the live record', () => {
+    const b = result.live && result.live.bot;
+    ok(b && !b.error && b.eq.length === result.live.eq.length && Array.isArray(b.orders) && Array.isArray(b.fills), 'bot dry run missing or broken');
   });
   await test('alert: quiet day sends one short message', () => {
     const a = buildAlert(result, result, 'https://x/', null, {});
