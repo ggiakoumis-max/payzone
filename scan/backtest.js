@@ -41,7 +41,7 @@ async function binanceMarket() {
   const got = await pool(list, 4, async c => {
     const k = (await src.binanceKlines(c.pair, { pages: 6, tries: 5 })).filter(x => x[6] < now);
     if (++done % 100 === 0) log(done, 'coins');
-    return k.length >= 30 ? { sym: c.base, live: c.live, d: { t: k.map(x => Math.round(x[0] / DAY)), h: k.map(x => +x[2]), l: k.map(x => +x[3]), c: k.map(x => +x[4]), v: k.map(x => +x[7]) } } : null;
+    return k.length >= 30 ? { sym: c.base, live: c.live, d: { t: k.map(x => Math.round(x[0] / DAY)), o: k.map(x => +x[1]), h: k.map(x => +x[2]), l: k.map(x => +x[3]), c: k.map(x => +x[4]), v: k.map(x => +x[7]) } } : null;
   });
   const raw = got.filter(Boolean);
   log(`Got candles for ${raw.length} of ${list.length} coins (${list.filter(c => !c.live).length} of them delisted on Binance).`);
@@ -144,10 +144,23 @@ function walkEarly(c, P, mode) {
   }
   return trades;
 }
+// Harsh execution (see the "exec" test): exec 'nextOpen' = a bot fills at the next day's open; 'nextClose' = a whole day late.
+// miss = about 1 buy in 10 fails (fixed pattern, so runs repeat). The stop stays where the signal set it, so a worse fill means more risk.
+const missed = (sym, ei) => { let h = ei; for (const ch of sym) h = (h * 31 + ch.charCodeAt(0)) % 1000003; return h % 10 === 0; };
 function coinTrades(c, P) {
-  const trades = P.early ? walkEarly(c, P, P.early) : walk(c.d, c.ind, Object.assign({}, RULES, { entryN: P.entryN, atrM: P.atrM }), P.rs).trades;
-  const T = c.d.t, C = c.d.c;
-  const out = trades.map(t => ({ et: T[t.ei], ep: t.entry, risk: t.risk, xt: t.xi != null ? T[t.xi] : null, xp: t.xi != null ? t.exit : null }));
+  const raw = P.early ? walkEarly(c, P, P.early) : walk(c.d, c.ind, Object.assign({}, RULES, { entryN: P.entryN, atrM: P.atrM }), P.rs).trades;
+  const T = c.d.t, C = c.d.c, O = c.d.o, N = C.length;
+  const fillAt = i => P.exec === 'nextClose' ? (i + 1 < N ? [T[i + 1], C[i + 1]] : null) : P.exec === 'nextOpen' ? (i + 1 < N ? [T[i + 1], O ? O[i + 1] : C[i]] : null) : [T[i], C[i]];
+  const trades = [];
+  raw.forEach(t => {
+    if (P.miss && missed(c.sym, t.ei)) return;
+    const f = fillAt(t.ei); if (!f) return;
+    const stop = t.entry * (1 - t.risk), risk = (f[1] - stop) / f[1]; if (!(risk > 0)) return; // filled below the stop: no trade
+    let xt = null, xp = null;
+    if (t.xi != null) { const g = fillAt(t.xi) || [T[t.xi], C[t.xi]]; xt = g[0]; xp = g[1]; }
+    trades.push({ ei: t.ei, entry: f[1], et: f[0], risk, xt, xp });
+  });
+  const out = trades.map(t => ({ et: t.et, ep: t.entry, risk: t.risk, xt: t.xt, xp: t.xp }));
   // a coin that was delisted while held: sold at its last price (usually after a collapse)
   const last = out[out.length - 1];
   if (last && last.xt == null && c.delisted) { last.xt = T[c.N - 1]; last.xp = C[c.N - 1]; last.delisted = true; }
@@ -156,7 +169,7 @@ function coinTrades(c, P) {
 
 // ---------- the account, day by day (same accounting as the Live record in engine/scan.js) ----------
 function simulate(M, tradesByCoin, P, from, to, withPicks) {
-  const { coins, btc, top50, top100 } = M, cost = FIX.cost;
+  const { coins, btc, top50, top100 } = M, cost = P.cost || FIX.cost;
   const g0 = Math.max(gOf(from), G0) - G0, g1 = Math.min(gOf(to), M.lastG) - G0;
   const byDay = new Map();
   if (withPicks) tradesByCoin.forEach((list, ci) => list.forEach(tr => { const g = tr.et - G0; if (g >= g0 && g <= g1 && tr.risk > 0 && tr.risk <= P.maxRisk) { if (!byDay.has(g)) byDay.set(g, []); byDay.get(g).push({ ci, tr }); } }));
@@ -211,8 +224,8 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
 // Funding versions (see the "funding" test): hot = an annualised 7-day funding level; mode 'noBuy' = don't switch into Bitcoin while
 // funding is above it, 'exit' = also go to cash while it is above it; neg = also hold Bitcoin early when funding turns negative and the
 // price is back above its 50-day average (a washed-out market), until it closes below the 50-day.
-function coreOnly(M, from, to, { n = 150, confirm = 1, mix = { BTC: 1 }, weekly = false, wk30 = false, rise = 0, hot = 0, mode = 'noBuy', neg = false } = {}) {
-  const g0 = Math.max(gOf(from), G0) - G0, g1 = Math.min(gOf(to), M.lastG) - G0, cost = FIX.cost;
+function coreOnly(M, from, to, { n = 150, confirm = 1, mix = { BTC: 1 }, weekly = false, wk30 = false, rise = 0, hot = 0, mode = 'noBuy', neg = false, costX = 0 } = {}) {
+  const g0 = Math.max(gOf(from), G0) - G0, g1 = Math.min(gOf(to), M.lastG) - G0, cost = costX || FIX.cost;
   const legs = Object.entries(mix).map(([sym, w]) => {
     const c = M.coins.find(x => x.sym === sym); if (!c) throw new Error('no data for ' + sym);
     const C = c.d.c, avg = new Float64Array(C.length).fill(NaN); let s = 0;
@@ -278,7 +291,7 @@ function summary(eq, closed, g0) {
   log(`${M.coins.length} coins (${M.coins.filter(c => c.delisted).length} delisted), up to ${end}. Running the tests…`);
 
   const cache = new Map();
-  const tradesFor = P => { const k = `${P.entryN}|${P.atrM}|${P.rs}|${P.early || ''}`; if (!cache.has(k)) cache.set(k, M.coins.map(c => c.sym === 'BTC' ? [] : coinTrades(c, P))); return cache.get(k); };
+  const tradesFor = P => { const k = `${P.entryN}|${P.atrM}|${P.rs}|${P.early || ''}|${P.exec || ''}|${P.miss ? 1 : ''}`; if (!cache.has(k)) cache.set(k, M.coins.map(c => c.sym === 'BTC' ? [] : coinTrades(c, P))); return cache.get(k); };
   const run = (P, from, to = end, picks = true) => simulate(M, tradesFor(P), P, from, to, picks);
   const slim = r => ({ final: r.final, dd: r.dd, trades: r.trades, win: r.win, delistedLosses: r.delistedLosses });
 
@@ -361,6 +374,15 @@ function summary(eq, closed, g0) {
   const fnow = [...M.f7].reverse().find(isFinite);
   const funding = { from: F0, days: FUND.size, now: fnow == null ? null : rd(fnow, 3), after, core: fundCore, picks: fundPicks };
 
+  // harsh execution: would a bot that trades for real still keep the results? (core plan: picks at 1% risk)
+  const EX = [['Backtest as now (fills at the signal close, 0.2% a trade)', {}], ['Bot fills at the next day\'s open', { exec: 'nextOpen' }],
+    ['Bot a whole day late (next day\'s close)', { exec: 'nextClose' }], ['Next open + 0.3% a trade (slippage)', { exec: 'nextOpen', cost: 0.003 }],
+    ['Next open + 0.3% + 1 in 10 buys missed', { exec: 'nextOpen', cost: 0.003, miss: true }], ['Everything harsh: a day late + 0.3% + 1 in 10 missed', { exec: 'nextClose', cost: 0.003, miss: true }]];
+  const exec = { picks: EX.map(([label, o]) => { const P = Object.assign({}, V11, { risk: 0.01 }, o); const a = run(P, S19), b = run(P, S22);
+      return { label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, avgRet: a.avgRet }; }),
+    core: [['Bitcoin core as now', {}], ['Bitcoin core, 0.3% a trade', { costX: 0.003 }], ['Bitcoin core, 0.5% a trade', { costX: 0.005 }]].map(([label, o]) => {
+      const a = coreOnly(M, S19, end, o), b = coreOnly(M, S22, end, o); return { label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd }; }) };
+
   // the core's own switch rule: average length, waiting for 2 closes, Bitcoin + Ethereum
   const coreTests = [];
   const CT = [['150-day (now)', { n: 150 }], ['100-day', { n: 100 }], ['200-day', { n: 200 }],
@@ -382,7 +404,7 @@ function summary(eq, closed, g0) {
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },
-    gate, stops, coreTests, tp, early, funding, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
+    gate, stops, coreTests, tp, early, funding, exec, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
     verdict: { picksWon, fullYears: fullYears.length, beatBoth, cells: cells.length,
       tunedBeatV11: wf.tuned.b > wf.v11.b, v11BeatCoreB: wf.v11.b > wf.core.b }
   };

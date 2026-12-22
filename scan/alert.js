@@ -73,7 +73,8 @@ function buildAlert(scan, prev, siteUrl, mine, opts) {
   if (lv && lv.eq && lv.eq.length) { const e = a => usd(a[a.length - 1]); L.push('', core ? `📈 Live record since ${day(lv.start)} ($1,000): Bitcoin core plan ${e(lv.core)} · with picks ${e(lv.eq)} · Bitcoin ${e(lv.btc)}` : `📈 Live record since ${day(lv.start)}: ${e(lv.eq)} vs Bitcoin core ${e(lv.core)} · Bitcoin ${e(lv.btc)}`); }
   const cyc = cycleLine(new Date(Date.parse(btc.asOf + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10));
   const hl = heatLine(scan.heat);
-  L.push('', cyc); if (hl) L.push(hl);
+  const bot = scan.live && scan.live.bot && (scan.live.bot.orders || []).length ? `🤖 Bot dry run (paper only, no real orders): at the next open it would ${scan.live.bot.orders.map(o => `${o.order.replace(/^./, ch => ch.toLowerCase())} (${Math.round((o.share || 0) * 100)}%)`).join('; ')}` : null;
+  L.push('', cyc); if (hl) L.push(hl); if (bot) L.push(bot);
   L.push('', (siteUrl ? `Full page: ${siteUrl}\n` : '') + 'Past results, educational only, not financial advice.');
   const text = `PAY ZONE · ${day(btc.asOf)}\n` + L.join('\n');
   const html = `<div style="font-family:-apple-system,Segoe UI,sans-serif;font-size:15px;line-height:1.5;color:#131722">${text.split('\n').map(x => x ? x.replace(/&/g, '&amp;').replace(/</g, '&lt;') : '&nbsp;').join('<br>')}</div>`;
@@ -89,7 +90,7 @@ function buildAlert(scan, prev, siteUrl, mine, opts) {
     const q = [`PAY ZONE · ${day(btc.asOf)} · ✅ no action today`,
       `${M.coreUp ? '🟢 Bitcoin core: HOLD' : '🟡 Bitcoin core: CASH (Bybit Earn)'} · BTC ${price(M.btcPx)} (150-day ${price(M.sma150)})`,
       M.btcUp === false ? `No ${core ? 'optional ' : 'new '}picks while Bitcoin is below its 200-day average (${price(M.sma200)}).` : P.length ? `${core ? 'Optional picks' : 'Picks'} unchanged: ${P.map(k => k.sym).join(', ')}.` : `No ${core ? 'optional ' : ''}picks today.`];
-    q.push(cyc); if (hl) q.push(hl);
+    q.push(cyc); if (hl) q.push(hl); if (bot) q.push(bot);
     if (TL.length) q.push(`Your trades: ${holdN ? holdN + ' on hold' : ''}${holdN && otherN ? ', ' : ''}${otherN ? otherN + ' to check on the page' : ''}.`);
     q.push(`Full summary on Mondays${siteUrl ? ' · ' + siteUrl : ''}`);
     const qt = q.join('\n');
