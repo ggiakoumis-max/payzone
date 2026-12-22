@@ -78,4 +78,17 @@ async function bybitCoins() {
   return j.result.list.filter(x => x.quoteCoin === 'USDT' && x.status === 'Trading').map(x => x.baseCoin);
 }
 
-module.exports = { getJSON, coinList, klines, binanceKlines, binancePairs, bybitCoins, state, sleep };
+// Bitcoin funding rate, 7-day average as a yearly rate (market heat). OKX first (reachable from GitHub), Bybit as backup.
+async function funding() {
+  try {
+    const j = await getJSON('https://www.okx.com/api/v5/public/funding-rate-history?instId=BTC-USDT-SWAP&limit=21', { tries: 2 });
+    const r = (j.data || []).map(x => +x.fundingRate).filter(isFinite);
+    if (r.length >= 15) return { fund7: r.reduce((a, x) => a + x, 0) / r.length * 3 * 365, src: 'OKX', asOf: new Date(+j.data[0].fundingTime).toISOString() };
+  } catch (e) { /* try Bybit */ }
+  const j = await getJSON('https://api.bybit.com/v5/market/funding/history?category=linear&symbol=BTCUSDT&limit=21', { tries: 2 });
+  const L = (j.result && j.result.list) || [], r = L.map(x => +x.fundingRate).filter(isFinite);
+  if (r.length < 15) throw new Error('not enough funding data');
+  return { fund7: r.reduce((a, x) => a + x, 0) / r.length * 3 * 365, src: 'Bybit', asOf: new Date(+L[0].fundingRateTimestamp).toISOString() };
+}
+
+module.exports = { getJSON, coinList, klines, binanceKlines, binancePairs, bybitCoins, funding, state, sleep };

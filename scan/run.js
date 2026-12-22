@@ -44,6 +44,7 @@ async function main({ env = process.env, sources = src, send = { sendTelegram, s
   log('Scanning', UNIVERSE, 'coins…');
   const result = await scan(UNIVERSE, { list: top => sources.coinList(top, env.CG_KEY), bybit, klines: sources.klines, pause });
   result.plan = env.PLAN === 'picks' ? 'picks' : 'core';
+  if (sources.funding) { try { result.heat = await sources.funding(); log(`Market heat: Bitcoin funding ${(result.heat.fund7 * 100).toFixed(1)}% a year (${result.heat.src})`); } catch (e) { log('Funding rate not reachable:', e.message); } }
   result.source = { candles: sources.state.binanceOK ? 'Binance' : 'OKX', list: env.CG_KEY ? 'CoinGecko' : 'CoinMarketCap', seconds: Math.round((Date.now() - t0) / 1000) };
   log(`Done in ${result.source.seconds}s: ${result.coins.length} coins, ${result.picks.length} picks, candles from ${result.source.candles}`);
 
