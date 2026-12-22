@@ -110,9 +110,16 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
     prevBc = bc;
     const coreUp = isFinite(btc.sma150[bi]) && bc > btc.sma150[bi];
     if (coreUp !== parked) { idle *= 1 - cost; parked = coreUp; }
+    // take profit (see the "tp" test below): P.tp = [[R, share], ...] sells that share of the starting amount at entry × (1 + R × risk),
+    // on the first day after entry whose high reaches it (a resting limit order). Whatever is left follows the trailing stop as usual.
+    if (P.tp) for (let k = pos.length - 1; k >= 0; k--) { const p = pos[k], c = coins[p.ci], i = c.idx[g];
+      if (i < 0 || g <= p.tr.et - G0 || (p.tr.xt != null && p.tr.xt - G0 < g)) continue;
+      P.tp.forEach(([R, share], j) => { if (p.tpDone[j] || p.q <= 0) return; const tgt = p.tr.ep * (1 + R * p.tr.risk);
+        if (c.d.h[i] >= tgt) { const qs = Math.min(p.q, p.q0 * share); let v = qs * tgt * (1 - cost); if (parked) v *= 1 - cost; idle += v; p.tpGot += v; p.q -= qs; p.tpDone[j] = true; p.tpHit = true; } });
+      if (p.q <= 1e-12) { closed.push({ ret: p.tpGot / p.cost - 1, delisted: false, under: p.under, cost: p.cost, gain: p.tpGot - p.cost, tp: true }); pos.splice(k, 1); } }
     for (let k = pos.length - 1; k >= 0; k--) { const p = pos[k];
       if (p.tr.xt != null && p.tr.xt - G0 <= g) { let v = p.q * p.tr.xp * (1 - cost); if (parked) v *= 1 - cost; idle += v;
-        closed.push({ ret: p.tr.xp / p.tr.ep * (1 - cost) * (1 - cost) - 1, delisted: !!p.tr.delisted, under: p.under, cost: p.cost, gain: v - p.cost }); pos.splice(k, 1); } }
+        closed.push({ ret: P.tp ? (p.tpGot + v) / p.cost - 1 : p.tr.xp / p.tr.ep * (1 - cost) * (1 - cost) - 1, delisted: !!p.tr.delisted, under: p.under, cost: p.cost, gain: (p.tpGot || 0) + v - p.cost, tp: !!p.tpHit }); pos.splice(k, 1); } }
     let val = idle; pos.forEach(p => { const x = close(coins[p.ci], g); if (x != null) p.last = x; val += p.q * p.last; });
     const cand = byDay.get(g);
     // when new picks are allowed (see the "gate" test below): '200' = Bitcoin above its 200-day average (v1.1),
@@ -129,7 +136,7 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
           if (pos.length >= P.maxPicks || pos.some(p => p.ci === x.ci)) return;
           const amt = Math.min(val * Math.min(RULES.maxWeight, size * P.risk / x.tr.risk), idle); if (amt < 1) return;
           idle -= amt; let net = amt * (1 - cost); if (parked) net *= 1 - cost;
-          pos.push({ ci: x.ci, tr: x.tr, q: net / x.tr.ep, last: x.tr.ep, cost: amt, under: !up200 });
+          pos.push({ ci: x.ci, tr: x.tr, q: net / x.tr.ep, q0: net / x.tr.ep, last: x.tr.ep, cost: amt, under: !up200, tpGot: 0, tpDone: [] });
         });
     }
     let v2 = idle; pos.forEach(p => v2 += p.q * p.last); eq.push(v2);
@@ -185,7 +192,8 @@ function summary(eq, closed, g0) {
   if (yPrev != null) years[yPrev] = eq[eq.length - 1] / prev - 1;
   const monthly = []; eq.forEach((v, k) => { const d = iso(g0 + G0 + k); if (d.endsWith('-01') || k === eq.length - 1) monthly.push([d, Math.round(v)]); });
   return { final: Math.round(eq[eq.length - 1]), dd: rd(dd, 3), trades: closed.length, win: closed.length ? rd(closed.filter(x => x.ret > 0).length / closed.length, 3) : null,
-    delistedLosses: closed.filter(x => x.delisted).length, years, monthly, under: underStats(closed) };
+    delistedLosses: closed.filter(x => x.delisted).length, years, monthly, under: underStats(closed), tpHits: closed.filter(x => x.tp).length,
+    avgRet: closed.length ? rd(closed.reduce((a, x) => a + x.ret, 0) / closed.length, 3) : null };
 }
 
 (async () => {
@@ -240,6 +248,14 @@ function summary(eq, closed, g0) {
   [2, 2.5, 3, 3.5].forEach(atrM => ['200', 'none'].forEach(g => { const P = Object.assign({}, V11, { risk: 0.01, atrM, gate: g }); const a = run(P, S19), b = run(P, S22);
     stops.push({ atrM, gate: g, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, y2022: rd(a.years[2022], 3), under: a.under }); }));
 
+  // take profit on picks: none (v1.1) vs selling part or all at price milestones (R = entry to exit stop), at 1% and 1.5% risk
+  const TP = [['None (v1.1: trailing stop only)', null], ['Sell 1/3 at +2R', [[2, 1 / 3]]], ['Sell 1/2 at +2R', [[2, 0.5]]],
+    ['Sell 1/3 at +1R and 1/3 at +2R', [[1, 1 / 3], [2, 1 / 3]]], ['Sell 1/3 at +3R', [[3, 1 / 3]]], ['Sell all at +3R', [[3, 1]]], ['Sell all at +2R', [[2, 1]]]];
+  const tp = [];
+  [0.01, 0.015].forEach(risk => TP.forEach(([label, rule]) => { const P = Object.assign({}, V11, { risk, tp: rule }); const a = run(P, S19), b = run(P, S22);
+    tp.push({ label, risk, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, avgRet: a.avgRet, tpHits: a.tpHits,
+      years: Object.fromEntries(Object.entries(a.years).map(([y, v]) => [y, rd(v, 3)])) }); }));
+
   // the core's own switch rule: average length, waiting for 2 closes, Bitcoin + Ethereum
   const coreTests = [];
   const CT = [['150-day (now)', { n: 150 }], ['100-day', { n: 100 }], ['200-day', { n: 200 }],
@@ -258,7 +274,7 @@ function summary(eq, closed, g0) {
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },
-    gate, stops, coreTests, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
+    gate, stops, coreTests, tp, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
     verdict: { picksWon, fullYears: fullYears.length, beatBoth, cells: cells.length,
       tunedBeatV11: wf.tuned.b > wf.v11.b, v11BeatCoreB: wf.v11.b > wf.core.b }
   };
