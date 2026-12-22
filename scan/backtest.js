@@ -65,6 +65,7 @@ function prepare(coins) {
     const d = c.d, N = d.c.length;
     // rules.js works on millisecond times; this file keeps day numbers
     const ind = indicators({ t: d.t.map(g => g * DAY), h: d.h, l: d.l, c: d.c }, t => btcAt.get(t / DAY), c.sym === 'BTC');
+    c.ratio = d.t.map((t, i) => { const b = btcAt.get(t); return b ? d.c[i] / b : NaN; }); // price in Bitcoin, for the early-momentum test
     const qv = new Float64Array(N).fill(NaN); let sv = 0;
     for (let i = 0; i < N; i++) { sv += d.v[i]; if (i >= 30) sv -= d.v[i - 30]; if (i >= 29) qv[i] = sv / 30; }
     const idx = new Int32Array(W).fill(-1); d.t.forEach((t, i) => { if (t - G0 >= 0 && t - G0 < W) idx[t - G0] = i; });
@@ -85,8 +86,38 @@ function prepare(coins) {
 }
 
 // ---------- each coin's own trades under one setting (engine/rules.js) ----------
+// Early-momentum entries (see the "early" test below). Same exit as v1.1 (3.5 x ATR trailing stop, parabolic lock); only the buy differs:
+//   rsFirst: the coin's price in Bitcoin makes a 55-day high (it starts beating Bitcoin) while above its 200-day average, before any price breakout
+//   volume:  a 20-day price breakout on a volume surge (3-day volume over 2x its 50-day average), above the 200-day, beating Bitcoin
+//   ma50:    the price crosses above a rising 50-day average, above the 200-day, beating Bitcoin
+//   b20:     a 20-day price breakout, above the 200-day, beating Bitcoin
+function walkEarly(c, P, mode) {
+  const d = c.d, ind = c.ind, N = d.c.length, C = d.c, H = d.h, V = d.v, R = c.ratio, trades = [];
+  const m50 = new Float64Array(N).fill(NaN); { let s = 0; for (let i = 0; i < N; i++) { s += C[i]; if (i >= 50) s -= C[i - 50]; if (i >= 49) m50[i] = s / 50; } }
+  const avgV = (i, n) => { let s = 0; for (let k = i - n + 1; k <= i; k++) s += V[k]; return s / n; };
+  const hi = (A, i, n) => { let m = -Infinity; for (let k = i - n; k < i; k++) m = Math.max(m, A[k]); return m; };
+  let pos = null;
+  for (let i = RULES.trendN; i < N; i++) {
+    if (pos) {
+      pos.peak = Math.max(pos.peak, C[i]);
+      if (RULES.paraX && i >= 15 && C[i] / C[i - 15] >= 1 + RULES.paraX) pos.m = RULES.paraM;
+      pos.stop = Math.max(pos.stop, pos.peak - pos.m * ind.atr[i]);
+      if (C[i] < pos.stop) { const t = trades[trades.length - 1]; t.xi = i; t.exit = C[i]; pos = null; }
+      continue;
+    }
+    if (!(C[i] > ind.sma[i]) || !(ind.atr[i] > 0)) continue;
+    let go = false;
+    if (mode === 'rsFirst') go = isFinite(R[i]) && R[i] > hi(R, i, 55);
+    else if (mode === 'volume') go = ind.rsOk[i] && C[i] > hi(H, i, 20) && avgV(i, 3) > 2 * avgV(i, 50);
+    else if (mode === 'ma50') go = ind.rsOk[i] && C[i] > m50[i] && C[i - 1] <= m50[i - 1] && m50[i] > m50[i - 10];
+    else if (mode === 'b20') go = ind.rsOk[i] && C[i] > hi(H, i, 20);
+    if (go) { const stop = C[i] - P.atrM * ind.atr[i]; pos = { peak: C[i], stop, m: P.atrM };
+      trades.push({ ei: i, xi: null, entry: C[i], risk: (C[i] - stop) / C[i], exit: null }); }
+  }
+  return trades;
+}
 function coinTrades(c, P) {
-  const { trades } = walk(c.d, c.ind, Object.assign({}, RULES, { entryN: P.entryN, atrM: P.atrM }), P.rs);
+  const trades = P.early ? walkEarly(c, P, P.early) : walk(c.d, c.ind, Object.assign({}, RULES, { entryN: P.entryN, atrM: P.atrM }), P.rs).trades;
   const T = c.d.t, C = c.d.c;
   const out = trades.map(t => ({ et: T[t.ei], ep: t.entry, risk: t.risk, xt: t.xi != null ? T[t.xi] : null, xp: t.xi != null ? t.exit : null }));
   // a coin that was delisted while held: sold at its last price (usually after a collapse)
@@ -205,7 +236,7 @@ function summary(eq, closed, g0) {
   log(`${M.coins.length} coins (${M.coins.filter(c => c.delisted).length} delisted), up to ${end}. Running the tests…`);
 
   const cache = new Map();
-  const tradesFor = P => { const k = `${P.entryN}|${P.atrM}|${P.rs}`; if (!cache.has(k)) cache.set(k, M.coins.map(c => c.sym === 'BTC' ? [] : coinTrades(c, P))); return cache.get(k); };
+  const tradesFor = P => { const k = `${P.entryN}|${P.atrM}|${P.rs}|${P.early || ''}`; if (!cache.has(k)) cache.set(k, M.coins.map(c => c.sym === 'BTC' ? [] : coinTrades(c, P))); return cache.get(k); };
   const run = (P, from, to = end, picks = true) => simulate(M, tradesFor(P), P, from, to, picks);
   const slim = r => ({ final: r.final, dd: r.dd, trades: r.trades, win: r.win, delistedLosses: r.delistedLosses });
 
@@ -256,6 +287,19 @@ function summary(eq, closed, g0) {
     tp.push({ label, risk, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, avgRet: a.avgRet, tpHits: a.tpHits,
       years: Object.fromEntries(Object.entries(a.years).map(([y, v]) => [y, rd(v, 3)])) }); }));
 
+  // early momentum: buy earlier than the 55-day breakout? Same exits, same 1% risk. headStart = for early buys that v1.1 also
+  // bought within the next 60 days, how much lower the early price was (average), and how many days sooner.
+  const EARLY = [['v1.1: 55-day breakout (now)', null], ['Starts beating Bitcoin (55-day high in BTC terms)', 'rsFirst'],
+    ['20-day breakout on a volume surge', 'volume'], ['Crosses a rising 50-day average', 'ma50'], ['20-day breakout', 'b20']];
+  const base = tradesFor(V11);
+  const early = EARLY.map(([label, mode]) => { const P = Object.assign({}, V11, { risk: 0.01, early: mode }); const a = run(P, S19), b = run(P, S22);
+    let n = 0, m = 0, gain = 0, days = 0;
+    if (mode) tradesFor(P).forEach((list, ci) => list.forEach(tr => { n++; const v = base[ci].find(x => x.et > tr.et && x.et - tr.et <= 60);
+      if (v) { m++; gain += v.ep / tr.ep - 1; days += v.et - tr.et; } }));
+    return { label, mode, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, avgRet: a.avgRet,
+      matched: n ? rd(m / n, 3) : null, headStart: m ? rd(gain / m, 3) : null, daysSooner: m ? Math.round(days / m) : null,
+      years: Object.fromEntries(Object.entries(a.years).map(([y, v]) => [y, rd(v, 3)])) }; });
+
   // the core's own switch rule: average length, waiting for 2 closes, Bitcoin + Ethereum
   const coreTests = [];
   const CT = [['150-day (now)', { n: 150 }], ['100-day', { n: 100 }], ['200-day', { n: 200 }],
@@ -274,7 +318,7 @@ function summary(eq, closed, g0) {
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },
-    gate, stops, coreTests, tp, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
+    gate, stops, coreTests, tp, early, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
     verdict: { picksWon, fullYears: fullYears.length, beatBoth, cells: cells.length,
       tunedBeatV11: wf.tuned.b > wf.v11.b, v11BeatCoreB: wf.v11.b > wf.core.b }
   };
