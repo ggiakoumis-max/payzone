@@ -30,7 +30,7 @@ async function history(c, klines) {
   // the same ticker can be a different coin on Binance: require the price within 10% of the market-cap list
   if (Math.abs(+k[k.length - 1][4] / c.current_price - 1) >= 0.1) return { why: 'different coin on Binance' };
   if (done.length < 220) return { why: 'less than 220 days of history' };
-  return { src: 'binance', t: done.map(x => x[0]), h: done.map(x => +x[2]), l: done.map(x => +x[3]), c: done.map(x => +x[4]), v: done.map(x => +x[7]) };
+  return { src: 'binance', t: done.map(x => x[0]), o: done.map(x => +x[1]), h: done.map(x => +x[2]), l: done.map(x => +x[3]), c: done.map(x => +x[4]), v: done.map(x => +x[7]) };
 }
 
 // The rules applied to one coin: today's status, levels and its full trade record
@@ -83,7 +83,7 @@ function run(d, btcMap, isBtc, noRS) {
     atrNow: atr[i], barsIn: open ? i - open.ei : null, tl,
     trs: trs.filter(x => x.et >= LIVE0 - DAY * 400 && (x.xt == null || x.xt >= LIVE0)),
     qv30: d.v ? d.v.slice(-30).reduce((a, b) => a + b, 0) / Math.min(30, d.v.length) : null,
-    rec: (() => { const o = { t: [], c: [], s150: [], s200: [], m90: [], v200: [] }; for (let k = 0; k < N; k++) if (d.t[k] >= LIVE0) { o.t.push(d.t[k]); o.c.push(C[k]); o.s150.push(sma150[k]); o.s200.push(sma[k]); o.m90.push(k >= 90 ? C[k] / C[k - 90] - 1 : null); o.v200.push(C[k] / sma[k] - 1); } return o; })(),
+    rec: (() => { const o = { t: [], o: [], c: [], s150: [], s200: [], m90: [], v200: [] }; for (let k = 0; k < N; k++) if (d.t[k] >= LIVE0) { o.t.push(d.t[k]); o.o.push(d.o ? d.o[k] : (k ? C[k - 1] : C[k])); o.c.push(C[k]); o.s150.push(sma150[k]); o.s200.push(sma[k]); o.m90.push(k >= 90 ? C[k] / C[k - 90] - 1 : null); o.v200.push(C[k] / sma[k] - 1); } return o; })(),
     momT: C.map((x, k) => k >= 90 ? [d.t[k], x / C[k - 90] - 1] : null).filter(Boolean),
     bt: { from: day(d.t[S]), sys: eq, hold: px / C[S], dd: mdd, trades: closed.length, win: closed.length ? wins / closed.length : null }
   };
@@ -129,9 +129,51 @@ function liveRecord(rows, btcMap) {
     });
     return { eq, closed, open: pos.map(p => ({ sym: p.tr.sym, in: day(p.tr.et), entry: rd(p.tr.ep, 6), now: rd(p.last, 6), ret: rd(p.last / p.tr.ep - 1, 3), usd: Math.round(p.q * p.last - p.cost) })), inBtc: parked };
   }
+  // Bot dry run: the same model, but every order is placed after the daily close and filled at the NEXT day's open, as a bot would.
+  // No real orders. orders = what it would place at tomorrow's open; fills = what it did, with the slippage from the signal close.
+  function bot(withPicks) {
+    const T = []; if (withPicks) elig.forEach(r => (r.trs || []).forEach(tr => { if (tr.et >= LIVE0) T.push(Object.assign({ sym: r.sym, row: r }, tr)); }));
+    const opn = (r, t) => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.o[i] : null; };
+    let idle = 1000, parked = false, pend = { core: null, sells: [], buys: [] }; const pos = [], eq = [], closed = [], fills = [];
+    days.forEach((t, di) => {
+      const bc = btc.rec.c[di], bo = btc.rec.o[di] || bc;
+      if (parked && di) idle *= bo / btc.rec.c[di - 1]; else if (!parked) idle += idle * 0.04 / 365;
+      // 1. tomorrow's orders from yesterday's close, filled at today's open
+      if (pend.core != null && pend.core !== parked) { idle *= 1 - cost; parked = pend.core; fills.push({ date: day(t), order: parked ? 'Buy BTC (core)' : 'Sell BTC to USDT (core)', ref: rd(btc.rec.c[di - 1], 6), fill: rd(bo, 6), slip: rd(bo / btc.rec.c[di - 1] - 1, 4) }); }
+      pend.sells.forEach(p => { const k = pos.indexOf(p); if (k < 0) return; const px = opn(p.tr.row, t) || p.last; let v = p.q * px * (1 - cost); if (parked) v *= 1 - cost; idle += v;
+        closed.push({ sym: p.tr.sym, in: p.inDay, out: day(t), ret: rd(v / p.cost - 1, 3), usd: Math.round(v - p.cost) }); fills.push({ date: day(t), order: 'Sell ' + p.tr.sym, ref: rd(p.tr.xp, 6), fill: rd(px, 6), slip: rd(px / p.tr.xp - 1, 4) }); pos.splice(k, 1); });
+      let val = idle; pos.forEach(p => val += p.q * (opn(p.tr.row, t) || p.last));
+      pend.buys.forEach(tr => { if (pos.length >= P.maxPicks || pos.some(p => p.tr.sym === tr.sym)) return; const px = opn(tr.row, t); if (!(px > 0)) return;
+        const stop = tr.ep * (1 - tr.risk), risk = (px - stop) / px; if (!(risk > 0 && risk <= P.maxRisk)) return;
+        const amt = Math.min(val * Math.min(P.maxWeight, P.risk / risk), idle); if (amt < 1) return; idle -= amt; let net = amt * (1 - cost); if (parked) net *= 1 - cost;
+        pos.push({ tr, q: net / px, last: px, cost: amt, inDay: day(t) }); fills.push({ date: day(t), order: 'Buy ' + tr.sym, ref: rd(tr.ep, 6), fill: rd(px, 6), slip: rd(px / tr.ep - 1, 4) }); });
+      pend = { core: null, sells: [], buys: [] };
+      if (parked) idle *= bc / bo;
+      // 2. after today's close: decide tomorrow's orders
+      pos.forEach(p => { const c = pxOn(p.tr.row, t); if (c != null) p.last = c; });
+      const coreUp = bc > btc.rec.s150[di]; if (coreUp !== parked) pend.core = coreUp;
+      pend.sells = pos.filter(p => p.tr.xt === t);
+      if (bc > btc.rec.s200[di]) {
+        const cand = T.filter(tr => tr.et === t); const ms = rows.map(r => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.m90[i] : null; }), vs = rows.map(r => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.v200[i] : null; });
+        cand.forEach(tr => { const i = tr.row.rec.t.indexOf(t); tr.sc = 0.6 * pctArr(ms, tr.row.rec.m90[i]) + 0.2 * pctArr(vs, tr.row.rec.v200[i]); });
+        pend.buys = cand.sort((a, b) => b.sc - a.sc);
+      }
+      let v2 = idle; pos.forEach(p => v2 += p.q * p.last); eq.push(Math.round(v2 * 100) / 100);
+    });
+    const total = eq[eq.length - 1] || 1000;
+    const orders = [];
+    if (pend.core != null) orders.push({ order: pend.core ? 'Buy BTC with the core cash (USDT)' : 'Sell the core BTC to USDT', share: rd(idle / total, 3) });
+    pend.sells.forEach(p => orders.push({ order: 'Sell all ' + p.tr.sym, share: rd(p.q * p.last / total, 3) }));
+    pend.buys.slice(0, Math.max(0, P.maxPicks - pos.length + pend.sells.length)).forEach(tr => orders.push({ order: 'Buy ' + tr.sym + ' at market', share: rd(Math.min(P.maxWeight, P.risk / tr.risk), 3),
+      stop: rd(tr.row.safety != null ? tr.row.safety : tr.ep * (1 - tr.risk), 6) }));
+    return { eq, closed, fills: fills.slice(-30), orders, inBtc: parked,
+      open: pos.map(p => ({ sym: p.tr.sym, in: p.inDay, entry: rd(p.q ? p.cost / p.q : 0, 6), now: rd(p.last, 6), ret: rd(p.q * p.last / p.cost - 1, 3), stop: rd(p.tr.row.safety, 6) })),
+      avgSlip: fills.length ? rd(fills.reduce((a, f) => a + Math.abs(f.slip || 0), 0) / fills.length, 4) : null };
+  }
   const main = sim('trs', true), noRS = sim('trsNoRS', true), core = sim('trs', false);
+  let dry = null; try { dry = bot(true); } catch (e) { dry = { error: String(e).slice(0, 120) }; }
   return { start: day(LIVE0), rules: 'v1.1', days: days.map(day), eq: main.eq, btc: btc.rec.c.map(c => Math.round(1000 * c / btc.rec.c[0] * 100) / 100), core: core.eq, noRS: noRS.eq,
-    closed: main.closed, open: main.open, inBtc: main.inBtc };
+    closed: main.closed, open: main.open, inBtc: main.inBtc, bot: dry };
 }
 
 async function scan(TOP, opts) {
