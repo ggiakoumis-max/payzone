@@ -5,7 +5,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Source+Sans+3:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
-<link rel="stylesheet" href="payzone.css?v=36">
+<link rel="stylesheet" href="payzone.css?v=37">
 </head><body>
 <!-- PAGE START: everything between the PAGE markers is shared with the claude.ai copy (dev/build-claude.js) -->
 <div class="wrap">
@@ -118,6 +118,7 @@
     <div class="lv-chart" id="lvChart" hidden><svg id="lvSvg" role="img" aria-label="Live record: account value since 1 October"></svg><div class="tip" id="lvTip"></div></div>
     <div class="tbl" id="lvMonthsWrap" hidden><table><thead><tr><th class="l nosort">Monthly review</th><th class="nosort">Pay Zone</th><th class="nosort">Bitcoin core only</th><th class="nosort">Bitcoin</th><th class="nosort">Coin picks added</th></tr></thead><tbody id="lvMonths"></tbody></table></div>
     <div class="tbl" id="lvTradesWrap" hidden><table><thead><tr><th class="l nosort">Model trades</th><th class="nosort">In</th><th class="nosort">Out</th><th class="nosort">Result</th></tr></thead><tbody id="lvTrades"></tbody></table></div>
+    <div class="bot" id="bot" hidden></div>
     <p class="note">Replayed each day from the scan's own data with the v1.1 rules: 1.5% risk, up to 8 picks, the Bitcoin core, 0.2% cost per trade and 4% a year on cash. It shows what following the signals exactly would have done, with no hindsight. <b>Without the beat-Bitcoin filter</b> runs the same rules minus that filter, so after a few months we can see whether the filter earns its place. A few weeks of results mean little; judge it after 2–3 months.</p>
   </section>
 
@@ -170,6 +171,6 @@
   <footer>Coins ranked by market cap (CoinGecko, or CoinMarketCap as a fallback). Prices from Binance daily candles (OKX if Binance is unreachable); coins not on Binance are listed under “How it works” and never picked. The system and its past tests are for education only, not financial advice. Past results don't predict future ones, and small coins can fall to zero.</footer>
 </div>
 <!-- PAGE END -->
-<script src="data-github.js?v=36"></script>
-<script src="app.js?v=36"></script>
+<script src="data-github.js?v=37"></script>
+<script src="app.js?v=37"></script>
 </body></html>

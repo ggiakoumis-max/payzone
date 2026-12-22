@@ -421,3 +421,15 @@ tr.hl td{background:var(--gold-soft)!important;font-weight:600}
 .heat .ticks span{position:absolute;transform:translateX(-50%);white-space:nowrap}
 .heat .k1{background:color-mix(in srgb,var(--g1) 55%,transparent)} .heat .k2{background:color-mix(in srgb,var(--g2) 50%,transparent)} .heat .k3{background:color-mix(in srgb,var(--g3) 55%,transparent)} .heat .k4{background:color-mix(in srgb,var(--g4) 60%,transparent)} .heat .k5{background:color-mix(in srgb,var(--warn) 55%,transparent)}
 .heat .dot{display:inline-block;width:11px;height:11px;border-radius:50%;vertical-align:-1px;margin-right:4px}
+
+/* v37: bot dry run (paper orders, no real trading) */
+.bot{background:var(--surface);border:1px solid var(--rule);border-left:4px solid var(--hold);border-radius:8px;padding:12px 16px;display:flex;flex-direction:column;gap:10px}
+.bot .hd{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px}
+.bot .hd b{font-family:var(--display);font-size:19px}
+.bot .hd span{font-size:13px;color:var(--ink-2)}
+.bot .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.bot .row div{background:var(--surface-2);border:1px solid var(--rule);border-radius:6px;padding:8px 10px;display:flex;flex-direction:column;gap:2px}
+.bot .row small{font-size:11px;color:var(--ink-3);text-transform:uppercase;letter-spacing:.04em}
+.bot .row b{font-family:var(--mono);font-size:17px;font-weight:600}
+.bot ul{margin:0;padding-left:18px;font-size:14px}
+.bot .tbl td,.bot .tbl th{white-space:nowrap}

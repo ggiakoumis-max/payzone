@@ -405,6 +405,22 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     $('stNote').textContent = z.note || '';
   }
 
+  // v37: bot dry run. The live model, but every order is placed after the close and filled at the next day's open, like a bot.
+  function renderBot(B, L) {
+    const el = $('bot'); if (!el) return;
+    if (!B || B.error || !B.eq || !B.eq.length) { el.hidden = true; return; }
+    const last = a => a[a.length - 1], gap = last(B.eq) / last(L.eq) - 1, g = Math.abs(gap) <= 0.01 ? 1 : Math.abs(gap) <= 0.03 ? 3 : 4;
+    const ord = (B.orders || []).length ? `<ul>${B.orders.map(o => `<li>${esc(o.order)} · ${Math.round((o.share || 0) * 100)}% of the account${o.stop ? ` · then a stop-loss at ${price(o.stop)}` : ''}</li>`).join('')}</ul>` : '<span class="fine">No orders: it would do nothing at tomorrow\'s open.</span>';
+    const fills = (B.fills || []).slice(-8).reverse();
+    el.hidden = false;
+    el.innerHTML = `<div class="hd"><b>🤖 Bot dry run</b><span>Paper only: no real orders. The same model, but every order fills at the next day's open, as a bot would.</span></div>
+      <div class="row"><div><small>Dry-run account</small><b class="g${g}">${usd(last(B.eq))}</b><span class="fine">model ${usd(last(L.eq))} (${pct(gap, 1)})</span></div>
+        <div><small>Orders filled</small><b>${(B.fills || []).length}</b><span class="fine">last 30 kept</span></div>
+        <div><small>Avg slippage</small><b>${B.avgSlip == null ? '—' : (B.avgSlip * 100).toFixed(2) + '%'}</b><span class="fine">open vs signal close</span></div></div>
+      <div><b style="font-size:14px">At tomorrow's open it would:</b>${ord}</div>
+      ${fills.length ? `<div class="tbl"><table><thead><tr><th class="l nosort">Recent fills</th><th class="nosort">Date</th><th class="nosort">Signal price</th><th class="nosort">Filled</th><th class="nosort">Slippage</th></tr></thead><tbody>${fills.map(f => `<tr><td class="l">${esc(f.order)}</td><td>${date(f.date)}</td><td>${price(f.ref)}</td><td>${price(f.fill)}</td><td class="${Math.abs(f.slip || 0) <= 0.005 ? 'g1' : Math.abs(f.slip || 0) <= 0.02 ? 'g3' : 'g4'}">${pct(f.slip, 2)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      <span class="fine">Green = the dry run keeps within 1% of the model. After 2–3 months this shows whether a bot trading for real would match the results, before any money is automated.</span>`;
+  }
   function renderLive(L) {
     const sec = $('liveSec');
     if (!L || L.error || !L.eq || !L.eq.length) { $('lvCheck').hidden = true; $('lvMonthsWrap').hidden = true; $('lvTiles').innerHTML = `<div><span class="k">${L && L.error ? 'The live record couldn\'t be worked out in this scan.' : 'The live record starts with the next scan.'}</span></div>`; $('lvChart').hidden = true; $('lvTradesWrap').hidden = true; return; }
@@ -412,6 +428,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     const pz = last(L.eq), bh = last(L.btc), co = last(L.core), nr = last(L.noRS);
     const gR = v => v >= 0.05 ? 1 : v >= 0 ? 2 : v >= -0.05 ? 3 : 4;
     const tile = (lab, col, v, note) => `<div><span class="k">${col ? `<i style="background:var(${col})"></i>` : ''}${lab}</span><b class="g${gR(r(v))}">${f(v)}</b><span class="s g${gR(r(v))}">${pct(r(v))}${note ? ` <span class="muted">· ${note}</span>` : ''}</span></div>`;
+    renderBot(L.bot, L);
     $('lvSub').textContent = `A model $1,000 following the rules from ${date(L.start)} · ${L.days.length} day${L.days.length === 1 ? '' : 's'} so far · now ${L.inBtc ? 'idle money in Bitcoin' : 'idle money in cash'}`;
     $('lvTiles').innerHTML = tile('Pay Zone v1.1', '--lv1', pz, (L.open || []).length ? `${L.open.length} open pick${L.open.length === 1 ? '' : 's'}` : 'no open picks')
       + tile('Bitcoin core only', '--lv2', co, 'no coin picks') + tile('Buy and hold Bitcoin', '--lv3', bh, '') + tile('Without beat-Bitcoin filter', '', nr, 'shadow test');
