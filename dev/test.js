@@ -126,6 +126,12 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     const c = cycle('2026-12-23');
     ok(c.d === 977 && c.toNext === 479 && c.m500 === -21 && /recoveries/.test(c.phase), 'unexpected cycle numbers ' + JSON.stringify(c));
   });
+  await test('market heat: alert and page use the same levels', () => {
+    const { heat, heatLine, LEVELS } = require('../engine/heat');
+    const app = fs.readFileSync(path.join(ROOT, 'site', 'app.js'), 'utf8');
+    ok(app.includes(`const HEAT = [${LEVELS.join(', ')}];`), 'site/app.js HEAT levels differ from engine/heat.js');
+    ok(heat(-0.01).label === 'negative' && heat(0.06).label === 'normal' && heat(0.35).label === 'hot' && heatLine({ fund7: 0.06 }).includes('6% a year'), 'heat levels wrong');
+  });
   await test('alert: quiet day sends one short message', () => {
     const a = buildAlert(result, result, 'https://x/', null, {});
     ok(a.quiet && a.text.includes('no action today') && a.text.includes('Cycle clock') && a.text.split('\n').length <= 7, 'not a short quiet message');
