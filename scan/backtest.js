@@ -47,6 +47,34 @@ async function binanceMarket() {
   log(`Got candles for ${raw.length} of ${list.length} coins (${list.filter(c => !c.live).length} of them delisted on Binance).`);
   return raw;
 }
+// ---------- Bitcoin funding rates (the fee leveraged traders pay; very high = crowded longs and liquidation risk) ----------
+// Monthly files from Binance's public data site (BTCUSDT perpetual, 8-hourly since Sep 2019). Returns Map(day number -> annualised rate).
+async function binanceFunding() {
+  const { execFileSync } = require('child_process'), os = require('os');
+  const out = new Map(), start = Date.UTC(2019, 8, 1), now = new Date();
+  for (let d = new Date(start); d < new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)); d.setUTCMonth(d.getUTCMonth() + 1)) {
+    const ym = d.toISOString().slice(0, 7), url = `https://data.binance.vision/data/futures/um/monthly/fundingRate/BTCUSDT/BTCUSDT-fundingRate-${ym}.zip`;
+    try {
+      const r = await fetch(url); if (!r.ok) { log('funding', ym, 'HTTP', r.status); continue; }
+      const f = path.join(os.tmpdir(), `fr-${ym}.zip`); fs.writeFileSync(f, Buffer.from(await r.arrayBuffer()));
+      execFileSync('unzip', ['-p', f], { encoding: 'utf8' }).split('\n').forEach(line => {
+        const x = line.split(','); const t = +x[0], rate = +x[x.length - 1]; if (!(t > 0) || !isFinite(rate)) return;
+        const g = Math.floor(t / DAY); out.set(g, (out.get(g) || 0) + rate * 365);
+      });
+    } catch (e) { log('funding', ym, 'failed:', e.message); }
+  }
+  log('Funding-rate days:', out.size);
+  return out;
+}
+// made-up funding for BT_FAKE runs: follows the 30-day price change, like real funding roughly does
+function fakeFunding(btc) { const m = new Map(); btc.d.t.forEach((g, i) => { if (i >= 30 && g >= Date.UTC(2019, 8, 1) / DAY) m.set(g, 0.1 + 0.6 * (btc.d.c[i] / btc.d.c[i - 30] - 1)); }); return m; }
+// 7-day average of the daily annualised funding, on the shared calendar
+function fundSeries(M, F) {
+  const f7 = new Float64Array(M.W).fill(NaN), q = [];
+  for (let g = 0; g < M.W; g++) { const v = F.get(g + G0); if (v == null) { q.length = 0; continue; } q.push(v); if (q.length > 7) q.shift(); if (q.length === 7) f7[g] = q.reduce((a, x) => a + x) / 7; }
+  return f7;
+}
+
 async function pool(items, n, fn) {
   let next = 0; const out = new Array(items.length);
   await Promise.all(Array.from({ length: n }, async () => {
@@ -157,7 +185,8 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
     // '150' = above its 150-day average, 'half' = always, at half size while Bitcoin is below its 200-day, 'none' = always
     const up200 = isFinite(btc.sma[bi]) && bc > btc.sma[bi], gate = P.gate || '200';
     const open = gate === '200' ? up200 : gate === '150' ? coreUp : true, size = gate === 'half' && !up200 ? 0.5 : 1;
-    if (cand && open) {
+    const fundOk = !(P.hot && M.f7 && isFinite(M.f7[g]) && M.f7[g] > P.hot); // no new picks while funding is overheated (funding test)
+    if (cand && open && fundOk) {
       const ms = [], vs = [];
       top100[g].forEach(ci => { const c = coins[ci], i = c.idx[g]; if (i >= 90) ms.push(c.d.c[i] / c.d.c[i - 90] - 1); if (i >= 0 && isFinite(c.sma[i])) vs.push(c.d.c[i] / c.sma[i] - 1); });
       const pct = (arr, v) => arr.filter(x => x < v).length / Math.max(1, arr.length - 1);
@@ -179,14 +208,18 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
 // each coin is held while its own close is above its own average and parked in cash (4% a year) otherwise. n 150, confirm 1, BTC only = the Bitcoin core.
 // Weinstein stage-analysis versions (see coreTests): weekly = switch only on the weekly close (Sunday's daily close, UTC);
 // wk30 = the average is the 30-week average of weekly closes; rise = only buy when the average is higher than it was `rise` days ago.
-function coreOnly(M, from, to, { n = 150, confirm = 1, mix = { BTC: 1 }, weekly = false, wk30 = false, rise = 0 } = {}) {
+// Funding versions (see the "funding" test): hot = an annualised 7-day funding level; mode 'noBuy' = don't switch into Bitcoin while
+// funding is above it, 'exit' = also go to cash while it is above it; neg = also hold Bitcoin early when funding turns negative and the
+// price is back above its 50-day average (a washed-out market), until it closes below the 50-day.
+function coreOnly(M, from, to, { n = 150, confirm = 1, mix = { BTC: 1 }, weekly = false, wk30 = false, rise = 0, hot = 0, mode = 'noBuy', neg = false } = {}) {
   const g0 = Math.max(gOf(from), G0) - G0, g1 = Math.min(gOf(to), M.lastG) - G0, cost = FIX.cost;
   const legs = Object.entries(mix).map(([sym, w]) => {
     const c = M.coins.find(x => x.sym === sym); if (!c) throw new Error('no data for ' + sym);
     const C = c.d.c, avg = new Float64Array(C.length).fill(NaN); let s = 0;
     if (wk30) { const wk = []; let last = NaN; for (let i = 0; i < C.length; i++) { if (c.d.t[i] % 7 === 3) { wk.push(C[i]); if (wk.length > 30) wk.shift(); if (wk.length === 30) last = wk.reduce((a, x) => a + x) / 30; } avg[i] = last; } }
     else for (let i = 0; i < C.length; i++) { s += C[i]; if (i >= n) s -= C[i - n]; if (i >= n - 1) avg[i] = s / n; }
-    return { c, avg, v: 1000 * w, held: false, prev: null, streak: 0, switches: 0 };
+    const a50 = new Float64Array(C.length).fill(NaN); { let t = 0; for (let i = 0; i < C.length; i++) { t += C[i]; if (i >= 50) t -= C[i - 50]; if (i >= 49) a50[i] = t / 50; } }
+    return { c, avg, a50, v: 1000 * w, held: false, prev: null, streak: 0, switches: 0, early: false };
   });
   const eq = [];
   for (let g = g0; g <= g1; g++) {
@@ -200,6 +233,9 @@ function coreOnly(M, from, to, { n = 150, confirm = 1, mix = { BTC: 1 }, weekly 
         const rising = !rise || (i >= rise && L.avg[i] > L.avg[i - rise]);
         let up = isFinite(L.avg[i]) && px > L.avg[i] && (L.held || rising);
         if (weekly && L.c.d.t[i] % 7 !== 3) up = L.held; // between weekly closes: no change
+        const f = M.f7 ? M.f7[g] : NaN;
+        if (hot && isFinite(f) && f > hot && (mode === 'exit' || !L.held)) up = false;
+        if (neg) { if (!up && isFinite(f) && f < 0 && px > L.a50[i]) L.early = true; if (L.early && !(px > L.a50[i])) L.early = false; if (L.early) up = true; if (isFinite(L.avg[i]) && px > L.avg[i]) L.early = false; }
         L.streak = up !== L.held ? L.streak + 1 : 0;
         if (L.streak >= confirm) { L.v *= 1 - cost; L.held = up; L.streak = 0; L.switches++; }
       } else if (!L.held) L.v *= 1 + FIX.cashYield / 365;
@@ -237,6 +273,7 @@ function summary(eq, closed, g0) {
   const raw = process.env.BT_FAKE ? require('../dev/fake').fakeMarket({ last: process.env.BT_FAKE_LAST ? +process.env.BT_FAKE_LAST : undefined }) : await binanceMarket();
   if (process.env.BT_FAKE) log('Made-up market:', raw.length, 'coins');
   const M = prepare(raw);
+  const FUND = process.env.BT_FAKE ? fakeFunding(M.btc) : await binanceFunding(); M.f7 = fundSeries(M, FUND);
   const end = iso(M.lastG), now = new Date(M.lastG * DAY);
   log(`${M.coins.length} coins (${M.coins.filter(c => c.delisted).length} delisted), up to ${end}. Running the tests…`);
 
@@ -305,6 +342,25 @@ function summary(eq, closed, g0) {
       matched: n ? rd(m / n, 3) : null, headStart: m ? rd(gain / m, 3) : null, daysSooner: m ? Math.round(days / m) : null,
       years: Object.fromEntries(Object.entries(a.years).map(([y, v]) => [y, rd(v, 3)])) }; });
 
+  // funding rates / liquidation risk. What followed each funding level (Bitcoin over the next 30 days), then rules that use it.
+  const F0 = '2020-01-01', fb = M.btc, BK = [['Negative (shorts crowded)', -Infinity, 0], ['Normal (0-10% a year)', 0, 0.1], ['Warm (10-30%)', 0.1, 0.3], ['Hot (30-50%)', 0.3, 0.5], ['Very hot (over 50%)', 0.5, Infinity]];
+  const after = BK.map(([label, lo, hi]) => { const r = [];
+    for (let g = gOf(F0) - G0; g < M.W - 30; g++) { const f = M.f7[g], i = fb.ff[g], j = fb.ff[g + 30]; if (!isFinite(f) || i < 0 || j < 0 || f < lo || f >= hi) continue; r.push(fb.d.c[j] / fb.d.c[i] - 1); }
+    r.sort((a, b) => a - b);
+    return { label, days: r.length, avg30: r.length ? rd(r.reduce((a, x) => a + x, 0) / r.length, 3) : null, med30: r.length ? rd(r[r.length >> 1], 3) : null,
+      fell10: r.length ? rd(r.filter(x => x < -0.1).length / r.length, 3) : null, rose20: r.length ? rd(r.filter(x => x > 0.2).length / r.length, 3) : null }; });
+  const FR = [['150-day (now)', {}], ['No new buys while funding over 30%', { hot: 0.3 }], ['No new buys while funding over 50%', { hot: 0.5 }],
+    ['Go to cash while funding over 50%', { hot: 0.5, mode: 'exit' }], ['Go to cash while funding over 30%', { hot: 0.3, mode: 'exit' }],
+    ['Buy early on negative funding (above 50-day)', { neg: true }], ['No buys over 50% + buy early on negative', { hot: 0.5, neg: true }]];
+  const S22b = '2022-01-01';
+  const fundCore = FR.map(([label, o]) => { const a = coreOnly(M, F0, end, o), b = coreOnly(M, S22b, end, o);
+    return { label, s2020: a.final, dd2020: a.dd, s2022: b.final, dd2022: b.dd, switches: a.switches, years: Object.fromEntries(Object.entries(a.years).map(([y, v]) => [y, rd(v, 3)])) }; });
+  const fundPicks = [['Picks as now', 0], ['No new picks while funding over 30%', 0.3], ['No new picks while funding over 50%', 0.5]].map(([label, h]) => {
+    const P = Object.assign({}, V11, { risk: 0.01, hot: h }); const a = run(P, F0), b = run(P, S22b);
+    return { label, s2020: a.final, dd2020: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win }; });
+  const fnow = [...M.f7].reverse().find(isFinite);
+  const funding = { from: F0, days: FUND.size, now: fnow == null ? null : rd(fnow, 3), after, core: fundCore, picks: fundPicks };
+
   // the core's own switch rule: average length, waiting for 2 closes, Bitcoin + Ethereum
   const coreTests = [];
   const CT = [['150-day (now)', { n: 150 }], ['100-day', { n: 100 }], ['200-day', { n: 200 }],
@@ -326,7 +382,7 @@ function summary(eq, closed, g0) {
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },
-    gate, stops, coreTests, tp, early, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
+    gate, stops, coreTests, tp, early, funding, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
     verdict: { picksWon, fullYears: fullYears.length, beatBoth, cells: cells.length,
       tunedBeatV11: wf.tuned.b > wf.v11.b, v11BeatCoreB: wf.v11.b > wf.core.b }
   };
