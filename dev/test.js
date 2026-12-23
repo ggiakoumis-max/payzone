@@ -133,6 +133,16 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(app.includes(`const HEAT = [${LEVELS.join(', ')}];`), 'site/app.js HEAT levels differ from engine/heat.js');
     ok(heat(-0.01).label === 'negative' && heat(0.06).label === 'normal' && heat(0.35).label === 'hot' && heatLine({ fund7: 0.06 }).includes('6% a year'), 'heat levels wrong');
   });
+  await test('account: one shared implementation for the live record and the stress test', () => {
+    const { runAccount } = require('../engine/account');
+    const uses = f => fs.readFileSync(path.join(ROOT, f), 'utf8').includes("require('") && /runAccount\(/.test(fs.readFileSync(path.join(ROOT, f), 'utf8'));
+    ok(uses('engine/scan.js') && uses('scan/backtest.js'), 'live record or stress test no longer uses engine/account.js');
+    // a year in cash: 4% a year, compounded daily; a Bitcoin switch costs one trade
+    const cash = runAccount(365, { btcClose: () => 100, coreUp: () => false, exitPrice: () => null, markPrice: () => null, candidates: () => [], record: () => ({}) }, { cost: 0.002, cashYield: 0.04, risk: 0.01, maxPicks: 8, maxWeight: 0.4 });
+    ok(Math.abs(cash.eq[364] - 1000 * Math.pow(1 + 0.04 / 365, 365)) < 1e-6, 'cash interest wrong');
+    const core = runAccount(2, { btcClose: i => [100, 110][i], coreUp: () => true, exitPrice: () => null, markPrice: () => null, candidates: () => [], record: () => ({}) }, { cost: 0.002, cashYield: 0, risk: 0.01, maxPicks: 8, maxWeight: 0.4 });
+    ok(Math.abs(core.eq[1] - 1000 * 0.998 * 1.1) < 1e-9, 'core switch or Bitcoin move wrong');
+  });
   await test('bot dry run: runs alongside the live record', () => {
     const b = result.live && result.live.bot;
     ok(b && !b.error && b.eq.length === result.live.eq.length && Array.isArray(b.orders) && Array.isArray(b.fills), 'bot dry run missing or broken');
