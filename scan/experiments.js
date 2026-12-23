@@ -1,0 +1,123 @@
+// Pay Zone stress test: the experiments. Each idea is run against the current rules (v1.1) every month, from 2019
+// and from 2022, so a change is only adopted if it wins in both periods. Called by scan/backtest.js, which owns the
+// market data and the account (engine/account.js); results go into site/data/robust.json.
+//   gate       when new picks may start (Bitcoin above its 200-day / 150-day / half size / always)
+//   stops      tighter exit stops, with and without the 200-day rule
+//   tp         take-profit styles for picks
+//   early      early-momentum entries instead of the 55-day breakout (walkEarly below)
+//   funding    funding rates and liquidation risk
+//   exec       harsh execution: bot fills at the next open, a day late, slippage, missed buys
+//   coreTests  the Bitcoin core's own switch rule: other averages, waiting for closes, Ethereum, Weinstein versions
+'use strict';
+const { RULES } = require('../engine/rules');
+const DAY = 864e5, G0 = Date.UTC(2017, 0, 1) / DAY;
+const gOf = iso => Date.parse(iso + 'T00:00:00Z') / DAY;
+const rd = (x, n = 4) => x == null || !isFinite(x) ? null : +(+x).toPrecision(n);
+
+// Early-momentum entries (see the "early" test below). Same exit as v1.1 (3.5 x ATR trailing stop, parabolic lock); only the buy differs:
+//   rsFirst: the coin's price in Bitcoin makes a 55-day high (it starts beating Bitcoin) while above its 200-day average, before any price breakout
+//   volume:  a 20-day price breakout on a volume surge (3-day volume over 2x its 50-day average), above the 200-day, beating Bitcoin
+//   ma50:    the price crosses above a rising 50-day average, above the 200-day, beating Bitcoin
+//   b20:     a 20-day price breakout, above the 200-day, beating Bitcoin
+function walkEarly(c, P, mode) {
+  const d = c.d, ind = c.ind, N = d.c.length, C = d.c, H = d.h, V = d.v, R = c.ratio, trades = [];
+  const m50 = new Float64Array(N).fill(NaN); { let s = 0; for (let i = 0; i < N; i++) { s += C[i]; if (i >= 50) s -= C[i - 50]; if (i >= 49) m50[i] = s / 50; } }
+  const avgV = (i, n) => { let s = 0; for (let k = i - n + 1; k <= i; k++) s += V[k]; return s / n; };
+  const hi = (A, i, n) => { let m = -Infinity; for (let k = i - n; k < i; k++) m = Math.max(m, A[k]); return m; };
+  let pos = null;
+  for (let i = RULES.trendN; i < N; i++) {
+    if (pos) {
+      pos.peak = Math.max(pos.peak, C[i]);
+      if (RULES.paraX && i >= 15 && C[i] / C[i - 15] >= 1 + RULES.paraX) pos.m = RULES.paraM;
+      pos.stop = Math.max(pos.stop, pos.peak - pos.m * ind.atr[i]);
+      if (C[i] < pos.stop) { const t = trades[trades.length - 1]; t.xi = i; t.exit = C[i]; pos = null; }
+      continue;
+    }
+    if (!(C[i] > ind.sma[i]) || !(ind.atr[i] > 0)) continue;
+    let go = false;
+    if (mode === 'rsFirst') go = isFinite(R[i]) && R[i] > hi(R, i, 55);
+    else if (mode === 'volume') go = ind.rsOk[i] && C[i] > hi(H, i, 20) && avgV(i, 3) > 2 * avgV(i, 50);
+    else if (mode === 'ma50') go = ind.rsOk[i] && C[i] > m50[i] && C[i - 1] <= m50[i - 1] && m50[i] > m50[i - 10];
+    else if (mode === 'b20') go = ind.rsOk[i] && C[i] > hi(H, i, 20);
+    if (go) { const stop = C[i] - P.atrM * ind.atr[i]; pos = { peak: C[i], stop, m: P.atrM };
+      trades.push({ ei: i, xi: null, entry: C[i], risk: (C[i] - stop) / C[i], exit: null }); }
+  }
+  return trades;
+}
+
+function runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND }) {
+  // when new picks are allowed: v1.1 (Bitcoin above its 200-day) vs earlier restarts, at the core plan's 1% and the picks plan's 1.5% risk
+  const GATES = ['200', '150', 'half', 'none'], gate = [];
+  [0.01, 0.015].forEach(risk => GATES.forEach(g => { const P = Object.assign({}, V11, { risk, gate: g }); const a = run(P, S19), b = run(P, S22);
+    const pick = r => ({ final: r.final, dd: r.dd, trades: r.trades, win: r.win, under: r.under, years: Object.fromEntries(Object.entries(r.years).map(([y, v]) => [y, rd(v, 3)])) });
+    gate.push({ gate: g, risk, s2019: pick(a), s2022: pick(b) }); }));
+  // tighter stops: does a closer exit stop make buying below Bitcoin's 200-day safe? (1% risk; size grows as the stop tightens)
+  const stops = [];
+  [2, 2.5, 3, 3.5].forEach(atrM => ['200', 'none'].forEach(g => { const P = Object.assign({}, V11, { risk: 0.01, atrM, gate: g }); const a = run(P, S19), b = run(P, S22);
+    stops.push({ atrM, gate: g, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, y2022: rd(a.years[2022], 3), under: a.under }); }));
+
+  // take profit on picks: none (v1.1) vs selling part or all at price milestones (R = entry to exit stop), at 1% and 1.5% risk
+  const TP = [['None (v1.1: trailing stop only)', null], ['Sell 1/3 at +2R', [[2, 1 / 3]]], ['Sell 1/2 at +2R', [[2, 0.5]]],
+    ['Sell 1/3 at +1R and 1/3 at +2R', [[1, 1 / 3], [2, 1 / 3]]], ['Sell 1/3 at +3R', [[3, 1 / 3]]], ['Sell all at +3R', [[3, 1]]], ['Sell all at +2R', [[2, 1]]]];
+  const tp = [];
+  [0.01, 0.015].forEach(risk => TP.forEach(([label, rule]) => { const P = Object.assign({}, V11, { risk, tp: rule }); const a = run(P, S19), b = run(P, S22);
+    tp.push({ label, risk, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, avgRet: a.avgRet, tpHits: a.tpHits,
+      years: Object.fromEntries(Object.entries(a.years).map(([y, v]) => [y, rd(v, 3)])) }); }));
+
+  // early momentum: buy earlier than the 55-day breakout? Same exits, same 1% risk. headStart = for early buys that v1.1 also
+  // bought within the next 60 days, how much lower the early price was (average), and how many days sooner.
+  const EARLY = [['v1.1: 55-day breakout (now)', null], ['Starts beating Bitcoin (55-day high in BTC terms)', 'rsFirst'],
+    ['20-day breakout on a volume surge', 'volume'], ['Crosses a rising 50-day average', 'ma50'], ['20-day breakout', 'b20']];
+  const base = tradesFor(V11);
+  const early = EARLY.map(([label, mode]) => { const P = Object.assign({}, V11, { risk: 0.01, early: mode }); const a = run(P, S19), b = run(P, S22);
+    let n = 0, m = 0, gain = 0, days = 0;
+    if (mode) tradesFor(P).forEach((list, ci) => list.forEach(tr => { n++; const v = base[ci].find(x => x.et > tr.et && x.et - tr.et <= 60);
+      if (v) { m++; gain += v.ep / tr.ep - 1; days += v.et - tr.et; } }));
+    return { label, mode, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, avgRet: a.avgRet,
+      matched: n ? rd(m / n, 3) : null, headStart: m ? rd(gain / m, 3) : null, daysSooner: m ? Math.round(days / m) : null,
+      years: Object.fromEntries(Object.entries(a.years).map(([y, v]) => [y, rd(v, 3)])) }; });
+
+  // funding rates / liquidation risk. What followed each funding level (Bitcoin over the next 30 days), then rules that use it.
+  const F0 = '2020-01-01', fb = M.btc, BK = [['Negative (shorts crowded)', -Infinity, 0], ['Normal (0-10% a year)', 0, 0.1], ['Warm (10-30%)', 0.1, 0.3], ['Hot (30-50%)', 0.3, 0.5], ['Very hot (over 50%)', 0.5, Infinity]];
+  const after = BK.map(([label, lo, hi]) => { const r = [];
+    for (let g = gOf(F0) - G0; g < M.W - 30; g++) { const f = M.f7[g], i = fb.ff[g], j = fb.ff[g + 30]; if (!isFinite(f) || i < 0 || j < 0 || f < lo || f >= hi) continue; r.push(fb.d.c[j] / fb.d.c[i] - 1); }
+    r.sort((a, b) => a - b);
+    return { label, days: r.length, avg30: r.length ? rd(r.reduce((a, x) => a + x, 0) / r.length, 3) : null, med30: r.length ? rd(r[r.length >> 1], 3) : null,
+      fell10: r.length ? rd(r.filter(x => x < -0.1).length / r.length, 3) : null, rose20: r.length ? rd(r.filter(x => x > 0.2).length / r.length, 3) : null }; });
+  const FR = [['150-day (now)', {}], ['No new buys while funding over 30%', { hot: 0.3 }], ['No new buys while funding over 50%', { hot: 0.5 }],
+    ['Go to cash while funding over 50%', { hot: 0.5, mode: 'exit' }], ['Go to cash while funding over 30%', { hot: 0.3, mode: 'exit' }],
+    ['Buy early on negative funding (above 50-day)', { neg: true }], ['No buys over 50% + buy early on negative', { hot: 0.5, neg: true }]];
+  const S22b = '2022-01-01';
+  const fundCore = FR.map(([label, o]) => { const a = coreOnly(M, F0, end, o), b = coreOnly(M, S22b, end, o);
+    return { label, s2020: a.final, dd2020: a.dd, s2022: b.final, dd2022: b.dd, switches: a.switches, years: Object.fromEntries(Object.entries(a.years).map(([y, v]) => [y, rd(v, 3)])) }; });
+  const fundPicks = [['Picks as now', 0], ['No new picks while funding over 30%', 0.3], ['No new picks while funding over 50%', 0.5]].map(([label, h]) => {
+    const P = Object.assign({}, V11, { risk: 0.01, hot: h }); const a = run(P, F0), b = run(P, S22b);
+    return { label, s2020: a.final, dd2020: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win }; });
+  const fnow = [...M.f7].reverse().find(isFinite);
+  const funding = { from: F0, days: FUND.size, now: fnow == null ? null : rd(fnow, 3), after, core: fundCore, picks: fundPicks };
+
+  // harsh execution: would a bot that trades for real still keep the results? (core plan: picks at 1% risk)
+  const EX = [['Backtest as now (fills at the signal close, 0.2% a trade)', {}], ['Bot fills at the next day\'s open', { exec: 'nextOpen' }],
+    ['Bot a whole day late (next day\'s close)', { exec: 'nextClose' }], ['Next open + 0.3% a trade (slippage)', { exec: 'nextOpen', cost: 0.003 }],
+    ['Next open + 0.3% + 1 in 10 buys missed', { exec: 'nextOpen', cost: 0.003, miss: true }], ['Everything harsh: a day late + 0.3% + 1 in 10 missed', { exec: 'nextClose', cost: 0.003, miss: true }]];
+  const exec = { picks: EX.map(([label, o]) => { const P = Object.assign({}, V11, { risk: 0.01 }, o); const a = run(P, S19), b = run(P, S22);
+      return { label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, avgRet: a.avgRet }; }),
+    core: [['Bitcoin core as now', {}], ['Bitcoin core, 0.3% a trade', { costX: 0.003 }], ['Bitcoin core, 0.5% a trade', { costX: 0.005 }]].map(([label, o]) => {
+      const a = coreOnly(M, S19, end, o), b = coreOnly(M, S22, end, o); return { label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd }; }) };
+
+  // the core's own switch rule: average length, waiting for 2 closes, Bitcoin + Ethereum
+  const coreTests = [];
+  const CT = [['150-day (now)', { n: 150 }], ['100-day', { n: 100 }], ['200-day', { n: 200 }],
+    ['150-day, 2 closes', { n: 150, confirm: 2 }], ['150-day, 3 closes', { n: 150, confirm: 3 }],
+    ['100-day, 2 closes', { n: 100, confirm: 2 }], ['200-day, 2 closes', { n: 200, confirm: 2 }],
+    ['50/50 BTC+ETH, 150-day', { n: 150, mix: { BTC: 0.5, ETH: 0.5 } }], ['70/30 BTC+ETH, 150-day', { n: 150, mix: { BTC: 0.7, ETH: 0.3 } }],
+    ['Weinstein: 150-day, weekly close', { n: 150, weekly: true }], ['Weinstein: 30-week average, weekly close', { wk30: true, weekly: true }],
+    ['Weinstein: 150-day, rising average', { n: 150, rise: 20 }], ['Weinstein: 150-day, weekly close, rising average', { n: 150, weekly: true, rise: 20 }],
+    ['Weinstein: 30-week average, weekly close, rising', { wk30: true, weekly: true, rise: 28 }]];
+  CT.filter(([, o]) => Object.keys(o.mix || { BTC: 1 }).every(sym => M.coins.some(c => c.sym === sym))).forEach(([label, o]) => { const a = coreOnly(M, S19, end, o), b = coreOnly(M, S22, end, o);
+    coreTests.push({ label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, switches: a.switches, years: Object.fromEntries(Object.entries(a.years).map(([y, v]) => [y, rd(v, 3)])) }); });
+
+  return { gate, stops, coreTests, tp, early, funding, exec };
+}
+
+module.exports = { walkEarly, runExperiments };

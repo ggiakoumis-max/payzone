@@ -4,13 +4,17 @@
 //   2. Nearby settings: do slightly different settings (breakout 40/55/70 days, stop 3/3.5/4 x ATR) also work,
 //      or does v1.1 only work because it was tuned to the past?
 //   3. Tune, then test: pick the best setting using 2019-2022 only, then see how it did from 2023 on.
-// The buy and sell rules come from engine/rules.js, the same code the daily scan uses.
+// The buy and sell rules come from engine/rules.js and the account from engine/account.js: the same code the daily scan
+// and its live record use. Ideas tested against v1.1 every month live in scan/experiments.js.
 // Run by .github/workflows/backtest.yml (manual, and monthly). Writes site/data/robust.json.
 // BT_FAKE=1 runs on made-up prices (dev/fake.js) to test the code without internet; BT_FAKE_LAST=<day number> fixes
 // the made-up market's last day (repeatable results) and BT_OUT=<file> writes the result elsewhere (used by dev/test.js).
 'use strict';
 const fs = require('fs'), path = require('path');
 const { RULES, DAY, indicators, walk } = require('../engine/rules');
+const { runAccount } = require('../engine/account');
+const { walkEarly, runExperiments } = require('./experiments');
+const { binanceFunding, fakeFunding, fundSeries } = require('./funding');
 const src = require('./sources');
 const ROOT = path.join(__dirname, '..'), OUT = process.env.BT_OUT || path.join(ROOT, 'site', 'data', 'robust.json');
 const STRAT = path.join(ROOT, 'site', 'data', 'strategy.json');
@@ -47,34 +51,6 @@ async function binanceMarket() {
   log(`Got candles for ${raw.length} of ${list.length} coins (${list.filter(c => !c.live).length} of them delisted on Binance).`);
   return raw;
 }
-// ---------- Bitcoin funding rates (the fee leveraged traders pay; very high = crowded longs and liquidation risk) ----------
-// Monthly files from Binance's public data site (BTCUSDT perpetual, 8-hourly since Sep 2019). Returns Map(day number -> annualised rate).
-async function binanceFunding() {
-  const { execFileSync } = require('child_process'), os = require('os');
-  const out = new Map(), start = Date.UTC(2019, 8, 1), now = new Date();
-  for (let d = new Date(start); d < new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)); d.setUTCMonth(d.getUTCMonth() + 1)) {
-    const ym = d.toISOString().slice(0, 7), url = `https://data.binance.vision/data/futures/um/monthly/fundingRate/BTCUSDT/BTCUSDT-fundingRate-${ym}.zip`;
-    try {
-      const r = await fetch(url); if (!r.ok) { log('funding', ym, 'HTTP', r.status); continue; }
-      const f = path.join(os.tmpdir(), `fr-${ym}.zip`); fs.writeFileSync(f, Buffer.from(await r.arrayBuffer()));
-      execFileSync('unzip', ['-p', f], { encoding: 'utf8' }).split('\n').forEach(line => {
-        const x = line.split(','); const t = +x[0], rate = +x[x.length - 1]; if (!(t > 0) || !isFinite(rate)) return;
-        const g = Math.floor(t / DAY); out.set(g, (out.get(g) || 0) + rate * 365);
-      });
-    } catch (e) { log('funding', ym, 'failed:', e.message); }
-  }
-  log('Funding-rate days:', out.size);
-  return out;
-}
-// made-up funding for BT_FAKE runs: follows the 30-day price change, like real funding roughly does
-function fakeFunding(btc) { const m = new Map(); btc.d.t.forEach((g, i) => { if (i >= 30 && g >= Date.UTC(2019, 8, 1) / DAY) m.set(g, 0.1 + 0.6 * (btc.d.c[i] / btc.d.c[i - 30] - 1)); }); return m; }
-// 7-day average of the daily annualised funding, on the shared calendar
-function fundSeries(M, F) {
-  const f7 = new Float64Array(M.W).fill(NaN), q = [];
-  for (let g = 0; g < M.W; g++) { const v = F.get(g + G0); if (v == null) { q.length = 0; continue; } q.push(v); if (q.length > 7) q.shift(); if (q.length === 7) f7[g] = q.reduce((a, x) => a + x) / 7; }
-  return f7;
-}
-
 async function pool(items, n, fn) {
   let next = 0; const out = new Array(items.length);
   await Promise.all(Array.from({ length: n }, async () => {
@@ -114,36 +90,6 @@ function prepare(coins) {
 }
 
 // ---------- each coin's own trades under one setting (engine/rules.js) ----------
-// Early-momentum entries (see the "early" test below). Same exit as v1.1 (3.5 x ATR trailing stop, parabolic lock); only the buy differs:
-//   rsFirst: the coin's price in Bitcoin makes a 55-day high (it starts beating Bitcoin) while above its 200-day average, before any price breakout
-//   volume:  a 20-day price breakout on a volume surge (3-day volume over 2x its 50-day average), above the 200-day, beating Bitcoin
-//   ma50:    the price crosses above a rising 50-day average, above the 200-day, beating Bitcoin
-//   b20:     a 20-day price breakout, above the 200-day, beating Bitcoin
-function walkEarly(c, P, mode) {
-  const d = c.d, ind = c.ind, N = d.c.length, C = d.c, H = d.h, V = d.v, R = c.ratio, trades = [];
-  const m50 = new Float64Array(N).fill(NaN); { let s = 0; for (let i = 0; i < N; i++) { s += C[i]; if (i >= 50) s -= C[i - 50]; if (i >= 49) m50[i] = s / 50; } }
-  const avgV = (i, n) => { let s = 0; for (let k = i - n + 1; k <= i; k++) s += V[k]; return s / n; };
-  const hi = (A, i, n) => { let m = -Infinity; for (let k = i - n; k < i; k++) m = Math.max(m, A[k]); return m; };
-  let pos = null;
-  for (let i = RULES.trendN; i < N; i++) {
-    if (pos) {
-      pos.peak = Math.max(pos.peak, C[i]);
-      if (RULES.paraX && i >= 15 && C[i] / C[i - 15] >= 1 + RULES.paraX) pos.m = RULES.paraM;
-      pos.stop = Math.max(pos.stop, pos.peak - pos.m * ind.atr[i]);
-      if (C[i] < pos.stop) { const t = trades[trades.length - 1]; t.xi = i; t.exit = C[i]; pos = null; }
-      continue;
-    }
-    if (!(C[i] > ind.sma[i]) || !(ind.atr[i] > 0)) continue;
-    let go = false;
-    if (mode === 'rsFirst') go = isFinite(R[i]) && R[i] > hi(R, i, 55);
-    else if (mode === 'volume') go = ind.rsOk[i] && C[i] > hi(H, i, 20) && avgV(i, 3) > 2 * avgV(i, 50);
-    else if (mode === 'ma50') go = ind.rsOk[i] && C[i] > m50[i] && C[i - 1] <= m50[i - 1] && m50[i] > m50[i - 10];
-    else if (mode === 'b20') go = ind.rsOk[i] && C[i] > hi(H, i, 20);
-    if (go) { const stop = C[i] - P.atrM * ind.atr[i]; pos = { peak: C[i], stop, m: P.atrM };
-      trades.push({ ei: i, xi: null, entry: C[i], risk: (C[i] - stop) / C[i], exit: null }); }
-  }
-  return trades;
-}
 // Harsh execution (see the "exec" test): exec 'nextOpen' = a bot fills at the next day's open; 'nextClose' = a whole day late.
 // miss = about 1 buy in 10 fails (fixed pattern, so runs repeat). The stop stays where the signal set it, so a worse fill means more risk.
 const missed = (sym, ei) => { let h = ei; for (const ch of sym) h = (h * 31 + ch.charCodeAt(0)) % 1000003; return h % 10 === 0; };
@@ -174,47 +120,43 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
   const byDay = new Map();
   if (withPicks) tradesByCoin.forEach((list, ci) => list.forEach(tr => { const g = tr.et - G0; if (g >= g0 && g <= g1 && tr.risk > 0 && tr.risk <= P.maxRisk) { if (!byDay.has(g)) byDay.set(g, []); byDay.get(g).push({ ci, tr }); } }));
   const close = (c, g) => { const i = c.ff[g]; return i >= 0 ? c.d.c[i] : null; };
-  let idle = 1000, parked = false, prevBc = null; const pos = [], eq = [], closed = [];
-  for (let g = g0; g <= g1; g++) {
-    const bi = btc.ff[g]; if (bi < 0) { eq.push(eq.length ? eq[eq.length - 1] : 1000); continue; }
-    const bc = btc.d.c[bi];
-    if (parked && prevBc) idle *= bc / prevBc; else if (!parked) idle *= 1 + FIX.cashYield / 365;
-    prevBc = bc;
-    const coreUp = isFinite(btc.sma150[bi]) && bc > btc.sma150[bi];
-    if (coreUp !== parked) { idle *= 1 - cost; parked = coreUp; }
-    // take profit (see the "tp" test below): P.tp = [[R, share], ...] sells that share of the starting amount at entry × (1 + R × risk),
-    // on the first day after entry whose high reaches it (a resting limit order). Whatever is left follows the trailing stop as usual.
-    if (P.tp) for (let k = pos.length - 1; k >= 0; k--) { const p = pos[k], c = coins[p.ci], i = c.idx[g];
-      if (i < 0 || g <= p.tr.et - G0 || (p.tr.xt != null && p.tr.xt - G0 < g)) continue;
-      P.tp.forEach(([R, share], j) => { if (p.tpDone[j] || p.q <= 0) return; const tgt = p.tr.ep * (1 + R * p.tr.risk);
-        if (c.d.h[i] >= tgt) { const qs = Math.min(p.q, p.q0 * share); let v = qs * tgt * (1 - cost); if (parked) v *= 1 - cost; idle += v; p.tpGot += v; p.q -= qs; p.tpDone[j] = true; p.tpHit = true; } });
-      if (p.q <= 1e-12) { closed.push({ ret: p.tpGot / p.cost - 1, delisted: false, under: p.under, cost: p.cost, gain: p.tpGot - p.cost, tp: true }); pos.splice(k, 1); } }
-    for (let k = pos.length - 1; k >= 0; k--) { const p = pos[k];
-      if (p.tr.xt != null && p.tr.xt - G0 <= g) { let v = p.q * p.tr.xp * (1 - cost); if (parked) v *= 1 - cost; idle += v;
-        closed.push({ ret: P.tp ? (p.tpGot + v) / p.cost - 1 : p.tr.xp / p.tr.ep * (1 - cost) * (1 - cost) - 1, delisted: !!p.tr.delisted, under: p.under, cost: p.cost, gain: (p.tpGot || 0) + v - p.cost, tp: !!p.tpHit }); pos.splice(k, 1); } }
-    let val = idle; pos.forEach(p => { const x = close(coins[p.ci], g); if (x != null) p.last = x; val += p.q * p.last; });
-    const cand = byDay.get(g);
-    // when new picks are allowed (see the "gate" test below): '200' = Bitcoin above its 200-day average (v1.1),
-    // '150' = above its 150-day average, 'half' = always, at half size while Bitcoin is below its 200-day, 'none' = always
-    const up200 = isFinite(btc.sma[bi]) && bc > btc.sma[bi], gate = P.gate || '200';
-    const open = gate === '200' ? up200 : gate === '150' ? coreUp : true, size = gate === 'half' && !up200 ? 0.5 : 1;
-    const fundOk = !(P.hot && M.f7 && isFinite(M.f7[g]) && M.f7[g] > P.hot); // no new picks while funding is overheated (funding test)
-    if (cand && open && fundOk) {
+  const btcAt = g => { const bi = btc.ff[g]; return bi < 0 ? null : { bi, bc: btc.d.c[bi] }; };
+  const pct = (arr, v) => arr.filter(x => x < v).length / Math.max(1, arr.length - 1);
+  const s = runAccount(g1 - g0 + 1, {
+    btcClose: i => { const b = btcAt(g0 + i); return b ? b.bc : null; },
+    coreUp: i => { const { bi, bc } = btcAt(g0 + i); return isFinite(btc.sma150[bi]) && bc > btc.sma150[bi]; },
+    beforeExits: P.tp ? (st, i) => takeProfit(st, g0 + i, P, coins, cost) : null,
+    exitPrice: (p, i) => p.tr.xt != null && p.tr.xt - G0 <= g0 + i ? p.tr.xp : null,
+    markPrice: (p, i) => close(coins[p.ci], g0 + i),
+    record: (p, i, v) => ({ ret: P.tp ? (p.tpGot + v) / p.cost - 1 : p.tr.xp / p.tr.ep * (1 - cost) * (1 - cost) - 1, delisted: !!p.tr.delisted, under: p.under, cost: p.cost, gain: (p.tpGot || 0) + v - p.cost, tp: !!p.tpHit }),
+    candidates: (i, st) => {
+      const g = g0 + i, cand = byDay.get(g); if (!cand) return [];
+      const { bi, bc } = btcAt(g);
+      // when new picks are allowed (see the "gate" test): '200' = Bitcoin above its 200-day average (v1.1),
+      // '150' = above its 150-day average, 'half' = always, at half size while Bitcoin is below its 200-day, 'none' = always
+      const up200 = isFinite(btc.sma[bi]) && bc > btc.sma[bi], gate = P.gate || '200';
+      const open = gate === '200' ? up200 : gate === '150' ? st.parked : true, size = gate === 'half' && !up200 ? 0.5 : 1;
+      const fundOk = !(P.hot && M.f7 && isFinite(M.f7[g]) && M.f7[g] > P.hot); // no new picks while funding is overheated (funding test)
+      if (!open || !fundOk) return [];
       const ms = [], vs = [];
-      top100[g].forEach(ci => { const c = coins[ci], i = c.idx[g]; if (i >= 90) ms.push(c.d.c[i] / c.d.c[i - 90] - 1); if (i >= 0 && isFinite(c.sma[i])) vs.push(c.d.c[i] / c.sma[i] - 1); });
-      const pct = (arr, v) => arr.filter(x => x < v).length / Math.max(1, arr.length - 1);
-      cand.filter(x => top50[g].has(x.ci)).map(x => { const c = coins[x.ci], i = c.idx[g];
-        x.sc = 0.6 * (i >= 90 ? pct(ms, c.d.c[i] / c.d.c[i - 90] - 1) : 0) + 0.2 * pct(vs, c.d.c[i] / c.sma[i] - 1); return x; })
-        .sort((a, b) => b.sc - a.sc).forEach(x => {
-          if (pos.length >= P.maxPicks || pos.some(p => p.ci === x.ci)) return;
-          const amt = Math.min(val * Math.min(RULES.maxWeight, size * P.risk / x.tr.risk), idle); if (amt < 1) return;
-          idle -= amt; let net = amt * (1 - cost); if (parked) net *= 1 - cost;
-          pos.push({ ci: x.ci, tr: x.tr, q: net / x.tr.ep, q0: net / x.tr.ep, last: x.tr.ep, cost: amt, under: !up200, tpGot: 0, tpDone: [] });
-        });
+      top100[g].forEach(ci => { const c = coins[ci], j = c.idx[g]; if (j >= 90) ms.push(c.d.c[j] / c.d.c[j - 90] - 1); if (j >= 0 && isFinite(c.sma[j])) vs.push(c.d.c[j] / c.sma[j] - 1); });
+      return cand.filter(x => top50[g].has(x.ci)).map(x => { const c = coins[x.ci], j = c.idx[g];
+        return { key: x.ci, ci: x.ci, tr: x.tr, entry: x.tr.ep, risk: x.tr.risk, size, under: !up200, tpGot: 0, tpDone: [],
+          sc: 0.6 * (j >= 90 ? pct(ms, c.d.c[j] / c.d.c[j - 90] - 1) : 0) + 0.2 * pct(vs, c.d.c[j] / c.sma[j] - 1) }; }).sort((a, b) => b.sc - a.sc);
     }
-    let v2 = idle; pos.forEach(p => v2 += p.q * p.last); eq.push(v2);
+  }, { cost, cashYield: FIX.cashYield, risk: P.risk, maxPicks: P.maxPicks, maxWeight: RULES.maxWeight });
+  return summary(s.eq, s.closed, g0);
+}
+// take profit (see the "tp" test): P.tp = [[R, share], ...] sells that share of the starting amount at entry × (1 + R × risk),
+// on the first day after entry whose high reaches it (a resting limit order). Whatever is left follows the trailing stop as usual.
+function takeProfit(st, g, P, coins, cost) {
+  for (let k = st.pos.length - 1; k >= 0; k--) {
+    const p = st.pos[k], c = coins[p.ci], i = c.idx[g];
+    if (i < 0 || g <= p.tr.et - G0 || (p.tr.xt != null && p.tr.xt - G0 < g)) continue;
+    P.tp.forEach(([R, share], j) => { if (p.tpDone[j] || p.q <= 0) return; const tgt = p.tr.ep * (1 + R * p.tr.risk);
+      if (c.d.h[i] >= tgt) { const qs = Math.min(p.q, p.q0 * share); let v = qs * tgt * (1 - cost); if (st.parked) v *= 1 - cost; st.idle += v; p.tpGot += v; p.q -= qs; p.tpDone[j] = true; p.tpHit = true; } });
+    if (p.q <= 1e-12) { st.closed.push({ ret: p.tpGot / p.cost - 1, delisted: false, under: p.under, cost: p.cost, gain: p.tpGot - p.cost, tp: true }); st.pos.splice(k, 1); }
   }
-  return summary(eq, closed, g0);
 }
 // ---------- the core on its own, with other switch rules ----------
 // n = moving-average length, confirm = closes in a row on the new side before switching, mix = share of each coin (e.g. {BTC: 0.5, ETH: 0.5});
@@ -324,76 +266,8 @@ function summary(eq, closed, g0) {
   [0.01, 0.015, 0.02].forEach(risk => [5, 8].forEach(maxPicks => { const P = Object.assign({}, V11, { risk, maxPicks }); const a = run(P, S19), b = run(P, S22);
     sizing.push({ risk, maxPicks, v11: risk === V11.risk && maxPicks === V11.maxPicks, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd }); }));
 
-  // when new picks are allowed: v1.1 (Bitcoin above its 200-day) vs earlier restarts, at the core plan's 1% and the picks plan's 1.5% risk
-  const GATES = ['200', '150', 'half', 'none'], gate = [];
-  [0.01, 0.015].forEach(risk => GATES.forEach(g => { const P = Object.assign({}, V11, { risk, gate: g }); const a = run(P, S19), b = run(P, S22);
-    const pick = r => ({ final: r.final, dd: r.dd, trades: r.trades, win: r.win, under: r.under, years: Object.fromEntries(Object.entries(r.years).map(([y, v]) => [y, rd(v, 3)])) });
-    gate.push({ gate: g, risk, s2019: pick(a), s2022: pick(b) }); }));
-  // tighter stops: does a closer exit stop make buying below Bitcoin's 200-day safe? (1% risk; size grows as the stop tightens)
-  const stops = [];
-  [2, 2.5, 3, 3.5].forEach(atrM => ['200', 'none'].forEach(g => { const P = Object.assign({}, V11, { risk: 0.01, atrM, gate: g }); const a = run(P, S19), b = run(P, S22);
-    stops.push({ atrM, gate: g, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, y2022: rd(a.years[2022], 3), under: a.under }); }));
-
-  // take profit on picks: none (v1.1) vs selling part or all at price milestones (R = entry to exit stop), at 1% and 1.5% risk
-  const TP = [['None (v1.1: trailing stop only)', null], ['Sell 1/3 at +2R', [[2, 1 / 3]]], ['Sell 1/2 at +2R', [[2, 0.5]]],
-    ['Sell 1/3 at +1R and 1/3 at +2R', [[1, 1 / 3], [2, 1 / 3]]], ['Sell 1/3 at +3R', [[3, 1 / 3]]], ['Sell all at +3R', [[3, 1]]], ['Sell all at +2R', [[2, 1]]]];
-  const tp = [];
-  [0.01, 0.015].forEach(risk => TP.forEach(([label, rule]) => { const P = Object.assign({}, V11, { risk, tp: rule }); const a = run(P, S19), b = run(P, S22);
-    tp.push({ label, risk, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, avgRet: a.avgRet, tpHits: a.tpHits,
-      years: Object.fromEntries(Object.entries(a.years).map(([y, v]) => [y, rd(v, 3)])) }); }));
-
-  // early momentum: buy earlier than the 55-day breakout? Same exits, same 1% risk. headStart = for early buys that v1.1 also
-  // bought within the next 60 days, how much lower the early price was (average), and how many days sooner.
-  const EARLY = [['v1.1: 55-day breakout (now)', null], ['Starts beating Bitcoin (55-day high in BTC terms)', 'rsFirst'],
-    ['20-day breakout on a volume surge', 'volume'], ['Crosses a rising 50-day average', 'ma50'], ['20-day breakout', 'b20']];
-  const base = tradesFor(V11);
-  const early = EARLY.map(([label, mode]) => { const P = Object.assign({}, V11, { risk: 0.01, early: mode }); const a = run(P, S19), b = run(P, S22);
-    let n = 0, m = 0, gain = 0, days = 0;
-    if (mode) tradesFor(P).forEach((list, ci) => list.forEach(tr => { n++; const v = base[ci].find(x => x.et > tr.et && x.et - tr.et <= 60);
-      if (v) { m++; gain += v.ep / tr.ep - 1; days += v.et - tr.et; } }));
-    return { label, mode, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, avgRet: a.avgRet,
-      matched: n ? rd(m / n, 3) : null, headStart: m ? rd(gain / m, 3) : null, daysSooner: m ? Math.round(days / m) : null,
-      years: Object.fromEntries(Object.entries(a.years).map(([y, v]) => [y, rd(v, 3)])) }; });
-
-  // funding rates / liquidation risk. What followed each funding level (Bitcoin over the next 30 days), then rules that use it.
-  const F0 = '2020-01-01', fb = M.btc, BK = [['Negative (shorts crowded)', -Infinity, 0], ['Normal (0-10% a year)', 0, 0.1], ['Warm (10-30%)', 0.1, 0.3], ['Hot (30-50%)', 0.3, 0.5], ['Very hot (over 50%)', 0.5, Infinity]];
-  const after = BK.map(([label, lo, hi]) => { const r = [];
-    for (let g = gOf(F0) - G0; g < M.W - 30; g++) { const f = M.f7[g], i = fb.ff[g], j = fb.ff[g + 30]; if (!isFinite(f) || i < 0 || j < 0 || f < lo || f >= hi) continue; r.push(fb.d.c[j] / fb.d.c[i] - 1); }
-    r.sort((a, b) => a - b);
-    return { label, days: r.length, avg30: r.length ? rd(r.reduce((a, x) => a + x, 0) / r.length, 3) : null, med30: r.length ? rd(r[r.length >> 1], 3) : null,
-      fell10: r.length ? rd(r.filter(x => x < -0.1).length / r.length, 3) : null, rose20: r.length ? rd(r.filter(x => x > 0.2).length / r.length, 3) : null }; });
-  const FR = [['150-day (now)', {}], ['No new buys while funding over 30%', { hot: 0.3 }], ['No new buys while funding over 50%', { hot: 0.5 }],
-    ['Go to cash while funding over 50%', { hot: 0.5, mode: 'exit' }], ['Go to cash while funding over 30%', { hot: 0.3, mode: 'exit' }],
-    ['Buy early on negative funding (above 50-day)', { neg: true }], ['No buys over 50% + buy early on negative', { hot: 0.5, neg: true }]];
-  const S22b = '2022-01-01';
-  const fundCore = FR.map(([label, o]) => { const a = coreOnly(M, F0, end, o), b = coreOnly(M, S22b, end, o);
-    return { label, s2020: a.final, dd2020: a.dd, s2022: b.final, dd2022: b.dd, switches: a.switches, years: Object.fromEntries(Object.entries(a.years).map(([y, v]) => [y, rd(v, 3)])) }; });
-  const fundPicks = [['Picks as now', 0], ['No new picks while funding over 30%', 0.3], ['No new picks while funding over 50%', 0.5]].map(([label, h]) => {
-    const P = Object.assign({}, V11, { risk: 0.01, hot: h }); const a = run(P, F0), b = run(P, S22b);
-    return { label, s2020: a.final, dd2020: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win }; });
-  const fnow = [...M.f7].reverse().find(isFinite);
-  const funding = { from: F0, days: FUND.size, now: fnow == null ? null : rd(fnow, 3), after, core: fundCore, picks: fundPicks };
-
-  // harsh execution: would a bot that trades for real still keep the results? (core plan: picks at 1% risk)
-  const EX = [['Backtest as now (fills at the signal close, 0.2% a trade)', {}], ['Bot fills at the next day\'s open', { exec: 'nextOpen' }],
-    ['Bot a whole day late (next day\'s close)', { exec: 'nextClose' }], ['Next open + 0.3% a trade (slippage)', { exec: 'nextOpen', cost: 0.003 }],
-    ['Next open + 0.3% + 1 in 10 buys missed', { exec: 'nextOpen', cost: 0.003, miss: true }], ['Everything harsh: a day late + 0.3% + 1 in 10 missed', { exec: 'nextClose', cost: 0.003, miss: true }]];
-  const exec = { picks: EX.map(([label, o]) => { const P = Object.assign({}, V11, { risk: 0.01 }, o); const a = run(P, S19), b = run(P, S22);
-      return { label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, avgRet: a.avgRet }; }),
-    core: [['Bitcoin core as now', {}], ['Bitcoin core, 0.3% a trade', { costX: 0.003 }], ['Bitcoin core, 0.5% a trade', { costX: 0.005 }]].map(([label, o]) => {
-      const a = coreOnly(M, S19, end, o), b = coreOnly(M, S22, end, o); return { label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd }; }) };
-
-  // the core's own switch rule: average length, waiting for 2 closes, Bitcoin + Ethereum
-  const coreTests = [];
-  const CT = [['150-day (now)', { n: 150 }], ['100-day', { n: 100 }], ['200-day', { n: 200 }],
-    ['150-day, 2 closes', { n: 150, confirm: 2 }], ['150-day, 3 closes', { n: 150, confirm: 3 }],
-    ['100-day, 2 closes', { n: 100, confirm: 2 }], ['200-day, 2 closes', { n: 200, confirm: 2 }],
-    ['50/50 BTC+ETH, 150-day', { n: 150, mix: { BTC: 0.5, ETH: 0.5 } }], ['70/30 BTC+ETH, 150-day', { n: 150, mix: { BTC: 0.7, ETH: 0.3 } }],
-    ['Weinstein: 150-day, weekly close', { n: 150, weekly: true }], ['Weinstein: 30-week average, weekly close', { wk30: true, weekly: true }],
-    ['Weinstein: 150-day, rising average', { n: 150, rise: 20 }], ['Weinstein: 150-day, weekly close, rising average', { n: 150, weekly: true, rise: 20 }],
-    ['Weinstein: 30-week average, weekly close, rising', { wk30: true, weekly: true, rise: 28 }]];
-  CT.filter(([, o]) => Object.keys(o.mix || { BTC: 1 }).every(sym => M.coins.some(c => c.sym === sym))).forEach(([label, o]) => { const a = coreOnly(M, S19, end, o), b = coreOnly(M, S22, end, o);
-    coreTests.push({ label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, switches: a.switches, years: Object.fromEntries(Object.entries(a.years).map(([y, v]) => [y, rd(v, 3)])) }); });
+  // the experiments (scan/experiments.js): ideas tested against v1.1 every month
+  const { gate, stops, coreTests, tp, early, funding, exec } = runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND });
 
   let ref = null; try { const s = JSON.parse(fs.readFileSync(STRAT, 'utf8')); const row = l => s.rows.find(r => r.label.startsWith(l));
     ref = { v11: { s2019: row('Pay Zone v1.1')?.s2019?.[0], s2022: row('Pay Zone v1.1')?.s2022?.[0] }, core: { s2019: row('Bitcoin core')?.s2019?.[0], s2022: row('Bitcoin core')?.s2022?.[0] } }; } catch (e) {}
