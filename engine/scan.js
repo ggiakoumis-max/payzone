@@ -7,6 +7,8 @@
 // History: v18 standalone runner; v19 (Dec 2026) shares engine/rules.js with the stress test and drops unused code paths.
 'use strict';
 const { RULES: P, DAY, indicators, walk } = require('./rules');
+const { runAccount } = require('./account');
+const CASH_YIELD = 0.04; // interest on the cash side (USDT in Bybit Earn), a year
 
 const ENGINE = 19;
 const LIVE0 = Date.UTC(2026, 9, 1); // Live record start: a model $1,000 on these rules from 1 Oct 2026
@@ -99,7 +101,9 @@ function summarise(a) {
     avgWin: rd(avg(w), 3), avgLoss: rd(avg(l), 3), avgRet: rd(avg(a), 3) };
 }
 
-// Live record: a model $1,000 following the rules from LIVE0, replayed from today's data
+// Live record: a model $1,000 following the rules from LIVE0, replayed from today's data. The money rules are in
+// engine/account.js (shared with the stress test). The bot dry run below is deliberately separate: it fills orders a day
+// later, at the next open, to show what a real bot would get.
 function liveRecord(rows, btcMap) {
   const btc = rows.find(r => r.sym === 'BTC'); if (!btc || !btc.rec.t.length) return null;
   const days = btc.rec.t, cost = P.cost, risk = P.risk;
@@ -107,27 +111,25 @@ function liveRecord(rows, btcMap) {
   elig.forEach(r => { try { const r2 = run(r._d, btcMap, false, true); r.trsNoRS = r2 ? r2.trs : []; } catch (e) { r.trsNoRS = []; } });
   const pxOn = (r, t) => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.c[i] : null; };
   const pctArr = (arr, v) => arr.filter(x => x != null && x < v).length / Math.max(1, arr.filter(x => x != null).length - 1);
+  // the model account (engine/account.js, shared with the stress test), on the live data
   function sim(key, withPicks) {
     const T = []; if (withPicks) elig.forEach(r => (r[key] || []).forEach(tr => { if (tr.et >= LIVE0) T.push(Object.assign({ sym: r.sym, row: r }, tr)); }));
-    let idle = 1000, parked = false; const pos = [], eq = [], closed = [];
-    days.forEach((t, di) => {
-      const bc = btc.rec.c[di];
-      if (parked && di) idle *= bc / btc.rec.c[di - 1];
-      if (!parked) idle += idle * 0.04 / 365;
-      const coreUp = bc > btc.rec.s150[di]; if (coreUp !== parked) { idle *= 1 - cost; parked = coreUp; }
-      for (let k = pos.length - 1; k >= 0; k--) { const p = pos[k]; if (p.tr.xt === t) { let v = p.q * p.tr.xp * (1 - cost); if (parked) v *= 1 - cost; idle += v;
-        closed.push({ sym: p.tr.sym, in: day(p.tr.et), out: day(t), ret: rd(p.tr.xp / p.tr.ep * (1 - cost) * (1 - cost) - 1, 3), usd: Math.round(v - p.cost) }); pos.splice(k, 1); } }
-      let val = idle; pos.forEach(p => { const c = pxOn(p.tr.row, t); if (c != null) p.last = c; val += p.q * p.last; });
-      if (bc > btc.rec.s200[di]) {
-        const cand = T.filter(tr => tr.et === t); const ms = rows.map(r => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.m90[i] : null; }), vs = rows.map(r => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.v200[i] : null; });
-        cand.forEach(tr => { const i = tr.row.rec.t.indexOf(t); tr.sc = 0.6 * pctArr(ms, tr.row.rec.m90[i]) + 0.2 * pctArr(vs, tr.row.rec.v200[i]); });
-        cand.sort((a, b) => b.sc - a.sc).forEach(tr => { if (pos.length >= P.maxPicks || pos.some(p => p.tr.sym === tr.sym)) return;
-          const amt = Math.min(val * Math.min(P.maxWeight, risk / tr.risk), idle); if (amt < 1) return; idle -= amt; let net = amt * (1 - cost); if (parked) net *= 1 - cost;
-          pos.push({ tr, q: net / tr.ep, last: tr.ep, cost: amt }); });
+    const s = runAccount(days.length, {
+      btcClose: di => btc.rec.c[di],
+      coreUp: di => btc.rec.c[di] > btc.rec.s150[di],
+      exitPrice: (p, di) => p.tr.xt === days[di] ? p.tr.xp : null,
+      markPrice: (p, di) => pxOn(p.tr.row, days[di]),
+      record: (p, di, v) => ({ sym: p.tr.sym, in: day(p.tr.et), out: day(days[di]), ret: rd(p.tr.xp / p.tr.ep * (1 - cost) * (1 - cost) - 1, 3), usd: Math.round(v - p.cost) }),
+      candidates: di => {
+        const t = days[di]; if (!(btc.rec.c[di] > btc.rec.s200[di])) return [];
+        const cand = T.filter(tr => tr.et === t); if (!cand.length) return [];
+        const ms = rows.map(r => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.m90[i] : null; }), vs = rows.map(r => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.v200[i] : null; });
+        return cand.map(tr => { const i = tr.row.rec.t.indexOf(t); return { key: tr.sym, tr, entry: tr.ep, risk: tr.risk, sc: 0.6 * pctArr(ms, tr.row.rec.m90[i]) + 0.2 * pctArr(vs, tr.row.rec.v200[i]) }; })
+          .sort((a, b) => b.sc - a.sc);
       }
-      let v2 = idle; pos.forEach(p => v2 += p.q * p.last); eq.push(Math.round(v2 * 100) / 100);
-    });
-    return { eq, closed, open: pos.map(p => ({ sym: p.tr.sym, in: day(p.tr.et), entry: rd(p.tr.ep, 6), now: rd(p.last, 6), ret: rd(p.last / p.tr.ep - 1, 3), usd: Math.round(p.q * p.last - p.cost) })), inBtc: parked };
+    }, { cost, cashYield: CASH_YIELD, risk, maxPicks: P.maxPicks, maxWeight: P.maxWeight });
+    return { eq: s.eq.map(v => Math.round(v * 100) / 100), closed: s.closed, inBtc: s.parked,
+      open: s.pos.map(p => ({ sym: p.tr.sym, in: day(p.tr.et), entry: rd(p.tr.ep, 6), now: rd(p.last, 6), ret: rd(p.last / p.tr.ep - 1, 3), usd: Math.round(p.q * p.last - p.cost) })) };
   }
   // Bot dry run: the same model, but every order is placed after the daily close and filled at the NEXT day's open, as a bot would.
   // No real orders. orders = what it would place at tomorrow's open; fills = what it did, with the slippage from the signal close.
@@ -137,7 +139,7 @@ function liveRecord(rows, btcMap) {
     let idle = 1000, parked = false, pend = { core: null, sells: [], buys: [] }; const pos = [], eq = [], closed = [], fills = [];
     days.forEach((t, di) => {
       const bc = btc.rec.c[di], bo = btc.rec.o[di] || bc;
-      if (parked && di) idle *= bo / btc.rec.c[di - 1]; else if (!parked) idle += idle * 0.04 / 365;
+      if (parked && di) idle *= bo / btc.rec.c[di - 1]; else if (!parked) idle *= 1 + CASH_YIELD / 365;
       // 1. tomorrow's orders from yesterday's close, filled at today's open
       if (pend.core != null && pend.core !== parked) { idle *= 1 - cost; parked = pend.core; fills.push({ date: day(t), order: parked ? 'Buy BTC (core)' : 'Sell BTC to USDT (core)', ref: rd(btc.rec.c[di - 1], 6), fill: rd(bo, 6), slip: rd(bo / btc.rec.c[di - 1] - 1, 4) }); }
       pend.sells.forEach(p => { const k = pos.indexOf(p); if (k < 0) return; const px = opn(p.tr.row, t) || p.last; let v = p.q * px * (1 - cost); if (parked) v *= 1 - cost; idle += v;
