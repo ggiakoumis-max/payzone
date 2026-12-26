@@ -4,6 +4,7 @@
 const crypto = require('crypto');
 const HOSTS = { testnet: 'https://api-testnet.bybit.com', live: 'https://api.bybit.com' };
 
+// now: clock used to sign each request. Leave it as Date.now: Bybit refuses a signature more than recvWindow old.
 function client({ mode, key, secret, fetchFn = fetch, recvWindow = 10000, now = () => Date.now() }) {
   if (!HOSTS[mode]) throw new Error('mode must be testnet or live');
   const host = HOSTS[mode];
@@ -28,8 +29,10 @@ function client({ mode, key, secret, fetchFn = fetch, recvWindow = 10000, now = 
     ticker: async symbol => { const r = await call('GET', '/v5/market/tickers', { category: 'spot', symbol }, false); const t = (r.list || [])[0]; return t ? +t.lastPrice : null; },
     instrument: async symbol => { const r = await call('GET', '/v5/market/instruments-info', { category: 'spot', symbol }, false); const i = (r.list || [])[0];
       if (!i) return null; const f = i.lotSizeFilter || {}; return { symbol, status: i.status, basePrecision: +f.basePrecision, minQty: +f.minOrderQty, minAmt: +f.minOrderAmt, tick: +(i.priceFilter || {}).tickSize }; },
-    balances: async () => { const r = await call('GET', '/v5/account/wallet-balance', { accountType: 'UNIFIED' });
-      const out = {}; ((r.list || [])[0] || { coin: [] }).coin.forEach(c => { out[c.coin] = Math.max(0, (+c.walletBalance || 0) - (+c.locked || 0)); }); return out; }, // free to trade
+    // holdings: everything in the account, including coins locked by our own stop-losses (a spot TP/SL order locks the
+    // coins as soon as it is placed, before it triggers) · free: what can be spent or sold right now
+    balances: async () => (await wallet(call)).total,
+    freeBalances: async () => (await wallet(call)).free,
     // market buy spending `usdt` (quote amount), or market sell `qty` of the coin
     buyUsdt: (symbol, usdt, linkId) => call('POST', '/v5/order/create', { category: 'spot', symbol, side: 'Buy', orderType: 'Market', marketUnit: 'quoteCoin', qty: String(usdt), orderLinkId: linkId }),
     sellQty: (symbol, qty, linkId) => call('POST', '/v5/order/create', { category: 'spot', symbol, side: 'Sell', orderType: 'Market', marketUnit: 'baseCoin', qty: String(qty), orderLinkId: linkId }),
@@ -43,5 +46,10 @@ function client({ mode, key, secret, fetchFn = fetch, recvWindow = 10000, now = 
     earnBalance: async coin => { const r = await call('GET', '/v5/earn/position', { category: 'FlexibleSaving', coin }); return (r.list || []).reduce((a, x) => a + (+x.amount || 0), 0); },
     earnOrder: (orderType, coin, amount, productId, linkId) => call('POST', '/v5/earn/place-order', { category: 'FlexibleSaving', orderType, accountType: 'UNIFIED', coin, amount: String(amount), productId, orderLinkId: linkId })
   };
+}
+async function wallet(call) {
+  const r = await call('GET', '/v5/account/wallet-balance', { accountType: 'UNIFIED' }), total = {}, free = {};
+  ((r.list || [])[0] || { coin: [] }).coin.forEach(c => { const w = +c.walletBalance || 0; total[c.coin] = w; free[c.coin] = Math.max(0, w - (+c.locked || 0)); });
+  return { total, free };
 }
 module.exports = { client, HOSTS };

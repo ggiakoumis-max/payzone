@@ -34,14 +34,15 @@ function safetyCheck(scan, px, cfg, now) {
 }
 
 // 2. Picks (only with scope core+picks): sell what the model has exited, keep what it holds, buy fresh signals.
-function planPicks(scan, bal, px, value, V, cfg) {
-  const coins = new Map((scan.coins || []).map(c => [c.sym, c]));
-  const held = Object.keys(bal).filter(s => s !== 'USDT' && s !== 'BTC' && px[s] > 0 && value(s) >= cfg.minUsd);
+// Only coins in today's scan are managed: anything else in the account (a stablecoin, a reward token, a coin that left the
+// top 100) is left alone and not counted, and the Telegram report says so.
+function planPicks(scan, bal, px, value, V, cfg, coins) {
+  const held = Object.keys(bal).filter(s => s !== 'USDT' && s !== 'BTC' && coins.has(s) && px[s] > 0 && value(s) >= cfg.minUsd);
   const sells = [], buys = [], stops = [];
   let used = 0;
   held.forEach(s => {
     const c = coins.get(s);
-    if (!isHeld(c)) { sells.push({ type: 'sell', symbol: s, qty: bal[s], why: c ? `Pay Zone has exited ${s}` : `${s} is not in today's scan` }); return; }
+    if (!isHeld(c)) { sells.push({ type: 'sell', symbol: s, qty: bal[s], why: `Pay Zone has exited ${s}` }); return; }
     used += value(s);
     if (c.safety > 0) stops.push({ symbol: s, trigger: c.safety });
   });
@@ -107,12 +108,15 @@ function plan({ scan, bal, px, inst = {}, stops = {}, earn = null, cfg: override
 
   const value = s => (bal[s] || 0) * (px[s] || 0);
   const picksOn = /picks/.test(cfg.scope);
-  const pickCoins = picksOn ? Object.keys(bal).filter(s => s !== 'USDT' && s !== 'BTC' && px[s] > 0) : [];
+  const coins = new Map((scan.coins || []).map(c => [c.sym, c]));
+  const others = Object.keys(bal).filter(s => s !== 'USDT' && s !== 'BTC' && value(s) >= cfg.minUsd);
+  const pickCoins = picksOn ? others.filter(s => coins.has(s) && px[s] > 0) : [];
+  const notes = picksOn ? others.filter(s => !coins.has(s)).map(s => `${s} is in the account but not in today's scan: left alone (not sold, not counted)`) : [];
   const total = (bal.USDT || 0) + (earn && earn.bal || 0) + value('BTC') + pickCoins.reduce((a, s) => a + value(s), 0);
   const V = Math.min(total, cfg.capUsd);
   if (!(V >= cfg.minUsd)) return refuse('nothing to trade: the account is empty');
 
-  const P = picksOn ? planPicks(scan, bal, px, value, V, cfg) : { sells: [], buys: [], stops: [], used: 0 };
+  const P = picksOn ? planPicks(scan, bal, px, value, V, cfg, coins) : { sells: [], buys: [], stops: [], used: 0 };
   const core = planCore(scan.market.coreUp, value('BTC'), Math.max(0, V - P.used), V, cfg, px, bal);
 
   // sells first, then buys paid from USDT plus the sale proceeds
@@ -129,7 +133,7 @@ function plan({ scan, bal, px, inst = {}, stops = {}, earn = null, cfg: override
     .filter(w => w.trigger > 0 && !(stops[w.symbol] || []).some(h => Math.abs(+h.triggerPrice / w.trigger - 1) <= cfg.stopMove));
   const n = orders.length + earnMoves.length;
   return { ok: true, reason: n ? `${orders.length} order${orders.length === 1 ? '' : 's'}${earnMoves.length ? ', 1 Earn move' : ''}` : 'already in line with the model',
-    orders, stops: stopChanges, earn: earnMoves, earnStage: scan.market.earn ? scan.market.earn.stage : null, value: V, coreUp: scan.market.coreUp };
+    orders, stops: stopChanges, earn: earnMoves, notes, earnStage: scan.market.earn ? scan.market.earn.stage : null, value: V, coreUp: scan.market.coreUp };
 }
 
 module.exports = { plan, DEFAULTS, safetyCheck, planCore, planEarn, applyLimits };

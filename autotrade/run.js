@@ -61,10 +61,20 @@ async function moveEarn(bx, moves, product, day) {
   return done;
 }
 
-// Places the orders one by one. Each has an id unique to the day: Bybit refuses a repeat, so a re-run can't double up.
-async function execute(bx, orders, px, day) {
+// Places the orders one by one (sells first). Each has an id unique to the day: Bybit refuses a repeat, so a re-run can't
+// double up. Before the first buy it reads the USDT actually free, because the sells' fees make the proceeds a little
+// less than planned, and each buy is cut to what is there (an order for more than the balance would be refused).
+async function execute(bx, orders, px, day, minUsd = 10) {
   const done = [];
+  let free = null;
   for (const [i, o] of orders.entries()) {
+    if (o.type === 'buy') {
+      if (free == null) free = (await bx.freeBalances()).USDT || 0;
+      const u = Math.min(o.usdt, Math.floor(free * 0.999 * 100) / 100);
+      if (u < minUsd) { done.push(`⚠️ Skipped buying ${o.symbol}: not enough USDT free right now`); continue; }
+      if (u < o.usdt) o.usdt = u;
+      free -= u;
+    }
     const id = `pz${day}${i}${o.symbol}`.slice(0, 36), cap = o.capped ? ' · capped at the max order size' : '';
     try {
       if (o.type === 'sell') {
@@ -112,7 +122,7 @@ async function main({ env = process.env, fetchFn = fetch, send = sendTelegram, n
   let scan;
   try { scan = JSON.parse(fs.readFileSync(scanFile, 'utf8')); } catch (e) { return halt("couldn't read today's scan"); }
   const cfg = settings(env);
-  const bx = client({ mode, key: env.BYBIT_KEY, secret: env.BYBIT_SECRET, fetchFn, now: () => now });
+  const bx = client({ mode, key: env.BYBIT_KEY, secret: env.BYBIT_SECRET, fetchFn }); // signs with the real clock on every call
   try {
     const { bal, px, inst, stops, earn } = await gather(bx, scan, cfg);
     const earnOk = earn && !earn.error ? earn : null;
@@ -122,6 +132,7 @@ async function main({ env = process.env, fetchFn = fetch, send = sendTelegram, n
     const day = new Date(now).toISOString().slice(0, 10).replace(/-/g, '');
     const redeem = await moveEarn(bx, p.earn.filter(m => m.type === 'redeem'), earnOk && earnOk.product, day);
     const ex = await execute(bx, p.orders, px, day);
+    ex.done.push(...p.notes.map(n => `ℹ️ ${n}`));
     if (ex.failed) { await send(`${tag}\n${[...redeem, ...ex.done, `❌ Order failed: ${ex.failed}`].join('\n')}`).catch(() => {}); return halt('an order failed', true); }
     const done = [...redeem, ...ex.done, ...await placeStops(bx, p.stops, inst, day), ...await moveEarn(bx, p.earn.filter(m => m.type === 'stake'), earnOk && earnOk.product, day)];
     if (earn && earn.error && cfg.earn !== false && !scan.market.coreUp) done.push(`⚠️ Bybit Earn not used today (${earn.error}). Check the key has Earn permission, or set AT_EARN to off.`);
