@@ -84,7 +84,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(result.failed.length > 0 && [...why].every(w => ['not on Binance', 'different coin on Binance', 'less than 220 days of history'].includes(w)), 'unexpected reasons: ' + [...why]);
   });
   await test('scan: same results as the reference', () => {
-    const r = JSON.parse(JSON.stringify(result)); delete r.ranAt; if (r.live) delete r.live.bot;
+    const r = JSON.parse(JSON.stringify(result)); delete r.ranAt; if (r.live) delete r.live.bot; if (r.market) delete r.market.earn;
     same('scan', r);
   });
   await test('scan: picks on a day with buy signals (made-up market cut 1,200 days earlier)', async () => {
@@ -94,7 +94,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     const r = await scan(100, Object.assign({}, scanInputs(early), { pause: 0 }));
     ok(r.picks.length > 0, 'expected picks on that day');
     r.picks.forEach(k => ok(k.stop < k.entry, k.sym + ' stop above entry'));
-    const x = JSON.parse(JSON.stringify(r)); delete x.ranAt; if (x.live) delete x.live.bot;
+    const x = JSON.parse(JSON.stringify(r)); delete x.ranAt; if (x.live) delete x.live.bot; if (x.market) delete x.market.earn;
     same('scan-with-picks', x);
   });
 
@@ -114,7 +114,9 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(r.funding && r.funding.after.length === 5 && r.funding.core.length === 7 && r.funding.picks.length === 3, 'funding test missing');
     ok(r.exec && r.exec.picks.length === 6 && r.exec.core.length === 3 && r.exec.picks[0].s2019 === r.tp[0].s2019, 'harsh-execution test missing, or its first row differs from the backtest');
     ok(Array.isArray(r.coreTests) && r.coreTests.length >= 12 && r.coreTests[0].s2019 === r.main.s2019.core.final && r.coreTests[0].s2022 === r.main.s2022.core.final, 'the core comparison should match the Bitcoin core exactly');
-    delete r.ranAt; delete r.seconds; delete r.gate; delete r.stops; delete r.coreTests; delete r.tp; delete r.early; delete r.funding; delete r.exec;
+    ok(Array.isArray(r.tilt) && r.tilt.length === 6 && r.tilt[0].s2019 === r.exec.picks[1].s2019, 'sizing-by-strength test missing, or its "same size" row differs from next-open fills');
+    ok(r.earn && r.earn.runs.length === 3 && r.earn.runs[0].s2019 === r.tilt[0].s2019 && r.earn.runs[1].s2019 <= r.earn.runs[0].s2019 && r.earn.runs[2].s2019 <= r.earn.runs[1].s2019 && r.earn.buys > 0, 'Earn test missing or out of order');
+    delete r.ranAt; delete r.seconds; delete r.gate; delete r.stops; delete r.coreTests; delete r.tp; delete r.early; delete r.funding; delete r.exec; delete r.tilt; delete r.earn;
     same('stress-test', r);
   });
 
@@ -133,6 +135,21 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(app.includes(`const HEAT = [${LEVELS.join(', ')}];`), 'site/app.js HEAT levels differ from engine/heat.js');
     ok(heat(-0.01).label === 'negative' && heat(0.06).label === 'normal' && heat(0.35).label === 'hot' && heatLine({ fund7: 0.06 }).includes('6% a year'), 'heat levels wrong');
   });
+  await test('Earn recall: cash comes out of Earn before the 150-day buy, and goes back only after 5 deep days', () => {
+    const { earnStages, earnLine } = require('../engine/earn');
+    const C = []; for (let i = 0; i < 200; i++) C.push(100 + i * 0.1);   // uptrend
+    for (let i = 0; i < 60; i++) C.push(80);                             // crash
+    for (let i = 0; i < 3; i++) C.push(84);                              // rally above the 50-day
+    for (let i = 0; i < 129; i++) C.push(78);                            // back down, long base
+    C.push(77.5, 78.5);                                                  // creeps up to the 150-day, then crosses it
+    const s = earnStages(C), at = i => s[i].stage;
+    ok(at(199) === 'up' && s[199].share === 0, 'uptrend should be up');
+    ok(at(200) === 'flip' && at(203) === 'flip' && at(204) === 'bear' && s[204].share === 0.9, 'after the sell, cash waits 5 deep days before going into Earn');
+    ok(at(260) === 'turning' && s[260].share === 0.45, 'a close above the 50-day recalls half');
+    ok(at(263) === 'turning' && at(266) === 'turning' && at(267) === 'bear', 'false alarm: back into Earn only after 5 deep days in a row');
+    ok(at(C.length - 2) === 'flip' && s[C.length - 2].share === 0 && at(C.length - 1) === 'up', 'within 2% of the 150-day: all out, before the buy');
+    ok(/Earn: 90%/.test(earnLine(Object.assign({ why: 'x' }, s[204]))), 'Telegram line wrong');
+  });
   await test('account: one shared implementation for the live record and the stress test', () => {
     const { runAccount } = require('../engine/account');
     const uses = f => fs.readFileSync(path.join(ROOT, f), 'utf8').includes("require('") && /runAccount\(/.test(fs.readFileSync(path.join(ROOT, f), 'utf8'));
@@ -149,7 +166,8 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
   });
   await test('alert: quiet day sends one short message', () => {
     const a = buildAlert(result, result, 'https://x/', null, {});
-    ok(a.quiet && a.text.includes('no action today') && a.text.includes('Cycle clock') && a.text.split('\n').length <= 7, 'not a short quiet message');
+    ok(a.quiet && a.text.includes('no action today') && a.text.includes('Cycle clock') && a.text.split('\n').length <= 8, 'not a short quiet message');
+    ok(result.market.earn && a.text.includes('Earn: '), 'Earn line missing: ' + JSON.stringify(result.market.earn));
   });
   await test('alert: a Bitcoin core switch sends the full summary with THE PLAN first', () => {
     const a = buildAlert(coreUpScan, result, '', null, {});
