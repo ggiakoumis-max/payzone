@@ -129,7 +129,7 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
   const btcAt = g => { const bi = btc.ff[g]; return bi < 0 ? null : { bi, bc: btc.d.c[bi] }; };
   const pct = (arr, v) => arr.filter(x => x < v).length / Math.max(1, arr.length - 1);
   const s = runAccount(g1 - g0 + 1, {
-    btcClose: i => { const b = btcAt(g0 + i); return b ? b.bc : null; },
+    btcClose: i => { const b = btcAt(g0 + i); if (!b) return null; const ci = P.coreAsset ? coreIndex(M, P.coreAsset, cost) : null; return ci && isFinite(ci[g0 + i]) ? ci[g0 + i] : b.bc; },
     coreUp: i => { const { bi, bc } = btcAt(g0 + i); if (P.coreRule === 'krownStochW') return !!(M.krownUp || (M.krownUp = krownCoreUp(btc)))[bi]; return isFinite(btc.sma150[bi]) && bc > btc.sma150[bi]; },
     beforeExits: P.tp || P.pyr ? (st, i) => { if (P.tp) takeProfit(st, g0 + i, P, coins, cost); if (P.pyr) pyramid(st, g0 + i, P, coins, cost); } : null,
     // volatility test: share of the pot in Bitcoin = target yearly swing ÷ Bitcoin's 30-day swing (at most all of it)
@@ -159,6 +159,26 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
     }
   }, { cost, cashYield: FIX.cashYield, risk: P.risk, maxPicks: P.maxPicks, maxWeight: RULES.maxWeight });
   return summary(s.eq, s.closed, g0);
+}
+// ETH/BTC rotation (see the "ethbtc" test, after James Fickel's ETH-over-BTC view, made systematic and without leverage): the core
+// holds ETH instead of BTC while the ETH/BTC ratio closes above its own n-day average, switching at a trade's cost. Returned as a
+// price-like index per day number so the account can use it in place of Bitcoin's price; coreUp still follows Bitcoin's 150-day.
+function coreIndex(M, n, cost) {
+  const key = 'ci' + n; if (M[key]) return M[key];
+  const eth = M.coins.find(c => c.sym === 'ETH'), b = M.btc, out = new Float64Array(M.W).fill(NaN);
+  if (!eth) return (M[key] = null); // no ETH data: the core stays in Bitcoin
+  const ratio = []; let lvl = 1, prevB = null, prevE = null, inEth = false, s = 0;
+  for (let g = 0; g < M.W; g++) {
+    const bi = b.ff[g], ei = eth.ff[g]; if (bi < 0) continue;
+    const bc = b.d.c[bi], ec = ei >= 0 ? eth.d.c[ei] : null;
+    if (prevB != null) lvl *= inEth && ec && prevE ? ec / prevE : bc / prevB;
+    const r = ec ? ec / bc : NaN; ratio.push(r); s += isFinite(r) ? r : 0;
+    if (ratio.length > n) { const o = ratio[ratio.length - 1 - n]; s -= isFinite(o) ? o : 0; }
+    const want = ratio.length >= n && isFinite(r) && r > s / n;
+    if (want !== inEth) { lvl *= 1 - cost; inEth = want; }
+    out[g] = lvl; prevB = bc; prevE = ec;
+  }
+  return (M[key] = out);
 }
 // Turtle pyramiding (see the "pyramid" test): P.pyr = { step, max, size } adds `size` × the first amount each time a held pick closes
 // another `step` × ATR above its entry, up to `max` adds, while the account has cash and the coin stays under the 40% cap.
@@ -329,7 +349,7 @@ function summary(eq, closed, g0) {
     sizing.push({ risk, maxPicks, v11: risk === V11.risk && maxPicks === V11.maxPicks, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd }); }));
 
   // the experiments (scan/experiments.js): ideas tested against v1.1 every month
-  const { gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown, breadth, volCore, pyramid: pyr } = runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND });
+  const { gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown, breadth, volCore, pyramid: pyr, ethbtc, reclaim, dca } = runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND });
 
   let ref = null; try { const s = JSON.parse(fs.readFileSync(STRAT, 'utf8')); const row = l => s.rows.find(r => r.label.startsWith(l));
     ref = { v11: { s2019: row('Pay Zone v1.1')?.s2019?.[0], s2022: row('Pay Zone v1.1')?.s2022?.[0] }, core: { s2019: row('Bitcoin core')?.s2019?.[0], s2022: row('Bitcoin core')?.s2022?.[0] } }; } catch (e) {}
@@ -340,7 +360,7 @@ function summary(eq, closed, g0) {
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },
-    gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown, breadth, volCore, pyramid: pyr, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
+    gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown, breadth, volCore, pyramid: pyr, ethbtc, reclaim, dca, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
     verdict: { picksWon, fullYears: fullYears.length, beatBoth, cells: cells.length,
       tunedBeatV11: wf.tuned.b > wf.v11.b, v11BeatCoreB: wf.v11.b > wf.core.b }
   };
@@ -349,7 +369,7 @@ function summary(eq, closed, g0) {
   log(`Done in ${out.seconds}s.`);
   gate.forEach(r => log(`Gate ${r.gate} at ${r.risk * 100}% risk: from 2019 $${r.s2019.final} (worst ${Math.round(r.s2019.dd * 100)}%), from 2022 $${r.s2022.final} (worst ${Math.round(r.s2022.dd * 100)}%); bought under the 200-day: ${r.s2019.under.trades} trades, win ${r.s2019.under.win}, avg ${r.s2019.under.avg}, $${r.s2019.under.dollars}`));
   tilt.forEach(r => log(`Sizing by strength, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`));
-  [['Breadth', breadth], ['Volatility core', volCore], ['Pyramiding', pyr]].forEach(([n, rows]) => rows.forEach(r => log(`${n}, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`)));
+  [['Breadth', breadth], ['Volatility core', volCore], ['Pyramiding', pyr], ['ETH/BTC', ethbtc], ['Reclaim', reclaim]].forEach(([n, rows]) => rows.forEach(r => log(`${n}, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`)));
   krown.forEach(r => log(`Krown, ${r.set}, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`));
   earn.runs.forEach(r => log(`Earn, ${r.label}: with picks $${r.s2019} / $${r.s2022}, core only $${r.core2019} / $${r.core22}`));
   log(`Earn recall: cash out of Earn 2+ days before ${earn.ready2days} of ${earn.buys} core buys since 2019 (1+ day: ${earn.ready1day})`);

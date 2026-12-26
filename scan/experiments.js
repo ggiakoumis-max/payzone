@@ -12,6 +12,9 @@
 //   breadth    new picks only when most of the 50 most-traded coins are above their 200-day average
 //   volCore    volatility-scaled Bitcoin core: less Bitcoin when its swings are extreme
 //   pyramid    Turtle-style adds to winning picks every 1-2 ATR
+//   ethbtc     the core holds ETH instead of BTC while ETH/BTC is above its average (James Fickel's view, systematic)
+//   reclaim    Cred's deviation-and-reclaim entry for picks, alone and added to the breakout
+//   dca        buying Bitcoin in 12 monthly parts and holding (Saylor / CZ style), for comparison only
 //   krown      Eric Krown's early Bitcoin buy (weekly stochastic RSI cross up) with the picks, at the bot's and the plan's settings
 //   earn       the Earn recall rule: interest given up vs cash ready for the 150-day buy (Bybit can take 48 hours to redeem)
 'use strict';
@@ -25,11 +28,16 @@ const rd = (x, n = 4) => x == null || !isFinite(x) ? null : +(+x).toPrecision(n)
 //   volume:  a 20-day price breakout on a volume surge (3-day volume over 2x its 50-day average), above the 200-day, beating Bitcoin
 //   ma50:    the price crosses above a rising 50-day average, above the 200-day, beating Bitcoin
 //   b20:     a 20-day price breakout, above the 200-day, beating Bitcoin
+//   b55:     the v1.1 55-day breakout, written the same way (the control for the reclaim test)
+//   reclaim: Cred's deviation and reclaim: in the last 3 days the coin closed below its prior 20-day low, and today it closes back
+//            above that level, above the 200-day, beating Bitcoin (a failed breakdown)
+//   b55reclaim: either of the two
 function walkEarly(c, P, mode) {
   const d = c.d, ind = c.ind, N = d.c.length, C = d.c, H = d.h, V = d.v, R = c.ratio, trades = [];
   const m50 = new Float64Array(N).fill(NaN); { let s = 0; for (let i = 0; i < N; i++) { s += C[i]; if (i >= 50) s -= C[i - 50]; if (i >= 49) m50[i] = s / 50; } }
   const avgV = (i, n) => { let s = 0; for (let k = i - n + 1; k <= i; k++) s += V[k]; return s / n; };
   const hi = (A, i, n) => { let m = -Infinity; for (let k = i - n; k < i; k++) m = Math.max(m, A[k]); return m; };
+  const lo = (A, i, n) => { let m = Infinity; for (let k = i - n; k < i; k++) m = Math.min(m, A[k]); return m; };
   let pos = null;
   for (let i = RULES.trendN; i < N; i++) {
     if (pos) {
@@ -45,6 +53,12 @@ function walkEarly(c, P, mode) {
     else if (mode === 'volume') go = ind.rsOk[i] && C[i] > hi(H, i, 20) && avgV(i, 3) > 2 * avgV(i, 50);
     else if (mode === 'ma50') go = ind.rsOk[i] && C[i] > m50[i] && C[i - 1] <= m50[i - 1] && m50[i] > m50[i - 10];
     else if (mode === 'b20') go = ind.rsOk[i] && C[i] > hi(H, i, 20);
+    else if (mode === 'b55' || mode === 'reclaim' || mode === 'b55reclaim') {
+      const brk = ind.rsOk[i] && C[i] > hi(H, i, 55);
+      let rec = false;
+      if (ind.rsOk[i] && i >= 24) for (let k = i - 1; k >= i - 3 && !rec; k--) { const lvl = lo(d.l, k, 20); if (C[k] < lvl && C[i] > lvl) rec = true; }
+      go = mode === 'b55' ? brk : mode === 'reclaim' ? rec : brk || rec;
+    }
     if (go) { const stop = C[i] - P.atrM * ind.atr[i]; pos = { peak: C[i], stop, m: P.atrM };
       trades.push({ ei: i, xi: null, entry: C[i], risk: (C[i] - stop) / C[i], exit: null }); }
   }
@@ -159,7 +173,18 @@ function runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND 
   const pyramidT = [[NOW, {}], ['Add ½ every 1 ATR, up to 2 adds', { pyr: { step: 1, max: 2, size: 0.5 } }], ['Add 1× every 1 ATR, up to 2 adds', { pyr: { step: 1, max: 2, size: 1 } }],
     ['Add ½ every 2 ATR, up to 3 adds', { pyr: { step: 2, max: 3, size: 0.5 } }], ['Add 1× every 2 ATR, up to 3 adds', { pyr: { step: 2, max: 3, size: 1 } }]].map(([l, o]) => row3(l, o));
 
-  return { gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown, breadth, volCore, pyramid: pyramidT };
+  const ethbtc = [[NOW, {}], ['Core in ETH while ETH/BTC is above its 150-day', { coreAsset: 150 }], ['Core in ETH while ETH/BTC is above its 100-day', { coreAsset: 100 }], ['Core in ETH while ETH/BTC is above its 50-day', { coreAsset: 50 }]].map(([l, o]) => {
+    const r = row3(l, o), P = Object.assign({}, V11, BOT, o), c19 = run(P, S19, end, false), c22 = run(P, S22, end, false);
+    return Object.assign(r, { core2019: c19.final, coreDd2019: c19.dd, core2022: c22.final, coreDd2022: c22.dd }); });
+  const reclaim = [[NOW, {}], ['Breakout only, same code as the reclaim rows (control)', { early: 'b55' }], ['Breakout + deviation & reclaim', { early: 'b55reclaim' }], ['Deviation & reclaim only', { early: 'reclaim' }]].map(([l, o]) => row3(l, o));
+  // dollar-cost averaging: $1,000 spread over 12 monthly Bitcoin buys from the start date, then held (no costs beyond 0.2% a buy)
+  const dcaRun = from => { const B = M.btc, g0 = gOf(from) - G0, gEnd = gOf(end) - G0; let btc = 0, pk = 0, dd = 0;
+    for (let m = 0; m < 12; m++) { const d = new Date((G0 + g0) * DAY); d.setUTCMonth(d.getUTCMonth() + m); const g = Math.round(d / DAY) - G0, bi = B.ff[g]; if (bi >= 0) btc += (1000 / 12) * (1 - RULES.cost) / B.d.c[bi]; }
+    for (let g = g0; g <= gEnd; g++) { const bi = B.ff[g]; if (bi < 0) continue; const v = btc * B.d.c[bi]; pk = Math.max(pk, v); if (pk > 0) dd = Math.min(dd, v / pk - 1); }
+    const bi = B.ff[gEnd]; return { final: Math.round(btc * B.d.c[bi]), dd: rd(dd, 3) }; };
+  const d19 = dcaRun(S19), d22 = dcaRun(S22), dca = { s2019: d19.final, dd2019: d19.dd, s2022: d22.final, dd2022: d22.dd };
+
+  return { gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown, breadth, volCore, pyramid: pyramidT, ethbtc, reclaim, dca };
 }
 
 module.exports = { walkEarly, runExperiments };
