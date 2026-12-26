@@ -9,8 +9,8 @@ function heat(fund7) {
   if (fund7 < LEVELS[0]) return { icon: '🟢', label: 'negative', note: 'bets on a fall are crowded; in the past often near rebounds' };
   if (fund7 < LEVELS[1]) return { icon: '🟢', label: 'normal', note: 'no sign of overheating' };
   if (fund7 < LEVELS[2]) return { icon: '🟡', label: 'warm', note: 'leverage building, usually still fine' };
-  if (fund7 < LEVELS[3]) return { icon: '🔴', label: 'hot', note: 'liquidation risk high; in the past Bitcoin fell 10%+ within a month about 1 time in 3' };
-  return { icon: '🟠', label: 'very hot', note: 'euphoric; sharp swings both ways' };
+  if (fund7 < LEVELS[3]) return { icon: '🟠', label: 'hot', note: 'liquidation risk high; in the past Bitcoin fell 10%+ within a month about 1 time in 3' };
+  return { icon: '🔴', label: 'very hot', note: 'euphoric; sharp swings both ways' };
 }
 function heatLine(h) {
   if (!h || h.fund7 == null) return null;

@@ -1,4 +1,4 @@
-// Pay Zone daily scan (Rules v1.1). Pure calculation: the caller supplies the data sources.
+// Pay Zone daily scan (the rules in engine/rules.js). Pure calculation: the caller supplies the data sources.
 //   scan(top, { list, bybit, klines }) -> the scan result written to site/data/scan.json
 //   list(top)     -> coins by market cap [{ id, symbol, name, tags, market_cap_rank, market_cap, current_price,
 //                     price_change_percentage_24h, price_change_percentage_7d_in_currency }]
@@ -47,7 +47,7 @@ function run(d, btcMap, isBtc, noRS) {
   const S = P.trendN, i = N - 1, px = C[i];
 
   // system equity on this coin alone (backtest column), same order of operations as before v19
-  const heldFrom = new Map(), entryAt = new Set(), exitAt = new Set();
+  const entryAt = new Set(), exitAt = new Set();
   trades.forEach(t => { entryAt.add(t.ei); if (t.xi != null) exitAt.add(t.xi); });
   let eq = 1, pk = 1, mdd = 0, held = false;
   for (let k = S; k < N; k++) {
@@ -67,18 +67,16 @@ function run(d, btcMap, isBtc, noRS) {
   const sellNow = fresh && last && last.xi === i;
   let nextHH = -Infinity;
   for (let k = i - P.entryN + 1; k <= i; k++) nextHH = Math.max(nextHH, H[k]);
-  const stopNow = open ? Math.max(open.stop, open.peak - open.m * atr[i]) : null;
+  const stopNow = open ? open.stop : null; // walk() already ratcheted it with today's close and ATR
   return {
     asOf: day(d.t[i]), px, days: N,
-    trend: px > sma[i], vs200: px / sma[i] - 1, gc: null,
+    trend: px > sma[i], vs200: px / sma[i] - 1,
     status: open ? (fresh ? 'buy' : 'in') : (sellNow ? 'sell' : 'out'),
-    sellWhy: sellNow ? 'stop' : null,
     sellRet: sellNow ? last.exit / last.entry - 1 : null,
     entryDate: open ? day(d.t[open.ei]) : null, entryPx: open ? open.entry : null,
     stop: stopNow, tight: !!open && open.m !== P.atrM,
     safety: open ? stopNow - P.safetyK * atr[i] : null, // Bybit stop-loss: safety net below the close-based stop
     rs: rsOk[i], rsVs: rsVs[i], lastExit: lastExit ? day(d.t[lastExit.xi]) : null, lastExitRet: lastExit ? lastExit.exit / lastExit.entry - 1 : null,
-    exitLow: null,
     trigger: open ? null : nextHH,          // a close above this (and above the 200-day, beating Bitcoin) = buy
     sma200: sma[i], sma150: sma150[i],
     atrPct: atr[i] / px,
@@ -111,12 +109,13 @@ function liveRecord(rows, btcMap) {
   const elig = rows.filter(r => r.pickable);
   elig.forEach(r => { try { const r2 = run(r._d, btcMap, false, true); r.trsNoRS = r2 ? r2.trs : []; } catch (e) { r.trsNoRS = []; } });
   const pxOn = (r, t) => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.c[i] : null; };
-  // breadth filter on each past day, from the pick-eligible coins' own 200-day readings
-  const breadthOn = t => { let n = 0, up = 0; elig.forEach(r => { const i = r.rec.t.indexOf(t); const v = i >= 0 ? r.rec.v200[i] : null; if (v != null && isFinite(v)) { n++; if (v > 0) up++; } }); return n < 10 || up / n >= P.breadthMin; };
+  // breadth filter on each past day: the same 50 most-traded coins (Bitcoin excluded) as today's market reading
+  const top50 = rows.filter(r => r.sym !== 'BTC' && r.qv30 != null).sort((a, b) => b.qv30 - a.qv30).slice(0, P.pickTop);
+  const breadthOn = t => { let n = 0, up = 0; top50.forEach(r => { const i = r.rec.t.indexOf(t); const v = i >= 0 ? r.rec.v200[i] : null; if (v != null && isFinite(v)) { n++; if (v > 0) up++; } }); return n < 10 || up / n >= P.breadthMin; };
   const pctArr = (arr, v) => arr.filter(x => x != null && x < v).length / Math.max(1, arr.filter(x => x != null).length - 1);
   // the model account (engine/account.js, shared with the stress test), on the live data
   function sim(key, withPicks) {
-    const T = []; if (withPicks) elig.forEach(r => (r[key] || []).forEach(tr => { if (tr.et >= LIVE0) T.push(Object.assign({ sym: r.sym, row: r }, tr)); }));
+    const T = []; if (withPicks) elig.forEach(r => (r[key] || []).forEach(tr => { if (tr.et >= LIVE0 && tr.risk <= P.maxRisk) T.push(Object.assign({ sym: r.sym, row: r }, tr)); }));
     const s = runAccount(days.length, {
       btcClose: di => btc.rec.c[di],
       coreUp: di => btc.rec.c[di] > btc.rec.s150[di],
@@ -215,12 +214,11 @@ async function scan(TOP, opts) {
   const byT = new Map();
   rows.forEach(r => r.momT.forEach(([t, m]) => { if (!byT.has(t)) byT.set(t, []); byT.get(t).push(m); }));
   const pctAt = (t, m) => { const a = byT.get(t); if (!a || a.length < 10) return null; return a.filter(x => x < m).length / (a.length - 1 || 1); };
-  const tier = tierOf;
   const pool = { top: [], upper: [], lower: [], all: [] };
   rows.forEach(r => r.tl.forEach(tr => {
     const mt = r.momT.find(x => x[0] === tr.t); if (!mt) return;
     const p = pctAt(tr.t, mt[1]); if (p == null) return;
-    pool[tier(p)].push(tr); pool.all.push(tr);
+    pool[tierOf(p)].push(tr); pool.all.push(tr);
   }));
   const stats = { top: summarise(pool.top), upper: summarise(pool.upper), lower: summarise(pool.lower), all: summarise(pool.all) };
   // similar coins = same daily swing at entry (risk = 3.5 x ATR / price); cuts at 5.7% and 7.3% a day (terciles of the backtest trades)
@@ -246,9 +244,9 @@ async function scan(TOP, opts) {
     const score = Math.round(100 * (0.6 * mp + 0.2 * tp + 0.2 * close));
     cands.push({ sym: r.sym, name: r.name, type, px: rd(r.px, 6), entry: rd(entry, 6), stop: rd(stop, 6), risk: rd(risk, 3), dist: rd(dist, 3),
       safety: rd(stop - P.safetyK * r.atrNow, 6), rsVs: rd(r.rsVs, 3), score, momPct: rd(mp, 2), mom90: rd(r.mom90, 3), vs200: rd(r.vs200, 3),
-      tier: tier(mp), odds: stats[tier(mp)], vol: volTier(risk), peer: volTier(risk) ? stats.vol[volTier(risk)] : null,
+      tier: tierOf(mp), odds: stats[tierOf(mp)], vol: volTier(risk), peer: volTier(risk) ? stats.vol[volTier(risk)] : null,
       coin: { trades: r.tl.length, wins: r.tl.filter(x => x.ret > 0).length }, own: r.own, entryDate: r.entryDate,
-      ...(P.tilt[tier(mp)] !== 1 ? { size: P.tilt[tier(mp)] } : {}) }); // size: risk multiplier by strength (only when the tilt rule is on)
+      ...(P.tilt[tierOf(mp)] !== 1 ? { size: P.tilt[tierOf(mp)] } : {}) }); // size: risk multiplier by strength (left out when it is 1)
   });
   // market: no new picks while Bitcoin is below its 200-day average; the core holds Bitcoin above its 150-day average
   const btcRow = rows.find(r => r.sym === 'BTC');
@@ -266,8 +264,8 @@ async function scan(TOP, opts) {
   let live; try { live = liveRecord(rows, btcMap); } catch (e) { live = { error: String(e).slice(0, 120) }; }
   const coins = rows.map(r => ({
     sym: r.sym, name: r.name, rank: r.rank, mcap: Math.round(r.mcap), px: rd(r.px, 6), chg7d: rd(r.chg7d, 3), src: r.src, days: r.days, asOf: r.asOf,
-    trend: r.trend, gc: r.gc, vs200: rd(r.vs200, 3), status: r.status, sellWhy: r.sellWhy, sellRet: rd(r.sellRet, 3),
-    entryDate: r.entryDate, entryPx: rd(r.entryPx, 6), stop: rd(r.stop, 6), exitLow: rd(r.exitLow, 6), trigger: rd(r.trigger, 6),
+    trend: r.trend, vs200: rd(r.vs200, 3), status: r.status, sellRet: rd(r.sellRet, 3),
+    entryDate: r.entryDate, entryPx: rd(r.entryPx, 6), stop: rd(r.stop, 6), trigger: rd(r.trigger, 6),
     safety: rd(r.safety, 6), rs: r.rs, rsVs: rd(r.rsVs, 3), lastExit: r.lastExit, lastExitRet: rd(r.lastExitRet, 3), top50: !!(r.volRank && r.volRank <= P.pickTop), volRank: r.volRank || null,
     atrPct: rd(r.atrPct, 3), mom90: rd(r.mom90, 3), momRank: r.momRank || null, tight: r.tight || false,
     bybit: bybit ? bybit.has(r.sym) : null, trailPct: r.stop != null ? rd((r.px - r.stop) / r.px, 3) : null,

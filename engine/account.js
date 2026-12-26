@@ -13,28 +13,21 @@
 //   markPrice(p, i)      today's price for valuing a held pick, or null to keep the last one
 //   candidates(i, s)     today's buy signals, best first: [{ key, entry, risk, size?, ...extra }] (size scales risk)
 //   record(p, i, value)  what to keep about a pick when it is sold
-//   beforeExits(s, i)    optional: runs before exits (the stress test's take-profit uses it); may change s.idle and s.pos
-//   coreShare(i)         optional: share of the pot held in Bitcoin while the core is on (volatility test); default all of it
 //   cashShare(i)         optional: share of the cash earning cashYield on day i (Earn recall rule); default all of it
 'use strict';
 
 function runAccount(days, h, { start = 1000, cost, cashYield, risk, maxPicks, maxWeight }) {
-  const s = { idle: start, parked: false, share: 1, pos: [], closed: [], eq: [] };
+  const s = { idle: start, parked: false, pos: [], closed: [], eq: [] };
   let prevBc = null;
   for (let i = 0; i < days; i++) {
     const bc = h.btcClose(i);
     if (bc == null) { s.eq.push(s.eq.length ? s.eq[s.eq.length - 1] : start); continue; }
     // 1. the pot moves with Bitcoin, or earns interest as cash; switching costs one trade
-    if (h.coreShare) { // volatility-scaled core: only part of the pot rides Bitcoin, the rest earns cash interest
-      const f = s.parked ? s.share : 0;
-      if (prevBc) s.idle *= 1 + f * (bc / prevBc - 1) + (1 - f) * cashYield / 365 * (h.cashShare ? h.cashShare(i) : 1);
-    } else if (s.parked && prevBc) s.idle *= bc / prevBc; else if (!s.parked) s.idle *= 1 + cashYield / 365 * (h.cashShare ? h.cashShare(i) : 1);
+    if (s.parked) { if (prevBc) s.idle *= bc / prevBc; }
+    else s.idle *= 1 + cashYield / 365 * (h.cashShare ? h.cashShare(i) : 1);
     prevBc = bc;
     const up = h.coreUp(i);
-    if (h.coreShare) { const want = up ? h.coreShare(i) : 0, have = s.parked ? s.share : 0; // rebalance only on a real change
-      if (up !== s.parked || Math.abs(want - have) >= 0.1) { s.idle *= 1 - cost * Math.abs(want - have); s.share = want; } s.parked = up; }
-    else if (up !== s.parked) { s.idle *= 1 - cost; s.parked = up; }
-    if (h.beforeExits) h.beforeExits(s, i);
+    if (up !== s.parked) { s.idle *= 1 - cost; s.parked = up; }
     // 2. sell picks whose trade exits today
     for (let k = s.pos.length - 1; k >= 0; k--) {
       const p = s.pos[k], px = h.exitPrice(p, i); if (px == null) continue;

@@ -24,8 +24,8 @@ const RULES = Object.freeze({
   tilt: Object.freeze({ top: 1.5, upper: 1, lower: 0.5 }) // risk multiplier by momentum tier: strongest 20% of coins 1.5x, next 30% 1x, rest 0.5x ("tilt" test)
 });
 
-// Momentum tier of a pick: where its 90-day momentum ranks among the coins that day (0 = weakest, 1 = strongest)
 const VERSION = 'Pay Zone v1.3';
+// Momentum tier of a pick: where its 90-day momentum ranks among the coins that day (0 = weakest, 1 = strongest)
 const tierOf = p => p >= 0.8 ? 'top' : p >= 0.5 ? 'upper' : 'lower';
 
 const DAY = 864e5;
