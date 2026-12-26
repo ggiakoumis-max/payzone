@@ -26,7 +26,11 @@ function client({ mode, key, secret, fetchFn = fetch, recvWindow = 10000, now = 
   }
   return {
     mode, sign,
+    // the key's own permissions and IP lock, checked by autotrade/guard.js before every run
+    apiKeyInfo: () => call('GET', '/v5/user/query-api'),
     ticker: async symbol => { const r = await call('GET', '/v5/market/tickers', { category: 'spot', symbol }, false); const t = (r.list || [])[0]; return t ? +t.lastPrice : null; },
+    // 24-hour traded value in USDT, straight from Bybit (the scan can't fake it)
+    turnover: async symbol => { const r = await call('GET', '/v5/market/tickers', { category: 'spot', symbol }, false); const t = (r.list || [])[0]; return t ? +t.turnover24h || 0 : 0; },
     instrument: async symbol => { const r = await call('GET', '/v5/market/instruments-info', { category: 'spot', symbol }, false); const i = (r.list || [])[0];
       if (!i) return null; const f = i.lotSizeFilter || {}; return { symbol, status: i.status, basePrecision: +f.basePrecision, minQty: +f.minOrderQty, minAmt: +f.minOrderAmt, tick: +(i.priceFilter || {}).tickSize }; },
     // holdings: everything in the account, including coins locked by our own stop-losses (a spot TP/SL order locks the

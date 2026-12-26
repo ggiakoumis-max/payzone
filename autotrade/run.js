@@ -1,19 +1,23 @@
 // Pay Zone auto-trader: places the plan's orders on Bybit (spot). Switched OFF: it does nothing unless AUTOTRADE is
-// 'testnet' or 'live' and the key secrets are set. Meant to run right after the daily scan, in the same workflow.
-// Settings (GitHub Secrets for keys, Variables for the rest):
+// 'testnet' or 'live'. It runs on your own server (autotrade/server/), never on GitHub: Bybit blocks GitHub's US servers,
+// and this way your Bybit key is never stored on GitHub. The settings live in the server's env file:
 //   AUTOTRADE         off (default) · testnet (Bybit's practice exchange, fake money) · live
-//   BYBIT_KEY         API key. Trade permission ONLY, never withdrawal. Use a sub-account holding only the money to automate.
-//   BYBIT_SECRET      its secret
+//   BYBIT_KEY         API key: Spot trading only (plus Earn). The bot REFUSES to trade with a key that can withdraw or
+//   BYBIT_SECRET      transfer, and in live mode with a key not locked to the server's IP or from your main account.
+//   TG_TOKEN, TG_CHAT Telegram: reports, and your commands /stop, /resume, /status (only from your own chat)
 //   AT_SCOPE          core+picks (default: Bitcoin core and coin picks) · core (Bitcoin core only)
 //   AT_CAP_USD        most money the bot may manage (default: no cap) · AT_MAX_ORDER_USD largest single order (default 5000)
-//   AT_RISK           risk per pick (default 0.01)
+//   AT_RISK           risk per pick (default 0.01) · AT_MAX_BUYS most new picks in one run (default 3)
+//   AT_MIN_TURNOVER   new picks need at least this much traded on Bybit in 24 hours, in USDT (default 2,000,000)
+//   AT_MAX_DROP       circuit breaker: pause if the managed value fell more than this since the last run (default 0.3)
 //   AT_EARN           on (default): park waiting USDT in Bybit Earn by the recall rule (key needs Earn permission) · off
-// The repository is public, so its Actions log is too: amounts and balances go only to Telegram, never to the log.
+//   AT_SCAN_FILE      today's scan (the server downloads it from GitHub) · AT_STATE where the bot keeps its state
 'use strict';
 const fs = require('fs'), path = require('path');
 const { client } = require('./bybit');
-const { plan } = require('./plan');
-const { sendTelegram } = require('../scan/alert');
+const { plan, DEFAULTS } = require('./plan');
+const { telegram } = require('./telegram');
+const { keyCheck, tripCheck, commands } = require('./guard');
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const usd = v => '$' + (Math.round(v * 100) / 100).toLocaleString('en-US');
@@ -25,6 +29,9 @@ function settings(env) {
   if (env.AT_MAX_ORDER_USD) cfg.maxOrderUsd = +env.AT_MAX_ORDER_USD;
   if (env.AT_RISK) cfg.risk = +env.AT_RISK;
   if (/^off$/i.test(env.AT_EARN || '')) cfg.earn = false;
+  if (env.AT_MAX_BUYS) cfg.maxBuys = +env.AT_MAX_BUYS;
+  if (env.AT_MAX_DROP) cfg.maxDrop = +env.AT_MAX_DROP;
+  if (env.AT_MIN_TURNOVER) cfg.minTurnover = +env.AT_MIN_TURNOVER;
   return cfg;
 }
 
@@ -33,14 +40,15 @@ async function gather(bx, scan, cfg) {
   const bal = await bx.balances();
   const syms = new Set(['BTC']);
   if (/picks/.test(cfg.scope)) { Object.keys(bal).forEach(s => s !== 'USDT' && syms.add(s)); (scan.picks || []).forEach(k => syms.add(k.sym)); }
-  const px = {}, inst = {}, stops = {};
+  const px = {}, inst = {}, stops = {}, turnover = {};
   for (const s of syms) {
     try {
       px[s] = await bx.ticker(pair(s)); inst[s] = await bx.instrument(pair(s));
+      if (s !== 'BTC' && !(bal[s] > 0)) turnover[s] = await bx.turnover(pair(s)); // for new buys: Bybit's own volume check
       if (s !== 'BTC' && bal[s] > 0) stops[s] = await bx.openStops(pair(s));
     } catch (e) { /* not tradable on Bybit: left out of the plan */ }
   }
-  return { bal, px, inst, stops, earn: cfg.earn === false ? null : await earnInfo(bx) };
+  return { bal, px, inst, stops, turnover, earn: cfg.earn === false ? null : await earnInfo(bx) };
 }
 
 // USDT in Bybit Flexible Savings. If the key has no Earn permission (or Earn is down) the bot trades without it.
@@ -107,29 +115,56 @@ async function placeStops(bx, wanted, inst, day) {
   return done;
 }
 
-async function main({ env = process.env, fetchFn = fetch, send = sendTelegram, now = Date.now(),
-  scanFile = path.join(__dirname, '..', 'site', 'data', 'scan.json') } = {}) {
+// State kept between runs (on the server): Telegram position, paused flag, last managed value, notices already sent today.
+const readState = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return {}; } };
+const writeState = (f, st) => { try { fs.writeFileSync(f, JSON.stringify(st), { mode: 0o600 }); } catch (e) { log("Couldn't save the state file:", e.message); } };
+
+async function main({ env = process.env, fetchFn = fetch, send, updates, now = Date.now(),
+  scanFile = env.AT_SCAN_FILE || path.join(__dirname, '..', 'site', 'data', 'scan.json'),
+  stateFile = env.AT_STATE || path.join(__dirname, 'state.json') } = {}) {
   const mode = (env.AUTOTRADE || 'off').toLowerCase();
   if (mode !== 'testnet' && mode !== 'live') { log('Auto-trade is off.'); return { done: false, reason: 'off' }; }
+  const tg = telegram(env); send = send || tg.send; updates = updates || tg.updates;
   const tag = mode === 'live' ? '🤖 AUTO-TRADE (LIVE)' : '🧪 AUTO-TRADE (TESTNET, fake money)';
+  const day = new Date(now).toISOString().slice(0, 10).replace(/-/g, '');
+  const st = readState(stateFile); st.notified = st.notified && st.notified.day === day ? st.notified : { day, said: [] };
+  const save = () => writeState(stateFile, st);
+  // stops for today; the same notice goes to Telegram at most once a day (the server checks several times each morning)
   const halt = async (reason, failed) => {
     log('Auto-trade stopped:', failed ? 'an error (details in Telegram)' : reason);
-    await send(`${tag}\n⚠️ Stopped: ${reason}\nNo further orders today. Check Bybit.`).catch(() => {});
-    if (failed) process.exitCode = 1;
+    if (failed || !st.notified.said.includes(reason)) { st.notified.said.push(reason); await send(`${tag}\n⚠️ Stopped: ${reason}\nNo orders placed. Check Bybit.`).catch(() => {}); }
+    save(); if (failed) process.exitCode = 1;
     return { done: false, reason };
   };
+
+  // 1. your Telegram commands: /stop pauses everything, /resume restarts it (also after the circuit breaker), /status replies
+  try {
+    const cmds = commands(await updates(st.offset || 0).then(u => { if (u.length) st.offset = u[u.length - 1].update_id + 1; return u; }), env.TG_CHAT);
+    for (const c of cmds) {
+      if (c === 'stop') { st.paused = 'you sent /stop'; await send(`${tag}\n⏸️ Paused by your /stop. No trades until you send /resume. Stop-losses already on Bybit stay in place.`).catch(() => {}); }
+      if (c === 'resume') { st.paused = null; st.lastValue = null; await send(`${tag}\n▶️ Resumed. Trading restarts on the next run.`).catch(() => {}); }
+      if (c === 'status') await send(`${tag}\n${st.paused ? `⏸️ Paused (${st.paused}). Send /resume to restart.` : '▶️ Running.'}${st.lastValue ? ` Last managed value ≈ ${usd(st.lastValue)}.` : ''}`).catch(() => {});
+    }
+  } catch (e) { log("Couldn't read Telegram commands:", e.message); }
+  if (st.paused) return halt(`paused (${st.paused}). Send /resume in Telegram to restart`);
 
   let scan;
   try { scan = JSON.parse(fs.readFileSync(scanFile, 'utf8')); } catch (e) { return halt("couldn't read today's scan"); }
   const cfg = settings(env);
   const bx = client({ mode, key: env.BYBIT_KEY, secret: env.BYBIT_SECRET, fetchFn }); // signs with the real clock on every call
   try {
-    const { bal, px, inst, stops, earn } = await gather(bx, scan, cfg);
+    // 2. the key itself: refuse a key that could withdraw, transfer or trade anything but spot (autotrade/guard.js)
+    const bad = keyCheck(await bx.apiKeyInfo(), { mode, earn: cfg.earn !== false });
+    if (bad) return halt(bad);
+    const { bal, px, inst, stops, turnover, earn } = await gather(bx, scan, cfg);
     const earnOk = earn && !earn.error ? earn : null;
-    const p = plan({ scan, bal, px, inst, stops, earn: earnOk, cfg, now });
+    const p = plan({ scan, bal, px, inst, stops, turnover, earn: earnOk, cfg, now });
     if (!p.ok) return halt(p.reason);
+    // 3. circuit breaker: a sudden fall in the managed value pauses the bot until you check and send /resume
+    const trip = tripCheck(st, p.value, cfg.maxDrop ?? DEFAULTS.maxDrop);
+    if (trip) { st.paused = 'circuit breaker'; return halt(trip); }
+    st.lastValue = p.value;
     log(`Plan: ${p.orders.length} order(s), ${p.stops.length} stop-loss change(s), ${p.earn.length} Earn move(s).`);
-    const day = new Date(now).toISOString().slice(0, 10).replace(/-/g, '');
     const redeem = await moveEarn(bx, p.earn.filter(m => m.type === 'redeem'), earnOk && earnOk.product, day);
     const ex = await execute(bx, p.orders, px, day);
     ex.done.push(...p.notes.map(n => `ℹ️ ${n}`));
@@ -137,7 +172,8 @@ async function main({ env = process.env, fetchFn = fetch, send = sendTelegram, n
     const done = [...redeem, ...ex.done, ...await placeStops(bx, p.stops, inst, day), ...await moveEarn(bx, p.earn.filter(m => m.type === 'stake'), earnOk && earnOk.product, day)];
     if (earn && earn.error && cfg.earn !== false && !scan.market.coreUp) done.push(`⚠️ Bybit Earn not used today (${earn.error}). Check the key has Earn permission, or set AT_EARN to off.`);
     const inEarn = earnOk ? ` · in Earn ≈ ${usd(earnOk.bal)}` : '';
-    if (done.length) await send(`${tag}\n${done.join('\n')}\nManaged value ≈ ${usd(p.value)} · core ${p.coreUp ? 'in Bitcoin' : 'in USDT'}${inEarn}`).catch(() => {});
+    if (done.length) await send(`${tag}\n${done.join('\n')}\nManaged value ≈ ${usd(p.value)} · core ${p.coreUp ? 'in Bitcoin' : 'in USDT'}${inEarn}\nSend /stop to pause the bot.`).catch(() => {});
+    save();
     log(done.length ? `Auto-trade done: ${done.length} action(s).` : 'Auto-trade: already in line with the model.');
     return { done: true, actions: done.length, plan: p };
   } catch (e) { return halt(`Bybit error: ${e.message}`, true); }

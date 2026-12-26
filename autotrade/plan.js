@@ -7,6 +7,10 @@ const DEFAULTS = {
   scope: 'core+picks',  // 'core+picks' = Bitcoin core and coin picks (default) · 'core' = Bitcoin core only
   risk: 0.01,           // risk per pick (share of the managed value lost if the exit stop is hit)
   maxPicks: 8, maxWeight: 0.4,
+  maxBuys: 3,           // most new picks bought in one run (a flood of buy signals is treated as bad data)
+  maxDrop: 0.3,         // circuit breaker: pause if the managed value fell more than this since the last run (guard.js)
+  minTurnover: 2e6,     // a new pick needs at least $2m traded on Bybit in 24 hours (checked on Bybit, not taken from the scan)
+  minCoins: 50,         // a scan with fewer coins than this is treated as broken
   maxOrderUsd: 5000,    // largest single order
   capUsd: Infinity,     // most money the bot may manage
   maxLateMin: 180,      // refuse to trade later than this after the 00:05 UTC close (late trades cost ~30% in testing)
@@ -27,6 +31,8 @@ function safetyCheck(scan, px, cfg, now) {
   const d = new Date(now), close = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 5);
   if (!(Date.parse(scan.ranAt) >= close)) return "today's scan hasn't run yet";
   if ((now - close) / 60000 > cfg.maxLateMin) return `too late: more than ${cfg.maxLateMin} minutes after the daily close`;
+  if (!Array.isArray(scan.coins) || scan.coins.length < cfg.minCoins) return `the scan looks broken (only ${(scan.coins || []).length} coins)`;
+  if (!Array.isArray(scan.picks) || scan.picks.length > cfg.maxPicks) return 'the scan looks broken (too many picks)';
   const M = scan.market;
   if (typeof M.coreUp !== 'boolean' || !(M.btcPx > 0)) return 'Bitcoin data is missing from the scan';
   if (!(px.BTC > 0) || Math.abs(px.BTC / M.btcPx - 1) > cfg.priceTol) return `Bybit's Bitcoin price (${px.BTC}) is more than ${cfg.priceTol * 100}% from the scan's (${M.btcPx})`;
@@ -36,7 +42,7 @@ function safetyCheck(scan, px, cfg, now) {
 // 2. Picks (only with scope core+picks): sell what the model has exited, keep what it holds, buy fresh signals.
 // Only coins in today's scan are managed: anything else in the account (a stablecoin, a reward token, a coin that left the
 // top 100) is left alone and not counted, and the Telegram report says so.
-function planPicks(scan, bal, px, value, V, cfg, coins) {
+function planPicks(scan, bal, px, value, V, cfg, coins, turnover) {
   const held = Object.keys(bal).filter(s => s !== 'USDT' && s !== 'BTC' && coins.has(s) && px[s] > 0 && value(s) >= cfg.minUsd);
   const sells = [], buys = [], stops = [];
   let used = 0;
@@ -49,8 +55,12 @@ function planPicks(scan, bal, px, value, V, cfg, coins) {
   if (scan.market.btcUp && scan.market.breadthOk !== false) { // new picks need Bitcoin above its 200-day and enough breadth
     const slots = cfg.maxPicks - held.filter(s => isHeld(coins.get(s))).length;
     const fresh = (scan.picks || []).filter(k => k.type === 'buy' && px[k.sym] > 0 && value(k.sym) < cfg.minUsd);
-    fresh.slice(0, Math.max(0, slots)).forEach(k => {
+    fresh.slice(0, Math.max(0, Math.min(slots, cfg.maxBuys))).forEach(k => {
       if (Math.abs(px[k.sym] / k.entry - 1) > cfg.priceTol) return; // moved too far since the signal
+      // sanity checks, in case the scan data is wrong or has been tampered with
+      const c = coins.get(k.sym); if (c && (c.top50 === false || c.bybit === false)) return; // only the most-traded coins on Bybit
+      if (!(k.risk > 0 && k.risk <= 0.35) || !(k.safety > 0 && k.safety < px[k.sym])) return; // a real stop-loss below today's price
+      if (turnover && !(turnover[k.sym] >= cfg.minTurnover)) return; // too thinly traded on Bybit itself: could be a pump-and-dump
       const usd = Math.min(cfg.maxWeight, (k.size >= 0 ? k.size : 1) * cfg.risk / k.risk) * V; // size: strength multiplier from the scan (tilt rule)
       if (usd < cfg.minUsd || used + usd > V) return;
       used += usd;
@@ -101,7 +111,8 @@ function applyLimits(o, inst, px, cfg) {
 // scan: site/data/scan.json · bal: { USDT, BTC, ... } · px: live Bybit prices by coin · inst: Bybit lot rules by coin
 // stops: resting stop-losses by coin [{ triggerPrice }] · earn: { bal, product } of USDT Flexible Savings (optional)
 // cfg: overrides of DEFAULTS · now: time in ms
-function plan({ scan, bal, px, inst = {}, stops = {}, earn = null, cfg: overrides = {}, now = Date.now() }) {
+// turnover: Bybit's 24-hour traded value by coin, for the new-pick check (optional; without it the check is skipped)
+function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, earn = null, cfg: overrides = {}, now = Date.now() }) {
   const cfg = Object.assign({}, DEFAULTS, overrides);
   const refuse = reason => ({ ok: false, reason, orders: [], stops: [] });
   const bad = safetyCheck(scan, px, cfg, now); if (bad) return refuse(bad);
@@ -116,7 +127,7 @@ function plan({ scan, bal, px, inst = {}, stops = {}, earn = null, cfg: override
   const V = Math.min(total, cfg.capUsd);
   if (!(V >= cfg.minUsd)) return refuse('nothing to trade: the account is empty');
 
-  const P = picksOn ? planPicks(scan, bal, px, value, V, cfg, coins) : { sells: [], buys: [], stops: [], used: 0 };
+  const P = picksOn ? planPicks(scan, bal, px, value, V, cfg, coins, turnover) : { sells: [], buys: [], stops: [], used: 0 };
   const core = planCore(scan.market.coreUp, value('BTC'), Math.max(0, V - P.used), V, cfg, px, bal);
 
   // sells first, then buys paid from USDT plus the sale proceeds

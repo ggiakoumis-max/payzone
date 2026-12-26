@@ -12,20 +12,23 @@ const test = async (name, fn) => { try { await fn(); pass++; console.log('  ok  
 
 const NOW = Date.UTC(2026, 11, 23, 0, 20);              // 10:20 am Brisbane, 15 minutes after the daily close
 const scanOf = (o = {}) => Object.assign({ rules: 'Pay Zone v1.3', ranAt: new Date(NOW - 5 * 60000).toISOString(),
-  market: Object.assign({ coreUp: true, btcUp: true, btcPx: 50000 }, o.market || {}), picks: o.picks || [], coins: o.coins || [] }, o.top || {});
+  market: Object.assign({ coreUp: true, btcUp: true, btcPx: 50000 }, o.market || {}), picks: o.picks || [], coins: [...(o.coins || []), ...FILLER] }, o.top || {});
+const FILLER = Array.from({ length: 60 }, (_, i) => ({ sym: 'F' + i, status: 'out' })); // a scan covers ~100 coins
+const TRADE_KEY = { readOnly: 0, ips: ['203.0.113.7'], isMaster: false, permissions: { ContractTrade: [], Spot: ['SpotTrade'], Wallet: [], Options: [], Derivatives: [], CopyTrading: [], BlockTrade: [], Exchange: [], NFT: [], Earn: ['Earn'] } };
 const INST = { BTC: { basePrecision: 0.000001, minQty: 0.000048, minAmt: 1 }, SOL: { basePrecision: 0.001, minQty: 0.01, minAmt: 1 }, ETH: { basePrecision: 0.0001, minQty: 0.0001, minAmt: 1 } };
 
 // A pretend Bybit: keeps balances, fills market orders at the ticker price, refuses repeated order ids, and (like the real
 // one) locks a coin as soon as a spot stop-loss is placed on it, so locked coins can't be sold or stopped twice.
-function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true }) {
-  const state = { bal: Object.assign({}, bal), earn, ids: new Set(), stops: {}, calls: [] };
+function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true, key = TRADE_KEY }) {
+  const state = { bal: Object.assign({}, bal), earn, ids: new Set(), stops: {}, calls: [], stateFile: require('path').join(require('os').tmpdir(), 'pz-state-' + Math.random().toString(36).slice(2) + '.json') };
   const lockedOf = coin => (state.stops[coin + 'USDT'] || []).reduce((a, x) => a + +x.qty, 0);
   const ok = result => ({ ok: true, json: async () => ({ retCode: 0, retMsg: 'OK', result }) });
   const err = msg => ({ ok: true, json: async () => ({ retCode: 10001, retMsg: msg, result: {} }) });
   state.fetch = async (url, opt) => {
     const u = new URL(url), p = u.pathname, body = opt.body ? JSON.parse(opt.body) : null; state.calls.push({ p, body, headers: opt.headers });
-    if (p === '/v5/market/tickers') { const s = u.searchParams.get('symbol').replace('USDT', ''); return px[s] ? ok({ list: [{ lastPrice: String(px[s]) }] }) : ok({ list: [] }); }
+    if (p === '/v5/market/tickers') { const s = u.searchParams.get('symbol').replace('USDT', ''); return px[s] ? ok({ list: [{ lastPrice: String(px[s]), turnover24h: String((state.turnover || {})[s] ?? 5e7) }] }) : ok({ list: [] }); }
     if (p === '/v5/market/instruments-info') { const s = u.searchParams.get('symbol').replace('USDT', ''); const i = INST[s]; return ok({ list: i ? [{ status: 'Trading', lotSizeFilter: { basePrecision: String(i.basePrecision), minOrderQty: String(i.minQty), minOrderAmt: String(i.minAmt) }, priceFilter: { tickSize: '0.01' } }] : [] }); }
+    if (p === '/v5/user/query-api') return ok(key);
     if (p === '/v5/account/wallet-balance') return ok({ list: [{ coin: Object.entries(state.bal).map(([coin, v]) => ({ coin, walletBalance: String(v), locked: String(lockedOf(coin)) })) }] });
     if (p === '/v5/order/realtime') return ok({ list: state.stops[u.searchParams.get('symbol')] || [] });
     if (p === '/v5/order/cancel-all') { state.stops[body.symbol] = []; return ok({}); }
@@ -121,8 +124,10 @@ function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true }) {
   // end to end, against the pretend Bybit
   const fs = require('fs'), os = require('os'), path = require('path');
   const file = path.join(os.tmpdir(), 'pz-autotrade-scan.json');
-  const run = async (scan, fx, env = {}, now = NOW) => { fs.writeFileSync(file, JSON.stringify(scan)); const sent = [];
-    const r = await main({ env: Object.assign({ AUTOTRADE: 'testnet', BYBIT_KEY: 'k', BYBIT_SECRET: 's' }, env), fetchFn: fx.fetch, send: async t => sent.push(t), now, scanFile: file }); return { r, sent }; };
+  const run = async (scan, fx, env = {}, now = NOW, tgIn = []) => { fs.writeFileSync(file, JSON.stringify(scan)); const sent = [];
+    const r = await main({ env: Object.assign({ AUTOTRADE: 'testnet', BYBIT_KEY: 'k', BYBIT_SECRET: 's', TG_CHAT: '42' }, env), fetchFn: fx.fetch, send: async t => sent.push(t),
+      updates: async off => tgIn.filter(u => u.update_id >= off), now, scanFile: file, stateFile: fx.stateFile }); return { r, sent }; };
+  const msg = (id, text, chat = 42) => ({ update_id: id, message: { chat: { id: chat }, text } });
 
   await test('off by default: nothing happens without AUTOTRADE', async () => {
     const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
@@ -167,6 +172,73 @@ function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true }) {
     await run(scanOf(), fx); // the plan's clock is fixed at NOW (a past date); the signatures must still use the real time
     const ts = fx.calls.filter(c => c.headers['X-BAPI-TIMESTAMP']).map(c => +c.headers['X-BAPI-TIMESTAMP']);
     assert(ts.length > 1 && ts.every(t => Math.abs(t - Date.now()) < 60000), 'timestamps should be the real time, not the plan time');
+  });
+  await test('the bot is self-contained: it loads nothing from outside the autotrade folder (the server installs only these files)', () => {
+    const files = ['bybit.js', 'plan.js', 'run.js', 'guard.js', 'telegram.js'];
+    for (const f of files) for (const [, m] of fs.readFileSync(path.join(__dirname, f), 'utf8').matchAll(/require\('([^']+)'\)/g))
+      assert(['fs', 'path', 'crypto'].includes(m) || files.includes(m.replace('./', '') + '.js'), f + ' needs ' + m);
+    const up = fs.readFileSync(path.join(__dirname, 'server', 'update.sh'), 'utf8');
+    files.forEach(f => assert(up.includes('autotrade/' + f), 'server/update.sh does not install ' + f));
+  });
+  // ---- safety guards (autotrade/guard.js) ----
+  const { keyCheck, tripCheck, commands } = require('./guard');
+  const withPerm = (o, top = {}) => Object.assign({}, TRADE_KEY, top, { permissions: Object.assign({}, TRADE_KEY.permissions, o) });
+  await test('key guard: refuses a key that can withdraw, transfer, trade derivatives or convert', () => {
+    for (const k of [{ Wallet: ['Withdraw'] }, { Wallet: ['AccountTransfer'] }, { Wallet: ['SubMemberTransfer'] }, { ContractTrade: ['Order'] }, { Derivatives: ['DerivativesTrade'] }, { Options: ['OptionsTrade'] }, { Exchange: ['ExchangeHistory'] }, { NewThing: ['Anything'] }])
+      assert(/must never have/.test(keyCheck(withPerm(k), { mode: 'testnet', earn: true }) || ''), JSON.stringify(k));
+    assert.strictEqual(keyCheck(TRADE_KEY, { mode: 'live', earn: true }), null, 'a trade-only, IP-locked sub-account key is fine');
+  });
+  await test('key guard (live): refuses a key not locked to an IP, or from the main account; Earn only when allowed', () => {
+    assert(/isn't locked/.test(keyCheck(withPerm({}, { ips: ['*'] }), { mode: 'live', earn: true })));
+    assert(/main Bybit account/.test(keyCheck(withPerm({}, { isMaster: true }), { mode: 'live', earn: true })));
+    assert.strictEqual(keyCheck(withPerm({}, { ips: ['*'] }), { mode: 'testnet', earn: true }), null, 'testnet may run unlocked');
+    assert(/Earn: Earn/.test(keyCheck(TRADE_KEY, { mode: 'live', earn: false })), 'Earn permission must be off when the bot does not use Earn');
+    assert(/read-only/.test(keyCheck(withPerm({}, { readOnly: 1 }), { mode: 'live', earn: true })));
+  });
+  await test('key guard end to end: a key with withdrawal permission places no orders at all', async () => {
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 }, key: withPerm({ Wallet: ['Withdraw'] }) });
+    const { r, sent } = await run(scanOf(), fx); assert(!r.done && /must never have/.test(r.reason)); assert(!fx.calls.some(c => c.p === '/v5/order/create')); assert(/Stopped/.test(sent[0]));
+  });
+  await test('Telegram /stop pauses the bot (only from your own chat), /resume restarts it', async () => {
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
+    const a = await run(scanOf(), fx, {}, NOW, [msg(1, '/stop', 999)]); assert(a.r.done, 'a stranger\'s /stop must be ignored');
+    const fx2 = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
+    const b = await run(scanOf(), fx2, {}, NOW, [msg(1, '/stop')]); assert(!b.r.done && /paused/.test(b.r.reason)); assert(!fx2.calls.some(c => c.p === '/v5/order/create'));
+    const c = await run(scanOf(), fx2, {}, NOW, [msg(1, '/stop')]); assert(!c.r.done, 'still paused on the next run (the old /stop is not re-read)');
+    const d = await run(scanOf(), fx2, {}, NOW, [msg(1, '/stop'), msg(2, '/resume')]); assert(d.r.done && fx2.bal.BTC > 0, 'resumed and traded');
+    assert.deepStrictEqual(commands([msg(5, '/STATUS'), msg(6, 'hello'), msg(7, '/resume', 1)], '42'), ['status']);
+  });
+  await test('circuit breaker: a sudden fall in managed value pauses trading until /resume', async () => {
+    assert(/fell 40%/.test(tripCheck({ lastValue: 1000 }, 600, 0.3))); assert.strictEqual(tripCheck({ lastValue: 1000 }, 800, 0.3), null);
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
+    await run(scanOf(), fx); fx.bal.BTC /= 2; // half the money gone overnight
+    const b = await run(scanOf(), fx, {}, NOW + 86400000 * 0, []); assert(!b.r.done && /fell/.test(b.r.reason) && /\/resume/.test(b.sent.join(' ')));
+    const c = await run(scanOf(), fx); assert(!c.r.done && /paused/.test(c.r.reason), 'stays paused');
+  });
+  await test('tamper checks: no more than 3 new picks in one run; a pick with a bad stop or off the top 50 is refused', () => {
+    const many = ['A', 'B', 'C', 'D', 'E'].map(sym => ({ sym, type: 'buy', entry: 10, risk: 0.1, safety: 8.5 }));
+    const pxs = { BTC: 50000, A: 10, B: 10, C: 10, D: 10, E: 10 };
+    const p = plan({ scan: scanOf({ picks: many }), bal: { USDT: 5000 }, px: pxs, inst: INST, now: NOW });
+    assert.strictEqual(p.orders.filter(o => o.symbol !== 'BTC').length, 3);
+    const bad = [{ sym: 'A', type: 'buy', entry: 10, risk: 0.1, safety: 12 }, { sym: 'B', type: 'buy', entry: 10, risk: 0.9, safety: 1 }, { sym: 'C', type: 'buy', entry: 10, risk: 0.1, safety: 8.5 }];
+    const q = plan({ scan: scanOf({ picks: bad, coins: [{ sym: 'C', status: 'out', top50: false }] }), bal: { USDT: 5000 }, px: pxs, inst: INST, now: NOW });
+    assert.strictEqual(q.orders.filter(o => o.symbol !== 'BTC').length, 0, JSON.stringify(q.orders));
+  });
+  await test('tamper checks: a scan with too few coins or too many picks is refused', () => {
+    const s1 = scanOf(); s1.coins = s1.coins.slice(0, 10);
+    assert(/looks broken/.test(plan({ scan: s1, bal: { USDT: 2000 }, px: { BTC: 50000 }, now: NOW }).reason));
+    const s2 = scanOf({ picks: Array.from({ length: 12 }, (_, i) => ({ sym: 'X' + i, type: 'buy', entry: 1, risk: 0.1, safety: 0.8 })) });
+    assert(/too many picks/.test(plan({ scan: s2, bal: { USDT: 2000 }, px: { BTC: 50000 }, now: NOW }).reason));
+  });
+  await test('pump-and-dump guard: a pick barely traded on Bybit itself is not bought, whatever the scan says', async () => {
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 100 } }); fx.turnover = { SOL: 150000 };
+    const { r } = await run(scanOf({ picks: [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.1, safety: 85 }] }), fx, { AT_SCOPE: 'core+picks' });
+    assert(r.done); assert(!r.plan.orders.some(o => o.symbol === 'SOL'), 'SOL has only $150k a day on Bybit');
+  });
+  await test('a stop that repeats each morning goes to Telegram once a day, not every run', async () => {
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
+    const old = scanOf({ top: { ranAt: new Date(NOW - 86400000).toISOString() } });
+    const a = await run(old, fx), b = await run(old, fx); assert.strictEqual(a.sent.length + b.sent.length, 1);
   });
   await test('a failed order stops everything and alerts', async () => {
     const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 }, fail: b => b.side === 'Buy' });
