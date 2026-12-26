@@ -15,6 +15,7 @@ fi
 
 echo "== Clock on UTC, system up to date =="
 timedatectl set-timezone UTC
+timedatectl set-ntp true        # an accurate clock: Bybit refuses requests signed with the wrong time
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q && apt-get -y -q upgrade
 apt-get install -y -q nodejs curl ufw fail2ban unattended-upgrades
@@ -22,6 +23,8 @@ node -e 'process.exit(+process.versions.node.split(".")[0] >= 18 ? 0 : 1)' || { 
 
 echo "== Automatic security updates =="
 printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
+# restart for security updates when needed, at 04:30 UTC: well after the bot's 00:20-02:40 UTC window
+printf 'Unattended-Upgrade::Automatic-Reboot "true";\nUnattended-Upgrade::Automatic-Reboot-Time "04:30";\n' > /etc/apt/apt.conf.d/52payzone-reboot
 systemctl enable --now unattended-upgrades
 
 echo "== Firewall: nothing comes in except SSH =="

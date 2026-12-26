@@ -14,9 +14,10 @@ The scan, the page and the alerts stay on GitHub. Each morning the server downlo
 | Key locked to this server's IP address | A stolen key is useless anywhere else (checked every run in live mode) |
 | Bot code pinned to a version you approve (`payzone-update`) | A change on GitHub, including by someone who got into your GitHub account, does nothing here until you install it |
 | Bybit's own 24-hour volume check for every new pick | A faked scan can't make the bot buy a thinly traded coin (pump-and-dump) |
-| At most 3 new picks per run, price within 5% of the signal, a real stop-loss below the price | Bad or tampered data |
+| At most 3 new picks per day, price within 5% of the signal, a real stop-loss below the price | Bad or tampered data |
 | Circuit breaker: a fall of more than 30% since the last run pauses the bot | Anything unexpected. Send `/resume` once you've checked |
-| Telegram `/stop` (only from your own chat) | Pauses everything at once. Stop-losses already on Bybit stay in place |
+| Telegram `/stop` (only from your own chat) | Pauses everything at once. Stop-losses already on Bybit stay in place. Only you can `/resume` |
+| Bitcoin's trend recomputed from Bybit's own prices (live) | A faked scan can't switch the core in or out of Bitcoin |
 | Money cap (`AT_CAP_USD`) and largest order (`AT_MAX_ORDER_USD`) | Limits what a mistake can cost |
 | Firewall, SSH keys only, automatic security updates, the bot runs as a locked-down user | Attacks on the server itself |
 
@@ -31,7 +32,8 @@ The scan, the page and the alerts stay on GitHub. Each morning the server downlo
    bash setup.sh
    payzone-update $C
    ```
-   `payzone-update` shows a fingerprint. Type YES only if it matches the one Claude gives you.
+   Before `bash setup.sh`, check the downloaded files with `sha256sum setup.sh update.sh env.example` against the
+   values Claude gives you. `payzone-update` then shows a fingerprint. Type YES only if it matches the one Claude gives you.
 3. **Bybit** (you): create a sub-account and move only the money to automate into it. In the sub-account, create an
    API key with **Spot trading only** (plus Earn if you'll use it). Leave withdrawal and transfers off. Lock it to the
    IP address `setup.sh` printed.
