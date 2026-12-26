@@ -95,6 +95,10 @@ function prepare(coins) {
 // ---------- each coin's own trades under one setting (engine/rules.js) ----------
 // Harsh execution (see the "exec" test): exec 'nextOpen' = a bot fills at the next day's open; 'nextClose' = a whole day late.
 // miss = about 1 buy in 10 fails (fixed pattern, so runs repeat). The stop stays where the signal set it, so a worse fill means more risk.
+// skip = the bot misses about 1 morning in `skip` (the same mornings for every coin: a late or failed run), with next-open
+// fills. A buy due on a missed morning is dropped, or with catchup bought the next morning if the open is still within
+// 5% of the signal price; an exit due on a missed morning happens on the next morning the bot runs.
+const offDay = (g, skip) => { let h = g * 2654435761 % 4294967296; h = (h ^ (h >>> 15)) >>> 0; return h % skip === 0; };
 const missed = (sym, ei) => { let h = ei; for (const ch of sym) h = (h * 31 + ch.charCodeAt(0)) % 1000003; return h % 10 === 0; };
 function coinTrades(c, P) {
   const raw = walk(c.d, c.ind, Object.assign({}, RULES, { entryN: P.entryN, atrM: P.atrM }), P.rs).trades;
@@ -103,10 +107,19 @@ function coinTrades(c, P) {
   const trades = [];
   raw.forEach(t => {
     if (P.miss && missed(c.sym, t.ei)) return;
-    const f = fillAt(t.ei); if (!f) return;
+    let f = fillAt(t.ei); if (!f) return;
+    if (P.skip && P.exec === 'nextOpen' && offDay(T[t.ei + 1], P.skip)) { // the bot missed the buy morning
+      const j = t.ei + 2, oj = j < N ? (O ? O[j] : C[j - 1]) : null; // same fallback as fillAt when there are no opens
+      if (!P.catchup || oj == null || Math.abs(oj / t.entry - 1) > 0.05) return;
+      f = [T[j], oj];
+    }
     const stop = t.entry * (1 - t.risk), risk = (f[1] - stop) / f[1]; if (!(risk > 0)) return; // filled below the stop: no trade
     let xt = null, xp = null;
-    if (t.xi != null) { const g = fillAt(t.xi) || [T[t.xi], C[t.xi]]; xt = g[0]; xp = g[1]; }
+    if (t.xi != null) {
+      let g = fillAt(t.xi) || [T[t.xi], C[t.xi]];
+      if (P.skip && P.exec === 'nextOpen') { let x = t.xi + 1; while (x < N && offDay(T[x], P.skip)) x++; if (x < N) g = [T[x], O ? O[x] : C[x - 1]]; }
+      xt = g[0]; xp = g[1];
+    }
     trades.push({ ei: t.ei, entry: f[1], et: f[0], risk, xt, xp });
   });
   const out = trades.map(t => ({ et: t.et, ep: t.entry, risk: t.risk, xt: t.xt, xp: t.xp }));
@@ -176,7 +189,7 @@ function summary(eq, closed, g0) {
   log(`${M.coins.length} coins (${M.coins.filter(c => c.delisted).length} delisted), up to ${end}. Running the tests…`);
 
   const cache = new Map();
-  const tradesFor = P => { const k = `${P.entryN}|${P.atrM}|${P.rs}|${P.exec || ''}|${P.miss ? 1 : ''}`; if (!cache.has(k)) cache.set(k, M.coins.map(c => c.sym === 'BTC' ? [] : coinTrades(c, P))); return cache.get(k); };
+  const tradesFor = P => { const k = `${P.entryN}|${P.atrM}|${P.rs}|${P.exec || ''}|${P.miss ? 1 : ''}|${P.skip || ''}|${P.catchup ? 1 : ''}`; if (!cache.has(k)) cache.set(k, M.coins.map(c => c.sym === 'BTC' ? [] : coinTrades(c, P))); return cache.get(k); };
   const run = (P, from, to = end, picks = true) => simulate(M, tradesFor(P), P, from, to, picks);
   const slim = r => ({ final: r.final, dd: r.dd, trades: r.trades, win: r.win, delistedLosses: r.delistedLosses });
 
@@ -210,7 +223,7 @@ function summary(eq, closed, g0) {
     sizing.push({ risk, maxPicks, v11: risk === BASE.risk && maxPicks === BASE.maxPicks, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd }); }));
 
   // the checks behind the rules in use (scan/experiments.js)
-  const { exec, tilt, breadth, earn } = runExperiments({ M, run, BASE, S19, S22, end });
+  const { exec, tilt, breadth, earn, catchup } = runExperiments({ M, run, BASE, S19, S22, end });
 
   let ref = null; try { const s = JSON.parse(fs.readFileSync(STRAT, 'utf8')); const row = l => s.rows.find(r => r.label.startsWith(l));
     ref = { v11: { s2019: row('Pay Zone v1.1')?.s2019?.[0], s2022: row('Pay Zone v1.1')?.s2022?.[0] }, core: { s2019: row('Bitcoin core')?.s2019?.[0], s2022: row('Bitcoin core')?.s2022?.[0] } }; } catch (e) {}
@@ -221,14 +234,14 @@ function summary(eq, closed, g0) {
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },
-    exec, tilt, breadth, earn, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
+    exec, tilt, breadth, earn, catchup, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
     verdict: { picksWon, fullYears: fullYears.length, beatBoth, cells: cells.length,
       tunedBeatV11: wf.tuned.b > wf.v11.b, v11BeatCoreB: wf.v11.b > wf.core.b }
   };
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
   fs.writeFileSync(OUT, JSON.stringify(out));
   log(`Done in ${out.seconds}s.`);
-  [['Bot fills', exec.picks], ['Sizing by strength', tilt], ['Breadth', breadth]].forEach(([n, rows]) => rows.forEach(r => log(`${n}, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`)));
+  [['Bot fills', exec.picks], ['Sizing by strength', tilt], ['Breadth', breadth], ['Catch-up buys', catchup]].forEach(([n, rows]) => rows.forEach(r => log(`${n}, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`)));
   earn.runs.forEach(r => log(`Earn, ${r.label}: with picks $${r.s2019} / $${r.s2022}, core only $${r.core2019} / $${r.core22}`));
   log(`Earn recall: cash out of Earn 2+ days before ${earn.ready2days} of ${earn.buys} core buys since 2019 (1+ day: ${earn.ready1day})`);
   log(`From 2019: Pay Zone $${v11.final} (worst fall ${Math.round(v11.dd * 100)}%), Bitcoin core $${core.final}, Bitcoin $${btc.final}`);

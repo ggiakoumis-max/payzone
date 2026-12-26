@@ -4,6 +4,7 @@
 //   exec     harsh execution: bot fills at the next open, a day late, slippage, missed buys (the bot's own numbers)
 //   tilt     sizing picks by signal strength (momentum tier), at the bot's settings: adopted in v1.2
 //   breadth  new picks only while enough of the 50 most-traded coins are above their 200-day average: adopted in v1.3
+//   catchup  missed mornings: drop that day's buys, or buy the next morning if still within 5% of the signal (Dec 2026 test)
 //   earn     the Earn recall rule: interest given up vs cash ready for the 150-day buy (Bybit can take 48 hours to redeem)
 // Ideas tested and rejected (Krown, Weinstein, funding, take-profit, early entries, pyramiding, ETH/BTC, reclaim,
 // liquidity, volatility core, DCA) are recorded with their results in the rulebook; their code was removed in Dec 2026.
@@ -44,7 +45,12 @@ function runExperiments({ M, run, BASE, S19, S22, end }) {
     return { label, s2019: run(P, S19).final, s2022: run(P, S22).final, core2019: run(P, S19, end, false).final, core22: run(P, S22, end, false).final }; });
   const earn = { runs, buys: buys.length, ready2days: buys.filter(x => x.out2).length, ready1day: buys.filter(x => x.out1).length, late: buys.filter(x => !x.out2) };
 
-  return { exec, tilt, breadth, earn };
+  // catch-up buys: the bot misses about 1 morning in 10 or in 20 (late or failed runs); compare dropping those buys with
+  // buying the next morning while the price is within 5% of the signal. Every row at the bot's settings.
+  const catchup = [['Bot never misses a morning (as now)', {}], ['Misses 1 morning in 20, buys dropped', { skip: 20 }], ['Misses 1 morning in 20, catch-up buys', { skip: 20, catchup: true }],
+    ['Misses 1 morning in 10, buys dropped', { skip: 10 }], ['Misses 1 morning in 10, catch-up buys', { skip: 10, catchup: true }]].map(([label, o]) => row(label, Object.assign({}, BOT, o)));
+
+  return { exec, tilt, breadth, earn, catchup };
 }
 
 module.exports = { runExperiments };
