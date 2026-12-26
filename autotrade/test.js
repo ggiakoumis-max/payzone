@@ -157,10 +157,15 @@ function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true }) {
     const p = plan({ scan, bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 100 }, inst: INST, now: NOW });
     assert(!p.orders.some(o => o.symbol === 'SOL'), JSON.stringify(p.orders));
   });
+  await test('stop-loss prices are rounded down to the coin\'s price step', () => {
+    const scan = scanOf({ picks: [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.1, safety: 85.4567 }] });
+    const p = plan({ scan, bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 100 }, inst: Object.assign({}, INST, { SOL: Object.assign({}, INST.SOL, { tick: 0.01 }) }), now: NOW });
+    assert.deepStrictEqual(p.stops.map(w => [w.symbol, w.trigger]), [['SOL', 85.45]]);
+  });
   // Bybit Earn: the recall rule from engine/earn.js decides how much waiting cash sits in Flexible Savings
   const PROD = { productId: '428', min: 1, max: Infinity, precision: 4 };
   const bear = { stage: 'bear', share: 0.9, why: 'bear' }, flip = { stage: 'flip', share: 0, why: 'flip' }, turning = { stage: 'turning', share: 0.45, why: 'turning' };
-  const cash = (earnStage, o = {}) => scanOf({ market: { coreUp: false, btcUp: false, earn: earnStage } });
+  const cash = earnStage => scanOf({ market: { coreUp: false, btcUp: false, earn: earnStage } });
   await test('Earn: bear market → 90% of the waiting cash into Earn, 10% kept ready', () => {
     const p = plan({ scan: cash(bear), bal: { USDT: 2000 }, px: { BTC: 50000 }, inst: INST, now: NOW, earn: { bal: 0, product: PROD } });
     assert.deepStrictEqual(p.earn.map(m => [m.type, m.usdt]), [['stake', 1800]]); assert.strictEqual(p.orders.length, 0);

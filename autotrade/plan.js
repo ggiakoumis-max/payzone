@@ -123,7 +123,10 @@ function plan({ scan, bal, px, inst = {}, stops = {}, earn = null, cfg: override
   const earnMoves = planEarn(scan.market.earn, earn, usdt, need - buys.reduce((a, o) => a + o.usdt, 0), V, cfg);
 
   const orders = [...sells, ...buys].map(o => applyLimits(o, inst, px, cfg)).filter(Boolean);
-  const stopChanges = P.stops.filter(w => !(stops[w.symbol] || []).some(h => Math.abs(+h.triggerPrice / w.trigger - 1) <= cfg.stopMove));
+  // stop prices rounded DOWN to the coin's price step (Bybit refuses others); a resting stop close enough is left alone
+  const toTick = (v, tick) => tick > 0 ? +(Math.floor(v / tick + 1e-9) * tick).toFixed(10) : v;
+  const stopChanges = P.stops.map(w => Object.assign(w, { trigger: toTick(w.trigger, (inst[w.symbol] || {}).tick) }))
+    .filter(w => w.trigger > 0 && !(stops[w.symbol] || []).some(h => Math.abs(+h.triggerPrice / w.trigger - 1) <= cfg.stopMove));
   const n = orders.length + earnMoves.length;
   return { ok: true, reason: n ? `${orders.length} order${orders.length === 1 ? '' : 's'}${earnMoves.length ? ', 1 Earn move' : ''}` : 'already in line with the model',
     orders, stops: stopChanges, earn: earnMoves, earnStage: scan.market.earn ? scan.market.earn.stage : null, value: V, coreUp: scan.market.coreUp };
