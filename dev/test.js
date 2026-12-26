@@ -123,7 +123,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
   });
 
   // ---- the Telegram alert ----
-  const coreUpScan = JSON.parse(JSON.stringify(result)); coreUpScan.market.coreUp = true; coreUpScan.market.btcUp = true;
+  const coreUpScan = JSON.parse(JSON.stringify(result)); coreUpScan.market.coreUp = true; coreUpScan.market.btcUp = true; coreUpScan.market.breadthOk = true;
   await test('cycle clock: alert and page use the same dates', () => {
     const { cycle, HALVINGS, NEXT } = require('../engine/cycle');
     const app = fs.readFileSync(path.join(ROOT, 'site', 'app.js'), 'utf8');
@@ -182,6 +182,13 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(core.includes('$100') && core.includes('OPTIONAL PICKS'), 'core plan: expected $100 (1% of $2,000 / 20% risk)');
     ok(picks.includes('$150') && picks.includes('TOP PICKS'), 'picks plan: expected $150 (1.5% of $2,000 / 20% risk)');
     ok(core.includes('+1R $12') && core.includes('+3R $16'), 'milestones missing');
+  });
+  await test('breadth filter: picks pause when too few top-50 coins are in uptrends, and the alert says why', () => {
+    ok(result.market.breadth != null && result.market.breadthMin === RULES.breadthMin && typeof result.market.breadthOk === 'boolean', 'scan has no breadth reading');
+    ok(result.market.breadthOk !== false || result.picks.length === 0, 'picks shown while breadth is below the minimum');
+    const s = JSON.parse(JSON.stringify(coreUpScan)); s.market.breadthOk = false; s.market.breadth = 0.3; s.picks = [{ sym: 'AAA', type: 'buy', entry: 10, stop: 8, risk: 0.2, safety: 7 }];
+    const t = buildAlert(s, s, '', null, { account: 2000, full: true }).text;
+    ok(/only 30% of the top-50 coins/.test(t) && !/AAA: buy/.test(t), 'alert should pause picks and give the breadth reason');
   });
   await test('alert: your trades get SELL / NEAR STOP / RAISE STOP / HOLD / WAITING / CHECK', () => {
     const s = JSON.parse(JSON.stringify(result));
