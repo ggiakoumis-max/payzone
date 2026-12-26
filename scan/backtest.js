@@ -148,7 +148,7 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
       const open = gate === '200' ? up200 : gate === '150' ? st.parked : true, size = gate === 'half' && !up200 ? 0.5 : 1;
       const fundOk = !(P.hot && M.f7 && isFinite(M.f7[g]) && M.f7[g] > P.hot); // no new picks while funding is overheated (funding test)
       // breadth test: share of the 50 most-traded coins above their own 200-day average; P.breadth = minimum share, P.breadthOnly = instead of Bitcoin's 200-day
-      const breadthOk = !P.breadth || (M.breadth[g] != null && M.breadth[g] >= P.breadth);
+      const bmin = P.breadth ?? RULES.breadthMin, breadthOk = !(bmin > 0) || (M.breadth[g] != null && M.breadth[g] >= bmin);
       if (P.breadthOnly ? !breadthOk || !fundOk : !open || !fundOk || !breadthOk) return [];
       const ms = [], vs = [];
       top100[g].forEach(ci => { const c = coins[ci], j = c.idx[g]; if (j >= 90) ms.push(c.d.c[j] / c.d.c[j - 90] - 1); if (j >= 0 && isFinite(c.sma[j])) vs.push(c.d.c[j] / c.sma[j] - 1); });

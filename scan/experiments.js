@@ -1,6 +1,6 @@
 // Pay Zone stress test: the experiments. Each idea is run against the current rules (v1.1) every month, from 2019
 // and from 2022, so a change is only adopted if it wins in both periods. Called by scan/backtest.js, which owns the
-// market data and the account (engine/account.js); results go into site/data/robust.json.
+// market data and the account (engine/account.js); results go into site/data/robust.json. The baseline is the current rules (engine/rules.js).
 //   gate       when new picks may start (Bitcoin above its 200-day / 150-day / half size / always)
 //   stops      tighter exit stops, with and without the 200-day rule
 //   tp         take-profit styles for picks
@@ -126,7 +126,7 @@ function runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND 
 
   // sizing by strength: risk multiplier by momentum tier (top = strongest 20% of coins that day, upper = next 30%, lower = the rest)
   const TILTS = [['Same size for every pick (v1.1)', { top: 1, upper: 1, lower: 1 }], ['Strong 1.25×, weak 0.75×', { top: 1.25, upper: 1.25, lower: 0.75 }],
-    ['Top 1.25×, weak 0.75×', { top: 1.25, upper: 1, lower: 0.75 }], ['Top 1.5×, weak 0.5× (v1.2, now)', { top: 1.5, upper: 1, lower: 0.5 }],
+    ['Top 1.25×, weak 0.75×', { top: 1.25, upper: 1, lower: 0.75 }], ['Top 1.5×, weak 0.5× (now)', { top: 1.5, upper: 1, lower: 0.5 }],
     ['Skip the weakest tier', { top: 1, upper: 1, lower: 0 }], ['Top 1.5× only', { top: 1.5, upper: 1, lower: 1 }]];
   const tilt = TILTS.map(([label, t]) => { const P = Object.assign({}, V11, { risk: 0.01, exec: 'nextOpen', tilt: t }); const a = run(P, S19), b = run(P, S22);
     return { label, tilt: t, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win }; });
@@ -143,15 +143,15 @@ function runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND 
   // Krown's early Bitcoin buy, with the picks: the whole account, so the core and the picks share the money as they would live
   const krown = [];
   [['Bot settings (1% risk, next-open fills)', { risk: 0.01, exec: 'nextOpen' }], ['Plan settings (1.5% risk, signal close)', {}]].forEach(([set, o]) =>
-    [['150-day core (v1.2, now)', {}], ['Krown early buy + 150-day core', { coreRule: 'krownStochW' }]].forEach(([label, c]) => {
+    [['150-day core (now)', {}], ['Krown early buy + 150-day core', { coreRule: 'krownStochW' }]].forEach(([label, c]) => {
       const P = Object.assign({}, V11, o, c), a = run(P, S19), b = run(P, S22), y = Object.fromEntries(Object.entries(a.years).map(([k, v]) => [k, rd(v, 3)]));
       krown.push({ set, label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, years: y, core2019: run(P, S19, end, false).final }); }));
 
   // three ideas from other traders, all at the bot's settings (1% risk, next-open fills, v1.2 sizing); the first row of each is v1.2 as it is now
   const BOT = { risk: 0.01, exec: 'nextOpen' }, row3 = (label, o) => { const P = Object.assign({}, V11, BOT, o), a = run(P, S19), b = run(P, S22);
     return { label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, years: Object.fromEntries(Object.entries(a.years).map(([k, v]) => [k, rd(v, 3)])) }; };
-  const NOW = 'v1.2 as now';
-  const breadth = [[NOW, {}], ['Breadth ≥ 40% (plus Bitcoin above its 200-day)', { breadth: 0.4 }], ['Breadth ≥ 50% (plus Bitcoin above its 200-day)', { breadth: 0.5 }],
+  const NOW = 'v1.3 as now (breadth ≥ 40%)';
+  const breadth = [[NOW, {}], ['No breadth filter (v1.2)', { breadth: 0 }], ['Breadth ≥ 50% (plus Bitcoin above its 200-day)', { breadth: 0.5 }],
     ['Breadth ≥ 60% (plus Bitcoin above its 200-day)', { breadth: 0.6 }], ['Breadth ≥ 50% instead of Bitcoin\'s 200-day', { breadth: 0.5, breadthOnly: true }]].map(([l, o]) => row3(l, o));
   const volCore = [[NOW, {}], ['Target 60% a year', { volTarget: 0.6 }], ['Target 80% a year', { volTarget: 0.8 }], ['Target 100% a year', { volTarget: 1.0 }]].map(([l, o]) => {
     const r = row3(l, o), P = Object.assign({}, V11, BOT, o), c19 = run(P, S19, end, false), c22 = run(P, S22, end, false);
