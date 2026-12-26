@@ -117,8 +117,9 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(Array.isArray(r.tilt) && r.tilt.length === 6 && r.tilt[3].s2019 === r.exec.picks[1].s2019, 'sizing-by-strength test missing, or its v1.2 row differs from next-open fills');
     ok(r.earn && r.earn.runs.length === 3 && r.earn.runs[0].s2019 === r.tilt[3].s2019 && r.earn.runs[1].s2019 <= r.earn.runs[0].s2019 && r.earn.runs[2].s2019 <= r.earn.runs[1].s2019 && r.earn.buys > 0, 'Earn test missing or out of order');
     ok(Array.isArray(r.krown) && r.krown.length === 4 && r.krown[0].s2019 === r.tilt[3].s2019 && r.krown[2].s2019 === r.main.s2019.v11.final && r.krown[1].core2019 === r.coreTests.find(x => /^Krown: 150/.test(x.label)).s2019, 'Krown test missing, or its "now" rows differ from v1.2');
+    ok(['ethbtc', 'reclaim'].every(k => Array.isArray(r[k]) && r[k][0].s2019 === r.tilt[3].s2019 && r[k].every(x => isFinite(x.s2019))) && r.ethbtc[0].core2019 === r.main.s2019.core.final && r.dca && isFinite(r.dca.s2019), 'ETH/BTC, reclaim or DCA test missing');
     ok(['breadth', 'volCore', 'pyramid'].every(k => Array.isArray(r[k]) && r[k][0].s2019 === r.tilt[3].s2019 && r[k].every(x => isFinite(x.s2019))) && r.volCore[0].core2019 === r.main.s2019.core.final, 'breadth / volatility / pyramiding tests missing, or their "now" rows differ from v1.2');
-    delete r.ranAt; delete r.seconds; delete r.gate; delete r.stops; delete r.coreTests; delete r.tp; delete r.early; delete r.funding; delete r.exec; delete r.tilt; delete r.earn; delete r.krown; delete r.breadth; delete r.volCore; delete r.pyramid;
+    delete r.ranAt; delete r.seconds; delete r.gate; delete r.stops; delete r.coreTests; delete r.tp; delete r.early; delete r.funding; delete r.exec; delete r.tilt; delete r.earn; delete r.krown; delete r.breadth; delete r.volCore; delete r.pyramid; delete r.ethbtc; delete r.reclaim; delete r.dca;
     same('stress-test', r);
   });
 
