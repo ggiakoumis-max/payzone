@@ -111,6 +111,8 @@ function liveRecord(rows, btcMap) {
   const elig = rows.filter(r => r.pickable);
   elig.forEach(r => { try { const r2 = run(r._d, btcMap, false, true); r.trsNoRS = r2 ? r2.trs : []; } catch (e) { r.trsNoRS = []; } });
   const pxOn = (r, t) => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.c[i] : null; };
+  // breadth filter on each past day, from the pick-eligible coins' own 200-day readings
+  const breadthOn = t => { let n = 0, up = 0; elig.forEach(r => { const i = r.rec.t.indexOf(t); const v = i >= 0 ? r.rec.v200[i] : null; if (v != null && isFinite(v)) { n++; if (v > 0) up++; } }); return n < 10 || up / n >= P.breadthMin; };
   const pctArr = (arr, v) => arr.filter(x => x != null && x < v).length / Math.max(1, arr.filter(x => x != null).length - 1);
   // the model account (engine/account.js, shared with the stress test), on the live data
   function sim(key, withPicks) {
@@ -122,7 +124,7 @@ function liveRecord(rows, btcMap) {
       markPrice: (p, di) => pxOn(p.tr.row, days[di]),
       record: (p, di, v) => ({ sym: p.tr.sym, in: day(p.tr.et), out: day(days[di]), ret: rd(p.tr.xp / p.tr.ep * (1 - cost) * (1 - cost) - 1, 3), usd: Math.round(v - p.cost) }),
       candidates: di => {
-        const t = days[di]; if (!(btc.rec.c[di] > btc.rec.s200[di])) return [];
+        const t = days[di]; if (!(btc.rec.c[di] > btc.rec.s200[di]) || !breadthOn(t)) return [];
         const cand = T.filter(tr => tr.et === t); if (!cand.length) return [];
         const ms = rows.map(r => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.m90[i] : null; }), vs = rows.map(r => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.v200[i] : null; });
         return cand.map(tr => { const i = tr.row.rec.t.indexOf(t); const mp = pctArr(ms, tr.row.rec.m90[i]); return { key: tr.sym, tr, entry: tr.ep, risk: tr.risk, size: P.tilt[tierOf(mp)], sc: 0.6 * mp + 0.2 * pctArr(vs, tr.row.rec.v200[i]) }; })
@@ -156,7 +158,7 @@ function liveRecord(rows, btcMap) {
       pos.forEach(p => { const c = pxOn(p.tr.row, t); if (c != null) p.last = c; });
       const coreUp = bc > btc.rec.s150[di]; if (coreUp !== parked) pend.core = coreUp;
       pend.sells = pos.filter(p => p.tr.xt === t);
-      if (bc > btc.rec.s200[di]) {
+      if (bc > btc.rec.s200[di] && breadthOn(t)) {
         const cand = T.filter(tr => tr.et === t); const ms = rows.map(r => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.m90[i] : null; }), vs = rows.map(r => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.v200[i] : null; });
         cand.forEach(tr => { const i = tr.row.rec.t.indexOf(t), mp = pctArr(ms, tr.row.rec.m90[i]); tr.sc = 0.6 * mp + 0.2 * pctArr(vs, tr.row.rec.v200[i]); tr.size = P.tilt[tierOf(mp)]; });
         pend.buys = cand.sort((a, b) => b.sc - a.sc);
@@ -250,12 +252,16 @@ async function scan(TOP, opts) {
   });
   // market: no new picks while Bitcoin is below its 200-day average; the core holds Bitcoin above its 150-day average
   const btcRow = rows.find(r => r.sym === 'BTC');
-  const market = { btcUp: btcRow ? btcRow.trend : null, btcVs200: btcRow ? rd(btcRow.vs200, 3) : null, btcPx: btcRow ? rd(btcRow.px, 6) : null, sma200: btcRow ? rd(btcRow.sma200, 6) : null,
+  // breadth filter: share of the 50 most-traded coins (Bitcoin excluded) closing above their own 200-day average
+  const top = rows.filter(r => r.sym !== 'BTC' && r.qv30 != null && r.vs200 != null).sort((a, b) => b.qv30 - a.qv30).slice(0, P.pickTop);
+  const breadth = top.length >= 10 ? top.filter(r => r.vs200 > 0).length / top.length : null;
+  const market = { breadth: breadth == null ? null : rd(breadth, 3), breadthMin: P.breadthMin, breadthOk: breadth == null ? null : breadth >= P.breadthMin, btcUp: btcRow ? btcRow.trend : null, btcVs200: btcRow ? rd(btcRow.vs200, 3) : null, btcPx: btcRow ? rd(btcRow.px, 6) : null, sma200: btcRow ? rd(btcRow.sma200, 6) : null,
     coreUp: btcRow && btcRow.sma150 ? btcRow.px > btcRow.sma150 : null, sma150: btcRow ? rd(btcRow.sma150, 6) : null,
     earn: btcRow && btcRow._d && btcRow._d.c ? earnNow(btcRow._d.c) : null }; // how much waiting cash may sit in Bybit Earn (engine/earn.js)
   const ranked = cands.sort((a, b) => b.score - a.score).slice(0, P.maxPicks);
-  const picks = market.btcUp === false ? [] : ranked;
-  const watch = market.btcUp === false ? ranked.map(k => k.sym) : [];
+  const paused = market.btcUp === false || market.breadthOk === false; // new picks need Bitcoin above its 200-day AND enough breadth
+  const picks = paused ? [] : ranked;
+  const watch = paused ? ranked.map(k => k.sym) : [];
 
   let live; try { live = liveRecord(rows, btcMap); } catch (e) { live = { error: String(e).slice(0, 120) }; }
   const coins = rows.map(r => ({

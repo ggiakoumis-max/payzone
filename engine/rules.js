@@ -1,5 +1,6 @@
-// Pay Zone Rules v1.2 (26 Dec 2026): the one copy of the trading rules.
+// Pay Zone Rules v1.3 (26 Dec 2026): the one copy of the trading rules.
 // v1.2 = v1.1 plus sizing by strength: the strongest picks get 1.5x the risk, the weakest 0.5x (stress test, Dec 2026).
+// v1.3 = v1.2 plus the breadth filter: no new picks unless 40% of the 50 most-traded coins are above their 200-day average.
 // Used by the daily scan (engine/scan.js) and the stress test (scan/backtest.js), so the two can never drift apart.
 'use strict';
 
@@ -19,11 +20,12 @@ const RULES = Object.freeze({
   maxWeight: 0.4,
   maxRisk: 0.35, // ignore setups whose stop is more than 35% away
   pickTop: 50,   // picks only from the 50 most-traded coins (30-day volume)
+  breadthMin: 0.4, // breadth filter: new picks only while at least 40% of those coins close above their 200-day average
   tilt: Object.freeze({ top: 1.5, upper: 1, lower: 0.5 }) // risk multiplier by momentum tier: strongest 20% of coins 1.5x, next 30% 1x, rest 0.5x ("tilt" test)
 });
 
 // Momentum tier of a pick: where its 90-day momentum ranks among the coins that day (0 = weakest, 1 = strongest)
-const VERSION = 'Pay Zone v1.2';
+const VERSION = 'Pay Zone v1.3';
 const tierOf = p => p >= 0.8 ? 'top' : p >= 0.5 ? 'upper' : 'lower';
 
 const DAY = 864e5;
