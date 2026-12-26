@@ -6,7 +6,7 @@
 //   klines(sym)   -> Binance-format daily candles [openTime, open, high, low, close, vol, closeTime, quoteVol], or null
 // History: v18 standalone runner; v19 (Dec 2026) shares engine/rules.js with the stress test and drops unused code paths.
 'use strict';
-const { RULES: P, DAY, indicators, walk, tierOf } = require('./rules');
+const { RULES: P, VERSION, DAY, indicators, walk, tierOf } = require('./rules');
 const { runAccount } = require('./account');
 const { earnNow } = require('./earn');
 const CASH_YIELD = 0.04; // interest on the cash side (USDT in Bybit Earn), a year
@@ -148,7 +148,7 @@ function liveRecord(rows, btcMap) {
       let val = idle; pos.forEach(p => val += p.q * (opn(p.tr.row, t) || p.last));
       pend.buys.forEach(tr => { if (pos.length >= P.maxPicks || pos.some(p => p.tr.sym === tr.sym)) return; const px = opn(tr.row, t); if (!(px > 0)) return;
         const stop = tr.ep * (1 - tr.risk), risk = (px - stop) / px; if (!(risk > 0 && risk <= P.maxRisk)) return;
-        const amt = Math.min(val * Math.min(P.maxWeight, (tr.size || 1) * P.risk / risk), idle); if (amt < 1) return; idle -= amt; let net = amt * (1 - cost); if (parked) net *= 1 - cost;
+        const amt = Math.min(val * Math.min(P.maxWeight, (tr.size ?? 1) * P.risk / risk), idle); if (amt < 1) return; idle -= amt; let net = amt * (1 - cost); if (parked) net *= 1 - cost;
         pos.push({ tr, q: net / px, last: px, cost: amt, inDay: day(t) }); fills.push({ date: day(t), order: 'Buy ' + tr.sym, ref: rd(tr.ep, 6), fill: rd(px, 6), slip: rd(px / tr.ep - 1, 4) }); });
       pend = { core: null, sells: [], buys: [] };
       if (parked) idle *= bc / bo;
@@ -167,7 +167,7 @@ function liveRecord(rows, btcMap) {
     const orders = [];
     if (pend.core != null) orders.push({ order: pend.core ? 'Buy BTC with the core cash (USDT)' : 'Sell the core BTC to USDT', share: rd(idle / total, 3) });
     pend.sells.forEach(p => orders.push({ order: 'Sell all ' + p.tr.sym, share: rd(p.q * p.last / total, 3) }));
-    pend.buys.slice(0, Math.max(0, P.maxPicks - pos.length + pend.sells.length)).forEach(tr => orders.push({ order: 'Buy ' + tr.sym + ' at market', share: rd(Math.min(P.maxWeight, (tr.size || 1) * P.risk / tr.risk), 3),
+    pend.buys.slice(0, Math.max(0, P.maxPicks - pos.length + pend.sells.length)).forEach(tr => orders.push({ order: 'Buy ' + tr.sym + ' at market', share: rd(Math.min(P.maxWeight, (tr.size ?? 1) * P.risk / tr.risk), 3),
       stop: rd(tr.row.safety != null ? tr.row.safety : tr.ep * (1 - tr.risk), 6) }));
     return { eq, closed, fills: fills.slice(-30), orders, inBtc: parked,
       open: pos.map(p => ({ sym: p.tr.sym, in: p.inDay, entry: rd(p.q ? p.cost / p.q : 0, 6), now: rd(p.last, 6), ret: rd(p.q * p.last / p.cost - 1, 3), stop: rd(p.tr.row.safety, 6) })),
@@ -175,7 +175,7 @@ function liveRecord(rows, btcMap) {
   }
   const main = sim('trs', true), noRS = sim('trsNoRS', true), core = sim('trs', false);
   let dry = null; try { dry = bot(true); } catch (e) { dry = { error: String(e).slice(0, 120) }; }
-  return { start: day(LIVE0), rules: 'v1.1', days: days.map(day), eq: main.eq, btc: btc.rec.c.map(c => Math.round(1000 * c / btc.rec.c[0] * 100) / 100), core: core.eq, noRS: noRS.eq,
+  return { start: day(LIVE0), rules: VERSION.replace('Pay Zone ', ''), days: days.map(day), eq: main.eq, btc: btc.rec.c.map(c => Math.round(1000 * c / btc.rec.c[0] * 100) / 100), core: core.eq, noRS: noRS.eq,
     closed: main.closed, open: main.open, inBtc: main.inBtc, bot: dry };
 }
 
@@ -268,7 +268,7 @@ async function scan(TOP, opts) {
     bt: { from: r.bt.from, sys: rd(r.bt.sys, 3), hold: rd(r.bt.hold, 3), dd: rd(r.bt.dd, 3), trades: r.bt.trades, win: rd(r.bt.win, 2) },
     own: r.own
   }));
-  return { ranAt: new Date().toISOString(), rules: 'Pay Zone v1.1', engine: ENGINE, live, top: TOP, count: coins.length, skipped, failed, market, picks, watch, stats, exchange: bybit ? 'Bybit spot' : null, coins };
+  return { ranAt: new Date().toISOString(), rules: VERSION, engine: ENGINE, live, top: TOP, count: coins.length, skipped, failed, market, picks, watch, stats, exchange: bybit ? 'Bybit spot' : null, coins };
 }
 
 module.exports = { scan, run, excluded, ENGINE, LIVE0 };

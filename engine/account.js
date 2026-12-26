@@ -40,7 +40,7 @@ function runAccount(days, h, { start = 1000, cost, cashYield, risk, maxPicks, ma
     s.pos.forEach(p => { const x = h.markPrice(p, i); if (x != null) p.last = x; val += p.q * p.last; });
     h.candidates(i, s).forEach(c => {
       if (s.pos.length >= maxPicks || s.pos.some(p => p.key === c.key)) return;
-      const amt = Math.min(val * Math.min(maxWeight, (c.size || 1) * risk / c.risk), s.idle); if (amt < 1) return;
+      const amt = Math.min(val * Math.min(maxWeight, (c.size ?? 1) * risk / c.risk), s.idle); if (amt < 1) return;
       s.idle -= amt; let net = amt * (1 - cost); if (s.parked) net *= 1 - cost;
       s.pos.push(Object.assign({ q: net / c.entry, q0: net / c.entry, last: c.entry, cost: amt, day: i }, c));
     });
