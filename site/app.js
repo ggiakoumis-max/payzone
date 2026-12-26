@@ -15,7 +15,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     return '$' + v.toLocaleString('en-US', {maximumSignificantDigits: 4, minimumSignificantDigits: 2}); };
   const date = s => { if (!s) return '—'; const d = new Date(s + 'T00:00:00Z'); return d.toLocaleDateString('en-AU', {day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'}); };
   const G = (v, cuts) => v == null ? 0 : v >= cuts[0] ? 1 : v >= cuts[1] ? 2 : v >= cuts[2] ? 3 : 4; // 1 strong .. 4 weak
-  const gScore = v => G(v, [75, 55, 40]), gWin = v => G(v, [0.5, 0.4, 0.3]), gAvg = v => G(v, [0.15, 0.05, 0]);
+  const gWin = v => G(v, [0.5, 0.4, 0.3]), gAvg = v => G(v, [0.15, 0.05, 0]);
   const gRisk = r => r == null ? 0 : r <= 0.12 ? 1 : r <= 0.18 ? 2 : r <= 0.25 ? 3 : 4;
   const gMom = v => G(v, [0.5, 0.2, 0]), gV200 = v => G(v, [0.3, 0.1, 0]);
   const STATUS = { buy: ['p-buy', 'New buy'], sell: ['p-sell', 'New sell'], in: ['p-in', 'Holding'], out: ['p-out', 'Cash'] };
@@ -425,7 +425,6 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
       <span class="fine">Green = the dry run keeps within 1% of the model. After 2–3 months this shows whether a bot trading for real would match the results, before any money is automated.</span>`;
   }
   function renderLive(L) {
-    const sec = $('liveSec');
     if (!L || L.error || !L.eq || !L.eq.length) { $('lvCheck').hidden = true; $('lvMonthsWrap').hidden = true; $('lvTiles').innerHTML = `<div><span class="k">${L && L.error ? 'The live record couldn\'t be worked out in this scan.' : 'The live record starts with the next scan.'}</span></div>`; $('lvChart').hidden = true; $('lvTradesWrap').hidden = true; return; }
     const last = a => a[a.length - 1], f = v => usd(v), r = v => v / 1000 - 1;
     const pz = last(L.eq), bh = last(L.btc), co = last(L.core), nr = last(L.noRS);
@@ -596,7 +595,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
       ${ticks.map(v => `<line x1="40" x2="${W - 10}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grid)"/><text x="36" y="${Y(v) + 4}" text-anchor="end" font-size="10" fill="var(--ink-3)">${v >= 1000 ? '$' + v / 1000 + 'k' : '$' + v}</text>`).join('')}
       ${yrs.map(([d, i]) => `<text x="${X(i)}" y="${H - 4}" text-anchor="middle" font-size="10" fill="var(--ink-3)">${d.slice(0, 4)}</text>`).join('')}
       ${S.map(([k, col]) => `<polyline fill="none" stroke="${col}" stroke-width="${k === 'v11' ? 2.4 : 1.6}" points="${(cv[k] || []).map((x, i) => X(i).toFixed(1) + ',' + Y(x[1]).toFixed(1)).join(' ')}"/>`).join('')}
-    </svg><div class="key" style="padding:2px 0 6px">${S.map(([k, col, l]) => `<span class="sw"><i style="background:${col}"></i>${l}</span>`).join('')}<span class="fine">$1,000 from Jan 2019, log scale</span></div></div>`;
+    </svg><div class="key" style="padding:2px 0 6px">${S.map(([, col, l]) => `<span class="sw"><i style="background:${col}"></i>${l}</span>`).join('')}<span class="fine">$1,000 from Jan 2019, log scale</span></div></div>`;
   }
   function render(r) {
     const v = r.verdict, m19 = r.main.s2019, m22 = r.main.s2022, wf = r.wf;
