@@ -22,7 +22,7 @@ async function getJSON(url, { headers = {}, tries = 3 } = {}) {
 // ---- coin list by market cap: CoinGecko (with CG_KEY), else CoinMarketCap's public listing ----
 async function coinList(top, cgKey) {
   const out = [];
-  if (cgKey) {
+  if (cgKey) try { // CoinGecko first; if it fails, CoinMarketCap below
     for (let page = 1; page <= 2 && out.length < top + 60; page++) {
       const a = await getJSON(`https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=250&page=${page}&price_change_percentage=7d`, { headers: { 'x-cg-demo-api-key': cgKey } });
       a.forEach(x => out.push({ id: x.id, symbol: x.symbol, name: x.name, tags: [], market_cap_rank: x.market_cap_rank, market_cap: x.market_cap, current_price: x.current_price,
@@ -30,7 +30,7 @@ async function coinList(top, cgKey) {
       await sleep(2500);
     }
     if (out.length) return out;
-  }
+  } catch (e) { out.length = 0; }
   const j = await getJSON('https://api.coinmarketcap.com/data-api/v3/cryptocurrency/listing?start=1&limit=400&sortBy=market_cap&sortType=desc&convert=USD');
   return ((j.data || {}).cryptoCurrencyList || []).map(x => { const q = (x.quotes || [])[0] || {};
     return { id: x.id, symbol: x.symbol, name: x.name, tags: x.tags || [], market_cap_rank: x.cmcRank, market_cap: q.marketCap, current_price: q.price,
