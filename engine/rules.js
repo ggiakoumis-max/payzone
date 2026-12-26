@@ -17,8 +17,12 @@ const RULES = Object.freeze({
   risk: 0.015,   // ... each sized so its stop loses 1.5% of the account (max 40% in one coin)
   maxWeight: 0.4,
   maxRisk: 0.35, // ignore setups whose stop is more than 35% away
-  pickTop: 50    // picks only from the 50 most-traded coins (30-day volume)
+  pickTop: 50,   // picks only from the 50 most-traded coins (30-day volume)
+  tilt: Object.freeze({ top: 1, upper: 1, lower: 1 }) // risk multiplier by momentum tier (1 = same size for every pick; see the "sizing by strength" test)
 });
+
+// Momentum tier of a pick: where its 90-day momentum ranks among the coins that day (0 = weakest, 1 = strongest)
+const tierOf = p => p >= 0.8 ? 'top' : p >= 0.5 ? 'upper' : 'lower';
 
 const DAY = 864e5;
 
@@ -77,4 +81,4 @@ function walk(d, ind, P = RULES, useRS = true) {
   return { trades, open: pos };
 }
 
-module.exports = { RULES, DAY, indicators, walk };
+module.exports = { RULES, tierOf, DAY, indicators, walk };

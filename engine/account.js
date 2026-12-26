@@ -14,6 +14,7 @@
 //   candidates(i, s)     today's buy signals, best first: [{ key, entry, risk, size?, ...extra }] (size scales risk)
 //   record(p, i, value)  what to keep about a pick when it is sold
 //   beforeExits(s, i)    optional: runs before exits (the stress test's take-profit uses it); may change s.idle and s.pos
+//   cashShare(i)         optional: share of the cash earning cashYield on day i (Earn recall rule); default all of it
 'use strict';
 
 function runAccount(days, h, { start = 1000, cost, cashYield, risk, maxPicks, maxWeight }) {
@@ -23,7 +24,7 @@ function runAccount(days, h, { start = 1000, cost, cashYield, risk, maxPicks, ma
     const bc = h.btcClose(i);
     if (bc == null) { s.eq.push(s.eq.length ? s.eq[s.eq.length - 1] : start); continue; }
     // 1. the pot moves with Bitcoin, or earns interest as cash; switching costs one trade
-    if (s.parked && prevBc) s.idle *= bc / prevBc; else if (!s.parked) s.idle *= 1 + cashYield / 365;
+    if (s.parked && prevBc) s.idle *= bc / prevBc; else if (!s.parked) s.idle *= 1 + cashYield / 365 * (h.cashShare ? h.cashShare(i) : 1);
     prevBc = bc;
     const up = h.coreUp(i);
     if (up !== s.parked) { s.idle *= 1 - cost; s.parked = up; }
