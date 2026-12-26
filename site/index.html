@@ -119,15 +119,16 @@
     <div class="tbl" id="lvMonthsWrap" hidden><table><thead><tr><th class="l nosort">Monthly review</th><th class="nosort">Pay Zone</th><th class="nosort">Bitcoin core only</th><th class="nosort">Bitcoin</th><th class="nosort">Coin picks added</th></tr></thead><tbody id="lvMonths"></tbody></table></div>
     <div class="tbl" id="lvTradesWrap" hidden><table><thead><tr><th class="l nosort">Model trades</th><th class="nosort">In</th><th class="nosort">Out</th><th class="nosort">Result</th></tr></thead><tbody id="lvTrades"></tbody></table></div>
     <div class="bot" id="bot" hidden></div>
-    <p class="note">Replayed each day from the scan's own data with the v1.2 rules: 1.5% risk (1.5× for the strongest picks, 0.5× for the weakest), up to 8 picks, the Bitcoin core, 0.2% cost per trade and 4% a year on cash. It shows what following the signals exactly would have done, with no hindsight. <b>Without the beat-Bitcoin filter</b> runs the same rules minus that filter, so after a few months we can see whether the filter earns its place. A few weeks of results mean little; judge it after 2–3 months.</p>
+    <p class="note">Replayed each day from the scan's own data with the v1.3 rules: 1.5% risk (1.5× for the strongest picks, 0.5× for the weakest), new picks only while 40% of the top-50 coins are in uptrends, up to 8 picks, the Bitcoin core, 0.2% cost per trade and 4% a year on cash. It shows what following the signals exactly would have done, with no hindsight. <b>Without the beat-Bitcoin filter</b> runs the same rules minus that filter, so after a few months we can see whether the filter earns its place. A few weeks of results mean little; judge it after 2–3 months.</p>
   </section>
 
   <section class="card" id="howSec">
-    <h2 class="sec">How it works <span class="v11">Rules v1.2 · 26 Dec 2026</span></h2>
+    <h2 class="sec">How it works <span class="v11">Rules v1.3 · 26 Dec 2026</span></h2>
     <ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;color:var(--ink-2);font-size:14px;max-width:80ch">
       <li><b>The plan (since 8 Dec 2026):</b> the Bitcoin core below. Coin picks are optional at 1% risk, because the stress test found they made less than the core alone since 2022.</li>
       <li><b>Bitcoin core:</b> money not in picks sits in Bitcoin while it closes above its 150-day average, and as USDT in Bybit Earn below it. This is the base of the system.</li>
       <li><b>Bitcoin filter:</b> no new picks while Bitcoin is below its 200-day average. Coins you hold keep following their stops.</li>
+      <li><b>Breadth filter:</b> no new picks unless at least 40% of the 50 most-traded coins close above their own 200-day average. In tests it skipped about 30 weak picks and cut the worst fall since 2022 from 38% to 32%.</li>
       <li><b>Which coins:</b> the 50 most-traded coins (30-day volume) that you can buy on Bybit spot, and only coins beating Bitcoin (their price in Bitcoin is above its 50-day average).</li>
       <li><b>Buy:</b> a daily close above the 200-day average and above the highest price of the previous 55 days.</li>
       <li><b>Size:</b> up to 8 picks, each sized so hitting its stop loses 1.5% of the account, times 1.5 for the strongest 20% of coins by momentum and 0.5 for the weakest half (max 40% in one coin), funded in rank order.</li>

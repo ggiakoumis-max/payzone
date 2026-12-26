@@ -91,7 +91,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     $('strip').innerHTML = `
       <div><span class="label">Market breadth</span><span class="big">${up}<small> / ${c.length} in uptrend</small></span><div class="meter" aria-hidden="true"><i style="width:${(breadth * 100).toFixed(0)}%"></i></div><span class="sub">${breadth >= .6 ? 'Broad strength' : breadth >= .35 ? 'Mixed market' : 'Weak market'}</span></div>
       <div><span class="label">Bitcoin core</span><span class="big ${coreUp === false ? 'neg' : 'pos'}">${coreUp == null ? '—' : coreUp ? 'HOLD' : 'CASH'}</span><span class="sub">${M.sma150 ? `Bitcoin ${coreUp ? 'above' : 'below'} its 150-day average (${price(M.sma150)})` : ''}</span></div>
-      <div><span class="label">${scan && scan.plan === 'picks' ? "Today's picks" : 'Optional picks'}</span><span class="big">${M.btcUp === false ? '<span class="neg">Paused</span>' : P.length}<small>${M.btcUp === false ? '' : P.length === 1 ? ' pick' : ' picks'}</small></span><span class="sub">${M.btcUp === false ? 'Bitcoin below its 200-day average' : `${nb} to buy now · ${np} waiting for a trigger`}</span></div>
+      <div><span class="label">${scan && scan.plan === 'picks' ? "Today's picks" : 'Optional picks'}</span><span class="big">${pausedM(M) ? '<span class="neg">Paused</span>' : P.length}<small>${pausedM(M) ? '' : P.length === 1 ? ' pick' : ' picks'}</small></span><span class="sub">${pausedM(M) ? pauseWhy(M) : `${nb} to buy now · ${np} waiting for a trigger`}</span></div>
       <div><span class="label">Bitcoin</span><span class="big">${btc ? price(btc.px) : '—'}</span><span class="sub">${btc ? `${btc.trend ? 'above' : 'below'} its 200-day average${M.btcVs200 != null ? ' (' + pct(M.btcVs200, 0) + ')' : ''}` : ''}</span></div>`;
     // missed-scan warning: compare the scanned close with the latest completed daily close (10:00 am Brisbane)
     const DAYMS = 864e5, expect = Math.floor((Date.now() - 6e5) / DAYMS) * DAYMS - DAYMS, got = Date.parse((c[0] && c[0].asOf || '') + 'T00:00:00Z');
@@ -112,7 +112,10 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
   $('acct').addEventListener('input', e => { acct = Math.max(0, +e.target.value || 0); saveSize(); if (scan) renderPicks(); renderTrades(); });
   $('riskp').addEventListener('input', e => { riskP = Math.min(5, Math.max(0.5, +e.target.value || 1)); saveSize(); if (scan) renderPicks(); renderTrades(); });
   const usd = v => '$' + Math.round(v).toLocaleString('en-US');
-  const fracOf = k => Math.min(0.4, (k.size ?? 1) * (riskP / 100) / k.risk); // size: strength multiplier (rules v1.2)
+  // new picks pause while Bitcoin is below its 200-day average or breadth is under the minimum (rules v1.3)
+  const pausedM = M => !!M && (M.btcUp === false || M.breadthOk === false);
+  const pauseWhy = M => M.btcUp === false ? 'Bitcoin below its 200-day average' : `Breadth ${Math.round((M.breadth || 0) * 100)}%: picks need ${Math.round((M.breadthMin || 0) * 100)}% of top-50 coins in uptrends`;
+  const fracOf = k => Math.min(0.4, (k.size ?? 1) * (riskP / 100) / k.risk); // size: strength multiplier (rules v1.2+)
   function renderCore(M, P) {
     const up = !M || M.btcUp !== false;
     const coreUp = M && M.coreUp != null ? M.coreUp : up, line = M && (M.sma150 || M.sma200);
@@ -217,13 +220,13 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     function renderPicks() {
     const M = scan.market;
     if (M && M.btcUp != null) { $('mkt').className = 'mkt' + (M.btcUp ? '' : ' off');
-      $('mkt').innerHTML = `<i></i>Bitcoin filter: ${M.btcUp ? 'on, Bitcoin ' + pct(M.btcVs200, 0) + ' above its 200-day average' : 'no new picks, Bitcoin ' + pct(M.btcVs200, 0) + ' vs its 200-day average'}`; }
+      $('mkt').innerHTML = `<i></i>Bitcoin filter: ${M.btcUp ? 'on, Bitcoin ' + pct(M.btcVs200, 0) + ' above its 200-day average' : 'no new picks, Bitcoin ' + pct(M.btcVs200, 0) + ' vs its 200-day average'}${M.breadth != null ? ` · breadth ${Math.round(M.breadth * 100)}% (needs ${Math.round(M.breadthMin * 100)}%)` : ''}`; }
     const P = scan.picks;
     const picksPlan = scan.plan === 'picks';
     $('picksTitle').textContent = picksPlan ? 'Top 8 picks' : 'Optional coin picks'; $('optNote').hidden = picksPlan;
     $('planTitle').textContent = picksPlan ? 'Bitcoin core' : 'The plan: Bitcoin core'; $('planNote').hidden = picksPlan;
     renderCore(M, P); renderCycle(M); renderHeat(scan.heat);
-    if (M && M.btcUp === false) { $('picks').innerHTML = `<div class="filteron"><b>No new picks: Bitcoin is below its 200-day average</b><span>New coin buys pause in weak markets like this. Coins you already hold keep following their own stops. Picks return once Bitcoin closes back above ${price(M.sma200)}.</span>${(scan.watch || []).length ? `<span class="fine">Would-be picks to watch: ${scan.watch.map(esc).join(', ')}</span>` : ''}</div>`; return; }
+    if (pausedM(M)) { $('picks').innerHTML = `<div class="filteron"><b>No new picks: ${M.btcUp === false ? 'Bitcoin is below its 200-day average' : 'too few coins are in uptrends'}</b><span>New coin buys pause in weak markets like this. Coins you already hold keep following their own stops. ${M.btcUp === false ? `Picks return once Bitcoin closes back above ${price(M.sma200)}.` : `Picks return once ${Math.round(M.breadthMin * 100)}% of the top-50 coins are above their 200-day average (now ${Math.round(M.breadth * 100)}%).`}</span>${(scan.watch || []).length ? `<span class="fine">Would-be picks to watch: ${scan.watch.map(esc).join(', ')}</span>` : ''}</div>`; return; }
     if (!P) { $('picks').innerHTML = '<div class="empty">Top picks appear after the next daily scan (10:20 am Brisbane).</div>'; return; }
     if (!P.length) { $('picks').innerHTML = '<div class="empty">No coins qualify today. A pick needs a fresh buy signal, a signal in the last 5 days that is still near its entry, or an uptrending coin within 8% of its buy trigger.</div>'; return; }
     const FR = fracsFor(P);
@@ -430,7 +433,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     const tile = (lab, col, v, note) => `<div><span class="k">${col ? `<i style="background:var(${col})"></i>` : ''}${lab}</span><b class="g${gR(r(v))}">${f(v)}</b><span class="s g${gR(r(v))}">${pct(r(v))}${note ? ` <span class="muted">· ${note}</span>` : ''}</span></div>`;
     renderBot(L.bot, L);
     $('lvSub').textContent = `A model $1,000 following the rules from ${date(L.start)} · ${L.days.length} day${L.days.length === 1 ? '' : 's'} so far · now ${L.inBtc ? 'idle money in Bitcoin' : 'idle money in cash'}`;
-    $('lvTiles').innerHTML = tile('Pay Zone v1.2', '--lv1', pz, (L.open || []).length ? `${L.open.length} open pick${L.open.length === 1 ? '' : 's'}` : 'no open picks')
+    $('lvTiles').innerHTML = tile('Pay Zone v1.3', '--lv1', pz, (L.open || []).length ? `${L.open.length} open pick${L.open.length === 1 ? '' : 's'}` : 'no open picks')
       + tile('Bitcoin core only', '--lv2', co, 'no coin picks') + tile('Buy and hold Bitcoin', '--lv3', bh, '') + tile('Without beat-Bitcoin filter', '', nr, 'shadow test');
     // chart
     const n = L.eq.length; $('lvChart').hidden = n < 2;
@@ -603,21 +606,21 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     const tiles = `<div class="rb-tiles">
       ${t(yr >= 0.6 ? 't1' : yr >= 0.4 ? 't3' : 't4', 'Coin picks added value', `${v.picksWon} of ${v.fullYears} years`, 'Full years where Pay Zone beat “Bitcoin core only”')}
       ${t(v.beatBoth >= 7 ? 't1' : v.beatBoth >= 4 ? 't3' : 't4', 'Nearby settings that also work', `${v.beatBoth} of ${v.cells}`, 'Beat the Bitcoin core from both 2019 and 2022. Many = robust, few = lucky tuning')}
-      ${t(wfCls, 'Untouched years (2023 → now)', usd(wf.v11.b), `v1.2 vs ${usd(wf.core.b)} Bitcoin core only. Best setting chosen on 2019–22 (${wf.tuned.entryN}-day breakout, ${wf.tuned.atrM}× stop) made ${usd(wf.tuned.b)}`)}
+      ${t(wfCls, 'Untouched years (2023 → now)', usd(wf.v11.b), `v1.3 vs ${usd(wf.core.b)} Bitcoin core only. Best setting chosen on 2019–22 (${wf.tuned.entryN}-day breakout, ${wf.tuned.atrM}× stop) made ${usd(wf.tuned.b)}`)}
       ${t(hDD(m19.v11.dd).replace('h', 't'), 'Worst fall since 2019', pc(m19.v11.dd), `Bitcoin core only ${pc(m19.core.dd)} · Bitcoin ${pc(m19.btc.dd)}`)}
     </div>`;
     const row = (l, a, b, ref) => `<tr><td class="l ph">${l}</td><td>${usd(a.final)}</td><td class="${hDD(a.dd)}">${pc(a.dd)}</td><td>${usd(b.final)}</td><td class="${hDD(b.dd)}">${pc(b.dd)}</td><td>${a.trades ? `${a.trades} · ${Math.round(a.win * 100)}% won` : '—'}</td><td class="muted">${ref ? usd(ref.s2019) + ' / ' + usd(ref.s2022) : ''}</td></tr>`;
     const main = `<div class="tbl"><table><thead><tr><th class="l nosort">$1,000 invested</th><th class="nosort">From 2019</th><th class="nosort">Worst fall</th><th class="nosort">From 2022</th><th class="nosort">Worst fall</th><th class="nosort">Trades since 2019</th><th class="nosort">Oct 2026 table</th></tr></thead><tbody>
-      ${row('Pay Zone v1.2', m19.v11, m22.v11, r.ref && r.ref.v11)}${row('Bitcoin core only', m19.core, m22.core, r.ref && r.ref.core)}${row('Without the beat-Bitcoin filter', m19.noRS, m22.noRS)}${row('Buy and hold Bitcoin', m19.btc, m22.btc)}</tbody></table></div>`;
+      ${row('Pay Zone v1.3', m19.v11, m22.v11, r.ref && r.ref.v11)}${row('Bitcoin core only', m19.core, m22.core, r.ref && r.ref.core)}${row('Without the beat-Bitcoin filter', m19.noRS, m22.noRS)}${row('Buy and hold Bitcoin', m19.btc, m22.btc)}</tbody></table></div>`;
     const years = `<div class="tbl"><table><thead><tr><th class="l nosort">Year</th><th class="nosort">Pay Zone</th><th class="nosort">Bitcoin core only</th><th class="nosort">Bitcoin</th><th class="nosort">Picks added</th></tr></thead><tbody>
       ${r.years.map(y => `<tr><td class="l">${y.y}${y.partial ? ' <span class="muted">to date</span>' : ''}</td><td class="${hRet(y.v11)}">${pc(y.v11)}</td><td class="${hRet(y.core)}">${pc(y.core)}</td><td class="${hRet(y.btc)}">${pc(y.btc)}</td><td class="${hAdd(y.added)}">${pc(y.added)}</td></tr>`).join('')}</tbody></table></div>`;
     const g = r.grid, cell = (e, s) => g.cells.find(c => c.entryN === e && c.atrM === s);
     const gc = c => { const q = Math.min(c.s2019 / g.core.s2019, c.s2022 / g.core.s2022); return q >= 1.5 ? 'h1' : q >= 1 ? 'h2' : q >= 0.8 ? 'h3' : 'h4'; };
     const grid = `<div class="tbl rb-grid"><table><thead><tr><th class="l nosort">Trailing stop ↓ · Breakout →</th>${g.entry.map(e => `<th class="nosort">${e}-day</th>`).join('')}</tr></thead><tbody>
-      ${g.stop.map(s => `<tr><td class="l">${s} × ATR</td>${g.entry.map(e => { const c = cell(e, s); return `<td class="${gc(c)}${c.v11 ? ' on' : ''}">${usd(c.s2019)} / ${usd(c.s2022)}<small>worst fall ${pc(c.dd2019)}${c.v11 ? ' · v1.2' : ''}</small></td>`; }).join('')}</tr>`).join('')}
+      ${g.stop.map(s => `<tr><td class="l">${s} × ATR</td>${g.entry.map(e => { const c = cell(e, s); return `<td class="${gc(c)}${c.v11 ? ' on' : ''}">${usd(c.s2019)} / ${usd(c.s2022)}<small>worst fall ${pc(c.dd2019)}${c.v11 ? ' · v1.3' : ''}</small></td>`; }).join('')}</tr>`).join('')}
       <tr><td class="l muted">Bitcoin core only</td><td colspan="${g.entry.length}" class="muted">${usd(g.core.s2019)} / ${usd(g.core.s2022)}</td></tr></tbody></table></div>`;
     const sizing = `<div class="tbl"><table><thead><tr><th class="l nosort">Risk per trade · max picks</th><th class="nosort">From 2019</th><th class="nosort">Worst fall</th><th class="nosort">From 2022</th><th class="nosort">Worst fall</th></tr></thead><tbody>
-      ${r.sizing.map(x => `<tr class="${x.v11 ? 'hl' : ''}"><td class="l">${(x.risk * 100).toFixed(1)}% · ${x.maxPicks} picks${x.v11 ? ' (v1.2)' : ''}</td><td>${usd(x.s2019)}</td><td class="${hDD(x.dd2019)}">${pc(x.dd2019)}</td><td>${usd(x.s2022)}</td><td class="${hDD(x.dd2022)}">${pc(x.dd2022)}</td></tr>`).join('')}</tbody></table></div>`;
+      ${r.sizing.map(x => `<tr class="${x.v11 ? 'hl' : ''}"><td class="l">${(x.risk * 100).toFixed(1)}% · ${x.maxPicks} picks${x.v11 ? ' (v1.3)' : ''}</td><td>${usd(x.s2019)}</td><td class="${hDD(x.dd2019)}">${pc(x.dd2019)}</td><td>${usd(x.s2022)}</td><td class="${hDD(x.dd2022)}">${pc(x.dd2022)}</td></tr>`).join('')}</tbody></table></div>`;
     $('rbBody').innerHTML = `${r.fake ? '<div class="rb-warn"><b>Test run on made-up prices.</b> Run the stress test on GitHub for real results.</div>' : ''}${r.warn ? `<div class="rb-warn">${r.warn}</div>` : ''}
       <p class="fine">Run ${dt(r.ranAt)} on ${r.coins} Binance coins, ${r.delisted} of them later delisted (counted as losses), data to ${dt(r.to + 'T00:00:00Z')}. Rebuilt from scratch, so small differences from the October table are normal.</p>
       ${tiles}${chart(r.curve || {})}
@@ -625,7 +628,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
       <h3 style="font-family:var(--display);font-size:17px;margin:6px 0 0">Nearby settings <span class="fine">from 2019 / from 2022, colour vs Bitcoin core only</span></h3>${grid}
       <h3 style="font-family:var(--display);font-size:17px;margin:6px 0 0">Results</h3>${main}
       <h3 style="font-family:var(--display);font-size:17px;margin:6px 0 0">Position size</h3>${sizing}
-      <p class="note"><b>How to read it.</b> Green tiles mean the rules hold up. <b>Every year</b>: picks are a booster, so expect some years where they cost a little; a system that only won in one boom year is fragile. <b>Nearby settings</b>: if most cells are green, v1.2 works because trend-following works, not because it was fitted to the past. <b>Untouched years</b>: the best setting is chosen on 2019–2022 only, then checked on 2023 onward, which it never saw. If that beats v1.2, nothing is wrong; if v1.2 trails the Bitcoin core there, the picks are doubtful. Same costs as the live record (0.2% per trade, 4% a year on cash). Past results, not a forecast.</p>`;
+      <p class="note"><b>How to read it.</b> Green tiles mean the rules hold up. <b>Every year</b>: picks are a booster, so expect some years where they cost a little; a system that only won in one boom year is fragile. <b>Nearby settings</b>: if most cells are green, v1.3 works because trend-following works, not because it was fitted to the past. <b>Untouched years</b>: the best setting is chosen on 2019–2022 only, then checked on 2023 onward, which it never saw. If that beats v1.3, nothing is wrong; if v1.3 trails the Bitcoin core there, the picks are doubtful. Same costs as the live record (0.2% per trade, 4% a year on cash). Past results, not a forecast.</p>`;
   }
   (async () => { const db = await claude.use('db'); if (!db) return; db.doc('robust/latest').onSnapshot(s => { if (s.exists) { const r = s.data(); if (r && r.verdict) render(r); } }, e => console.error('stress test view:', e)); })();
 })();
