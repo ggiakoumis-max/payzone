@@ -11,7 +11,8 @@
 // the made-up market's last day (repeatable results) and BT_OUT=<file> writes the result elsewhere (used by dev/test.js).
 'use strict';
 const fs = require('fs'), path = require('path');
-const { RULES, DAY, indicators, walk } = require('../engine/rules');
+const { RULES, DAY, indicators, walk, tierOf } = require('../engine/rules');
+const { earnStages } = require('../engine/earn');
 const { runAccount } = require('../engine/account');
 const { walkEarly, runExperiments } = require('./experiments');
 const { binanceFunding, fakeFunding, fundSeries } = require('./funding');
@@ -86,7 +87,7 @@ function prepare(coins) {
     top100[g] = a.slice(0, 100).map(x => x[0]);
     top50[g] = new Set(a.filter(x => coins[x[0]].sym !== 'BTC').slice(0, RULES.pickTop).map(x => x[0]));
   }
-  return { coins, btc, W, lastG, top50, top100 };
+  return { coins, btc, W, lastG, top50, top100, btcEarn: earnStages(btc.d.c) }; // Earn recall stage for each Bitcoin day
 }
 
 // ---------- each coin's own trades under one setting (engine/rules.js) ----------
@@ -126,6 +127,8 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
     btcClose: i => { const b = btcAt(g0 + i); return b ? b.bc : null; },
     coreUp: i => { const { bi, bc } = btcAt(g0 + i); return isFinite(btc.sma150[bi]) && bc > btc.sma150[bi]; },
     beforeExits: P.tp ? (st, i) => takeProfit(st, g0 + i, P, coins, cost) : null,
+    // Earn test: 'recall' = only the share the Earn recall rule allows earns interest; 'none' = no interest; default = all of the cash
+    cashShare: P.earn ? i => { if (P.earn === 'none') return 0; const b = btcAt(g0 + i); const e = b && M.btcEarn[b.bi]; return e ? e.share : 0; } : null,
     exitPrice: (p, i) => p.tr.xt != null && p.tr.xt - G0 <= g0 + i ? p.tr.xp : null,
     markPrice: (p, i) => close(coins[p.ci], g0 + i),
     record: (p, i, v) => ({ ret: P.tp ? (p.tpGot + v) / p.cost - 1 : p.tr.xp / p.tr.ep * (1 - cost) * (1 - cost) - 1, delisted: !!p.tr.delisted, under: p.under, cost: p.cost, gain: (p.tpGot || 0) + v - p.cost, tp: !!p.tpHit }),
@@ -141,8 +144,9 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
       const ms = [], vs = [];
       top100[g].forEach(ci => { const c = coins[ci], j = c.idx[g]; if (j >= 90) ms.push(c.d.c[j] / c.d.c[j - 90] - 1); if (j >= 0 && isFinite(c.sma[j])) vs.push(c.d.c[j] / c.sma[j] - 1); });
       return cand.filter(x => top50[g].has(x.ci)).map(x => { const c = coins[x.ci], j = c.idx[g];
-        return { key: x.ci, ci: x.ci, tr: x.tr, entry: x.tr.ep, risk: x.tr.risk, size, under: !up200, tpGot: 0, tpDone: [],
-          sc: 0.6 * (j >= 90 ? pct(ms, c.d.c[j] / c.d.c[j - 90] - 1) : 0) + 0.2 * pct(vs, c.d.c[j] / c.sma[j] - 1) }; }).sort((a, b) => b.sc - a.sc);
+        const mp = j >= 90 ? pct(ms, c.d.c[j] / c.d.c[j - 90] - 1) : 0, tilt = (P.tilt || RULES.tilt)[tierOf(mp)]; // sizing by strength (tilt test)
+        return { key: x.ci, ci: x.ci, tr: x.tr, entry: x.tr.ep, risk: x.tr.risk, size: size * tilt, under: !up200, tpGot: 0, tpDone: [],
+          sc: 0.6 * mp + 0.2 * pct(vs, c.d.c[j] / c.sma[j] - 1) }; }).sort((a, b) => b.sc - a.sc);
     }
   }, { cost, cashYield: FIX.cashYield, risk: P.risk, maxPicks: P.maxPicks, maxWeight: RULES.maxWeight });
   return summary(s.eq, s.closed, g0);
@@ -166,7 +170,25 @@ function takeProfit(st, g, P, coins, cost) {
 // Funding versions (see the "funding" test): hot = an annualised 7-day funding level; mode 'noBuy' = don't switch into Bitcoin while
 // funding is above it, 'exit' = also go to cash while it is above it; neg = also hold Bitcoin early when funding turns negative and the
 // price is back above its 50-day average (a washed-out market), until it closes below the 50-day.
-function coreOnly(M, from, to, { n = 150, confirm = 1, mix = { BTC: 1 }, weekly = false, wk30 = false, rise = 0, hot = 0, mode = 'noBuy', neg = false, costX = 0 } = {}) {
+// Eric Krown versions (see coreTests): krown 'rsiEma' = hold Bitcoin while daily RSI(14) is above both 50 and its own 9-day EMA
+// (his RSI/EMA bull-bear read), cash otherwise; 'stochW' = the 150-day rule, plus an early buy when the weekly stochastic RSI
+// crosses up from below 20 with the price above its 50-day average, held until a close below the 50-day.
+function krownSeries(C, T) {
+  const N = C.length, rsi = new Float64Array(N).fill(NaN), ema = new Float64Array(N).fill(NaN), stochUp = new Uint8Array(N);
+  const wilder = (A, n) => { const out = new Float64Array(A.length).fill(NaN); let g = 0, l = 0;
+    for (let i = 1; i < A.length; i++) { const d = A[i] - A[i - 1], up = Math.max(d, 0), dn = Math.max(-d, 0);
+      if (i <= n) { g += up / n; l += dn / n; if (i === n) out[i] = l ? 100 - 100 / (1 + g / l) : 100; }
+      else { g = (g * (n - 1) + up) / n; l = (l * (n - 1) + dn) / n; out[i] = l ? 100 - 100 / (1 + g / l) : 100; } } return out; };
+  rsi.set(wilder(C, 14));
+  const k = 2 / 10; for (let i = 0; i < N; i++) if (isFinite(rsi[i])) ema[i] = isFinite(ema[i - 1]) ? ema[i - 1] + k * (rsi[i] - ema[i - 1]) : rsi[i];
+  // weekly closes (the Sunday daily close, UTC), stochastic RSI 14/14, %K and %D smoothed over 3 weeks
+  const wi = []; for (let i = 0; i < N; i++) if (T[i] % 7 === 3) wi.push(i);
+  const wr = wilder(wi.map(i => C[i]), 14), st = wr.map((v, j) => { if (j < 27) return NaN; let lo = Infinity, hi = -Infinity; for (let q = j - 13; q <= j; q++) { lo = Math.min(lo, wr[q]); hi = Math.max(hi, wr[q]); } return hi > lo ? 100 * (v - lo) / (hi - lo) : 50; });
+  const sma3 = A => A.map((v, j) => j >= 2 ? (A[j] + A[j - 1] + A[j - 2]) / 3 : NaN), K = sma3(st), D = sma3(K);
+  for (let j = 1; j < wi.length; j++) if (K[j] > D[j] && K[j - 1] <= D[j - 1] && D[j - 1] < 20) stochUp[wi[j]] = 1;
+  return { rsi, ema, stochUp };
+}
+function coreOnly(M, from, to, { n = 150, confirm = 1, mix = { BTC: 1 }, weekly = false, wk30 = false, rise = 0, hot = 0, mode = 'noBuy', neg = false, costX = 0, krown = '' } = {}) {
   const g0 = Math.max(gOf(from), G0) - G0, g1 = Math.min(gOf(to), M.lastG) - G0, cost = costX || FIX.cost;
   const legs = Object.entries(mix).map(([sym, w]) => {
     const c = M.coins.find(x => x.sym === sym); if (!c) throw new Error('no data for ' + sym);
@@ -174,7 +196,7 @@ function coreOnly(M, from, to, { n = 150, confirm = 1, mix = { BTC: 1 }, weekly 
     if (wk30) { const wk = []; let last = NaN; for (let i = 0; i < C.length; i++) { if (c.d.t[i] % 7 === 3) { wk.push(C[i]); if (wk.length > 30) wk.shift(); if (wk.length === 30) last = wk.reduce((a, x) => a + x) / 30; } avg[i] = last; } }
     else for (let i = 0; i < C.length; i++) { s += C[i]; if (i >= n) s -= C[i - n]; if (i >= n - 1) avg[i] = s / n; }
     const a50 = new Float64Array(C.length).fill(NaN); { let t = 0; for (let i = 0; i < C.length; i++) { t += C[i]; if (i >= 50) t -= C[i - 50]; if (i >= 49) a50[i] = t / 50; } }
-    return { c, avg, a50, v: 1000 * w, held: false, prev: null, streak: 0, switches: 0, early: false };
+    return { c, avg, a50, kr: krown ? krownSeries(C, c.d.t) : null, v: 1000 * w, held: false, prev: null, streak: 0, switches: 0, early: false };
   });
   const eq = [];
   for (let g = g0; g <= g1; g++) {
@@ -191,6 +213,8 @@ function coreOnly(M, from, to, { n = 150, confirm = 1, mix = { BTC: 1 }, weekly 
         const f = M.f7 ? M.f7[g] : NaN;
         if (hot && isFinite(f) && f > hot && (mode === 'exit' || !L.held)) up = false;
         if (neg) { if (!up && isFinite(f) && f < 0 && px > L.a50[i]) L.early = true; if (L.early && !(px > L.a50[i])) L.early = false; if (L.early) up = true; if (isFinite(L.avg[i]) && px > L.avg[i]) L.early = false; }
+        if (krown === 'rsiEma') up = L.kr.rsi[i] > 50 && L.kr.rsi[i] > L.kr.ema[i];
+        if (krown === 'stochW') { if (!up && L.kr.stochUp[i] && px > L.a50[i]) L.early = true; if (L.early && !(px > L.a50[i])) L.early = false; if (L.early) up = true; if (isFinite(L.avg[i]) && px > L.avg[i]) L.early = false; }
         L.streak = up !== L.held ? L.streak + 1 : 0;
         if (L.streak >= confirm) { L.v *= 1 - cost; L.held = up; L.streak = 0; L.switches++; }
       } else if (!L.held) L.v *= 1 + FIX.cashYield / 365;
@@ -267,7 +291,7 @@ function summary(eq, closed, g0) {
     sizing.push({ risk, maxPicks, v11: risk === V11.risk && maxPicks === V11.maxPicks, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd }); }));
 
   // the experiments (scan/experiments.js): ideas tested against v1.1 every month
-  const { gate, stops, coreTests, tp, early, funding, exec } = runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND });
+  const { gate, stops, coreTests, tp, early, funding, exec, tilt, earn } = runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND });
 
   let ref = null; try { const s = JSON.parse(fs.readFileSync(STRAT, 'utf8')); const row = l => s.rows.find(r => r.label.startsWith(l));
     ref = { v11: { s2019: row('Pay Zone v1.1')?.s2019?.[0], s2022: row('Pay Zone v1.1')?.s2022?.[0] }, core: { s2019: row('Bitcoin core')?.s2019?.[0], s2022: row('Bitcoin core')?.s2022?.[0] } }; } catch (e) {}
@@ -278,7 +302,7 @@ function summary(eq, closed, g0) {
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },
-    gate, stops, coreTests, tp, early, funding, exec, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
+    gate, stops, coreTests, tp, early, funding, exec, tilt, earn, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
     verdict: { picksWon, fullYears: fullYears.length, beatBoth, cells: cells.length,
       tunedBeatV11: wf.tuned.b > wf.v11.b, v11BeatCoreB: wf.v11.b > wf.core.b }
   };
@@ -286,6 +310,9 @@ function summary(eq, closed, g0) {
   fs.writeFileSync(OUT, JSON.stringify(out));
   log(`Done in ${out.seconds}s.`);
   gate.forEach(r => log(`Gate ${r.gate} at ${r.risk * 100}% risk: from 2019 $${r.s2019.final} (worst ${Math.round(r.s2019.dd * 100)}%), from 2022 $${r.s2022.final} (worst ${Math.round(r.s2022.dd * 100)}%); bought under the 200-day: ${r.s2019.under.trades} trades, win ${r.s2019.under.win}, avg ${r.s2019.under.avg}, $${r.s2019.under.dollars}`));
+  tilt.forEach(r => log(`Sizing by strength, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`));
+  earn.runs.forEach(r => log(`Earn, ${r.label}: with picks $${r.s2019} / $${r.s2022}, core only $${r.core2019} / $${r.core22}`));
+  log(`Earn recall: cash out of Earn 2+ days before ${earn.ready2days} of ${earn.buys} core buys since 2019 (1+ day: ${earn.ready1day})`);
   log(`From 2019: Pay Zone $${v11.final} (worst fall ${Math.round(v11.dd * 100)}%), Bitcoin core $${core.final}, Bitcoin $${btc.final}`);
   log(`From 2022: Pay Zone $${v11b.final}, Bitcoin core $${coreb.final}, Bitcoin $${btcb.final}`);
   if (ref) log(`October table for comparison: Pay Zone $${ref.v11.s2019} / $${ref.v11.s2022}, Bitcoin core $${ref.core.s2019} / $${ref.core.s2022}`);

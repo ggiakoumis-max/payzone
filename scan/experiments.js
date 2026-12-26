@@ -8,6 +8,8 @@
 //   funding    funding rates and liquidation risk
 //   exec       harsh execution: bot fills at the next open, a day late, slippage, missed buys
 //   coreTests  the Bitcoin core's own switch rule: other averages, waiting for closes, Ethereum, Weinstein versions
+//   tilt       sizing picks by signal strength (momentum tier), at the bot's 1% risk and next-open fills
+//   earn       the Earn recall rule: interest given up vs cash ready for the 150-day buy (Bybit can take 48 hours to redeem)
 'use strict';
 const { RULES } = require('../engine/rules');
 const DAY = 864e5, G0 = Date.UTC(2017, 0, 1) / DAY;
@@ -113,11 +115,28 @@ function runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND 
     ['50/50 BTC+ETH, 150-day', { n: 150, mix: { BTC: 0.5, ETH: 0.5 } }], ['70/30 BTC+ETH, 150-day', { n: 150, mix: { BTC: 0.7, ETH: 0.3 } }],
     ['Weinstein: 150-day, weekly close', { n: 150, weekly: true }], ['Weinstein: 30-week average, weekly close', { wk30: true, weekly: true }],
     ['Weinstein: 150-day, rising average', { n: 150, rise: 20 }], ['Weinstein: 150-day, weekly close, rising average', { n: 150, weekly: true, rise: 20 }],
-    ['Weinstein: 30-week average, weekly close, rising', { wk30: true, weekly: true, rise: 28 }]];
+    ['Weinstein: 30-week average, weekly close, rising', { wk30: true, weekly: true, rise: 28 }],
+    ['Krown: daily RSI above 50 and its 9-day EMA', { krown: 'rsiEma' }], ['Krown: 150-day + early buy on a weekly stochastic RSI cross up from below 20', { krown: 'stochW' }]];
   CT.filter(([, o]) => Object.keys(o.mix || { BTC: 1 }).every(sym => M.coins.some(c => c.sym === sym))).forEach(([label, o]) => { const a = coreOnly(M, S19, end, o), b = coreOnly(M, S22, end, o);
     coreTests.push({ label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, switches: a.switches, years: Object.fromEntries(Object.entries(a.years).map(([y, v]) => [y, rd(v, 3)])) }); });
 
-  return { gate, stops, coreTests, tp, early, funding, exec };
+  // sizing by strength: risk multiplier by momentum tier (top = strongest 20% of coins that day, upper = next 30%, lower = the rest)
+  const TILTS = [['Same size for every pick (now)', { top: 1, upper: 1, lower: 1 }], ['Strong 1.25×, weak 0.75×', { top: 1.25, upper: 1.25, lower: 0.75 }],
+    ['Top 1.25×, weak 0.75×', { top: 1.25, upper: 1, lower: 0.75 }], ['Top 1.5×, weak 0.5×', { top: 1.5, upper: 1, lower: 0.5 }],
+    ['Skip the weakest tier', { top: 1, upper: 1, lower: 0 }], ['Top 1.5× only', { top: 1.5, upper: 1, lower: 1 }]];
+  const tilt = TILTS.map(([label, t]) => { const P = Object.assign({}, V11, { risk: 0.01, exec: 'nextOpen', tilt: t }); const a = run(P, S19), b = run(P, S22);
+    return { label, tilt: t, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win }; });
+
+  // Earn recall: how much interest it gives up, and whether the cash was out of Earn in time for every core buy
+  const st = M.btcEarn, B = M.btc, buys = [];
+  for (let i = 1; i < st.length; i++) if (st[i] && st[i - 1] && st[i].stage === 'up' && st[i - 1].stage !== 'up' && B.d.t[i] >= gOf(S19))
+    buys.push({ date: new Date(B.d.t[i] * DAY).toISOString().slice(0, 10), out1: !(st[i - 1].share > 0), out2: !(st[Math.max(0, i - 2)].share > 0), out3: !(st[Math.max(0, i - 3)].share > 0) });
+  const earnRuns = [['All waiting cash at 4% (old assumption)', {}], ['Earn recall rule', { earn: 'recall' }], ['No Earn at all', { earn: 'none' }]].map(([label, o]) => {
+    const P = Object.assign({}, V11, { risk: 0.01, exec: 'nextOpen' }, o); const a = run(P, S19), b = run(P, S22), c19 = run(P, S19, end, false), c22 = run(P, S22, end, false);
+    return { label, s2019: a.final, s2022: b.final, core2019: c19.final, core22: c22.final }; });
+  const earn = { runs: earnRuns, buys: buys.length, ready2days: buys.filter(x => x.out2).length, ready1day: buys.filter(x => x.out1).length, late: buys.filter(x => !x.out2) };
+
+  return { gate, stops, coreTests, tp, early, funding, exec, tilt, earn };
 }
 
 module.exports = { walkEarly, runExperiments };

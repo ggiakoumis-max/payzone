@@ -5,6 +5,7 @@ const pct = (v, d = 0) => v == null ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '')
 const price = v => { if (v == null) return '—'; const a = Math.abs(v); if (a >= 1000) return '$' + Math.round(v).toLocaleString('en-US'); if (a >= 1) return '$' + v.toFixed(2); return '$' + Number(v.toPrecision(4)); };
 const { cycleLine } = require('../engine/cycle');
 const { heatLine } = require('../engine/heat');
+const { earnLine } = require('../engine/earn');
 const day = s => new Date(s + 'T00:00:00Z').toLocaleDateString('en-AU', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 
 // v2: your own trades, from the MY_TRADES secret: [{"s":"LINK","d":"2026-11-02","p":14.2,"st":11.6}]
@@ -73,8 +74,9 @@ function buildAlert(scan, prev, siteUrl, mine, opts) {
   if (lv && lv.eq && lv.eq.length) { const e = a => usd(a[a.length - 1]); L.push('', core ? `📈 Live record since ${day(lv.start)} ($1,000): Bitcoin core plan ${e(lv.core)} · with picks ${e(lv.eq)} · Bitcoin ${e(lv.btc)}` : `📈 Live record since ${day(lv.start)}: ${e(lv.eq)} vs Bitcoin core ${e(lv.core)} · Bitcoin ${e(lv.btc)}`); }
   const cyc = cycleLine(new Date(Date.parse(btc.asOf + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10));
   const hl = heatLine(scan.heat);
+  const el = earnLine(M.earn);
   const bot = scan.live && scan.live.bot && (scan.live.bot.orders || []).length ? `🤖 Bot dry run (paper only, no real orders): at the next open it would ${scan.live.bot.orders.map(o => `${o.order.replace(/^./, ch => ch.toLowerCase())} (${Math.round((o.share || 0) * 100)}%)`).join('; ')}` : null;
-  L.push('', cyc); if (hl) L.push(hl); if (bot) L.push(bot);
+  L.push('', cyc); if (hl) L.push(hl); if (el) L.push(el); if (bot) L.push(bot);
   L.push('', (siteUrl ? `Full page: ${siteUrl}\n` : '') + 'Past results, educational only, not financial advice.');
   const text = `PAY ZONE · ${day(btc.asOf)}\n` + L.join('\n');
   const html = `<div style="font-family:-apple-system,Segoe UI,sans-serif;font-size:15px;line-height:1.5;color:#131722">${text.split('\n').map(x => x ? x.replace(/&/g, '&amp;').replace(/</g, '&lt;') : '&nbsp;').join('<br>')}</div>`;
@@ -84,13 +86,13 @@ function buildAlert(scan, prev, siteUrl, mine, opts) {
   // Quiet day: nothing to do, so one short line instead of the full summary (you still get a message, so silence means a problem)
   const prevBuys = new Set(((prev && prev.picks) || []).filter(k => k.type !== 'pending').map(k => k.sym));
   const newBuys = P.filter(k => k.type !== 'pending' && !prevBuys.has(k.sym));
-  const action = !prev || (pm && (pm.coreUp !== M.coreUp || pm.btcUp !== M.btcUp)) || newBuys.length || sells.length || TL.some(x => /^(🔴|🟠|🟡 RAISE)/.test(x));
+  const action = !prev || (pm && (pm.coreUp !== M.coreUp || pm.btcUp !== M.btcUp || (pm.earn && M.earn && pm.earn.stage !== M.earn.stage))) || newBuys.length || sells.length || TL.some(x => /^(🔴|🟠|🟡 RAISE)/.test(x));
   if (!opts.full && !action) {
     const holdN = TL.filter(x => x.startsWith('🟢')).length, otherN = TL.length - holdN;
     const q = [`PAY ZONE · ${day(btc.asOf)} · ✅ no action today`,
       `${M.coreUp ? '🟢 Bitcoin core: HOLD' : '🟡 Bitcoin core: CASH (Bybit Earn)'} · BTC ${price(M.btcPx)} (150-day ${price(M.sma150)})`,
       M.btcUp === false ? `No ${core ? 'optional ' : 'new '}picks while Bitcoin is below its 200-day average (${price(M.sma200)}).` : P.length ? `${core ? 'Optional picks' : 'Picks'} unchanged: ${P.map(k => k.sym).join(', ')}.` : `No ${core ? 'optional ' : ''}picks today.`];
-    q.push(cyc); if (hl) q.push(hl); if (bot) q.push(bot);
+    q.push(cyc); if (hl) q.push(hl); if (el) q.push(el); if (bot) q.push(bot);
     if (TL.length) q.push(`Your trades: ${holdN ? holdN + ' on hold' : ''}${holdN && otherN ? ', ' : ''}${otherN ? otherN + ' to check on the page' : ''}.`);
     q.push(`Full summary on Mondays${siteUrl ? ' · ' + siteUrl : ''}`);
     const qt = q.join('\n');
