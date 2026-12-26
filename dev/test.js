@@ -105,22 +105,13 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     const r = JSON.parse(fs.readFileSync(out, 'utf8'));
     ok(r.verdict && r.years.length >= 7 && r.grid.cells.length === 9 && r.sizing.length === 6, 'incomplete result');
     ok(isFinite(r.main.s2019.v11.final) && isFinite(r.main.s2022.core.final), 'missing totals');
-    ok(Array.isArray(r.gate) && r.gate.length === 8 && r.gate.every(x => isFinite(x.s2019.final)), 'missing the when-to-buy (gate) comparison');
-    const g200 = r.gate.find(x => x.gate === '200' && x.risk === 0.015);
-    ok(g200.s2019.final === r.main.s2019.v11.final, 'the 200-day gate should match v1.1 exactly');
-    ok(Array.isArray(r.stops) && r.stops.length === 8, 'missing the tighter-stop comparison');
-    ok(Array.isArray(r.tp) && r.tp.length === 14 && r.tp[7].s2019 === r.main.s2019.v11.final, 'take-profit comparison missing, or its "none" row differs from v1.1');
-    ok(Array.isArray(r.early) && r.early.length === 5 && r.early.every(x => isFinite(x.s2019)), 'early-momentum comparison missing');
-    ok(r.funding && r.funding.after.length === 5 && r.funding.core.length === 7 && r.funding.picks.length === 3, 'funding test missing');
-    ok(r.exec && r.exec.picks.length === 6 && r.exec.core.length === 3 && r.exec.picks[0].s2019 === r.tp[0].s2019, 'harsh-execution test missing, or its first row differs from the backtest');
-    ok(Array.isArray(r.coreTests) && r.coreTests.length >= 12 && r.coreTests[0].s2019 === r.main.s2019.core.final && r.coreTests[0].s2022 === r.main.s2022.core.final, 'the core comparison should match the Bitcoin core exactly');
-    ok(Array.isArray(r.tilt) && r.tilt.length === 6 && r.tilt[3].s2019 === r.exec.picks[1].s2019, 'sizing-by-strength test missing, or its v1.2 row differs from next-open fills');
+    ok(r.exec && r.exec.picks.length === 6 && r.exec.core.length === 3, 'harsh-execution test missing');
+    ok(r.exec.core[0].s2019 === r.main.s2019.core.final && r.exec.core[0].s2022 === r.main.s2022.core.final, 'the core cost check should match the Bitcoin core exactly');
+    ok(r.exec.picks[0].s2019 === r.sizing.find(x => x.risk === 0.01 && x.maxPicks === 8).s2019, 'the first harsh-execution row should match the 1% sizing row');
+    ok(Array.isArray(r.tilt) && r.tilt.length === 6 && r.tilt[3].s2019 === r.exec.picks[1].s2019, 'sizing-by-strength test missing, or its "now" row differs from next-open fills');
+    ok(Array.isArray(r.breadth) && r.breadth.length === 4 && r.breadth[0].s2019 === r.tilt[3].s2019, 'breadth test missing, or its "now" row differs');
     ok(r.earn && r.earn.runs.length === 3 && r.earn.runs[0].s2019 === r.tilt[3].s2019 && r.earn.runs[1].s2019 <= r.earn.runs[0].s2019 && r.earn.runs[2].s2019 <= r.earn.runs[1].s2019 && r.earn.buys > 0, 'Earn test missing or out of order');
-    ok(Array.isArray(r.krown) && r.krown.length === 4 && r.krown[0].s2019 === r.tilt[3].s2019 && r.krown[2].s2019 === r.main.s2019.v11.final && r.krown[1].core2019 === r.coreTests.find(x => /^Krown: 150/.test(x.label)).s2019, 'Krown test missing, or its "now" rows differ from v1.2');
-    ok(r.liquidity && r.liquidity.rows.length === 7 && r.liquidity.rows[0].s2019 === r.tilt[3].s2019 && r.liquidity.rows.every(x => isFinite(x.s2019)) && r.liquidity.netFlips > 0, 'liquidity test missing');
-    ok(['ethbtc', 'reclaim'].every(k => Array.isArray(r[k]) && r[k][0].s2019 === r.tilt[3].s2019 && r[k].every(x => isFinite(x.s2019))) && r.ethbtc[0].core2019 === r.main.s2019.core.final && r.dca && isFinite(r.dca.s2019), 'ETH/BTC, reclaim or DCA test missing');
-    ok(['breadth', 'volCore', 'pyramid'].every(k => Array.isArray(r[k]) && r[k][0].s2019 === r.tilt[3].s2019 && r[k].every(x => isFinite(x.s2019))) && r.volCore[0].core2019 === r.main.s2019.core.final, 'breadth / volatility / pyramiding tests missing, or their "now" rows differ from v1.2');
-    delete r.ranAt; delete r.seconds; delete r.gate; delete r.stops; delete r.coreTests; delete r.tp; delete r.early; delete r.funding; delete r.exec; delete r.tilt; delete r.earn; delete r.krown; delete r.breadth; delete r.volCore; delete r.pyramid; delete r.ethbtc; delete r.reclaim; delete r.dca; delete r.liquidity;
+    delete r.ranAt; delete r.seconds; delete r.exec; delete r.tilt; delete r.breadth; delete r.earn;
     same('stress-test', r);
   });
 
