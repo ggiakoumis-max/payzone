@@ -7,10 +7,7 @@ on:
   schedule:
     - cron: '23 5 1 * *'      # 1st of every month, 3:23 pm Brisbane
 
-permissions:
-  contents: write
-  pages: write
-  id-token: write
+permissions: {}            # nothing by default; each job below gets only what it needs
 
 concurrency:
   group: payzone-scan         # never at the same time as the daily scan
@@ -19,6 +16,8 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write        # to save the results
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -38,6 +37,10 @@ jobs:
     needs: test
     if: always()
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write           # to publish the page
+      id-token: write
     environment:
       name: github-pages
     steps:

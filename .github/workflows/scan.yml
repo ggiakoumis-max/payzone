@@ -13,10 +13,7 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: write
-  pages: write
-  id-token: write
+permissions: {}            # nothing by default; each job below gets only what it needs
 
 concurrency:
   group: payzone-scan
@@ -25,6 +22,8 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write        # to save the scan results
     outputs:
       changed: ${{ steps.save.outputs.changed }}
     timeout-minutes: 30
@@ -53,28 +52,18 @@ jobs:
           git config user.email "payzone-scan@users.noreply.github.com"
           git add site/data
           if git diff --cached --quiet; then echo "No changes"; else git commit -m "Scan $(date -u +%Y-%m-%d)" && git push && echo "changed=true" >> "$GITHUB_OUTPUT"; fi
-      # Auto-trader (autotrade/): places the day's orders on Bybit. Only on the run that actually scanned, and only when the
-      # AUTOTRADE variable is testnet or live. Keys are GitHub Secrets; the public log shows counts, never amounts.
-      - name: Auto-trade (does nothing unless AUTOTRADE is testnet or live)
-        if: steps.save.outputs.changed == 'true' && (vars.AUTOTRADE == 'testnet' || vars.AUTOTRADE == 'live')
-        env:
-          AUTOTRADE: ${{ vars.AUTOTRADE }}
-          AT_SCOPE: ${{ vars.AT_SCOPE }}
-          AT_CAP_USD: ${{ vars.AT_CAP_USD }}
-          AT_MAX_ORDER_USD: ${{ vars.AT_MAX_ORDER_USD }}
-          AT_RISK: ${{ vars.AT_RISK }}
-          AT_EARN: ${{ vars.AT_EARN }}
-          BYBIT_KEY: ${{ secrets.BYBIT_KEY }}
-          BYBIT_SECRET: ${{ secrets.BYBIT_SECRET }}
-          TG_TOKEN: ${{ secrets.TG_TOKEN }}
-          TG_CHAT: ${{ secrets.TG_CHAT }}
-        run: node autotrade/run.js
+      # The auto-trader does NOT run here: it runs on your own server (autotrade/server/), which reads this scan from
+      # GitHub. Bybit blocks GitHub's US servers, and this way no Bybit key is ever stored on GitHub.
 
   # Publish the page (site/ folder) to GitHub Pages after every scan
   deploy:
     needs: scan
     if: needs.scan.outputs.changed == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write           # to publish the page
+      id-token: write
     environment:
       name: github-pages
     steps:
