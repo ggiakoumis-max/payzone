@@ -1,0 +1,46 @@
+# Pay Zone bot server
+
+The auto-trader runs on a small server of your own in Sydney, not on GitHub. Bybit blocks GitHub's US servers, and
+running it on your own server means your Bybit key is never stored on GitHub.
+
+The scan, the page and the alerts stay on GitHub. Each morning the server downloads the scan and the bot trades from it.
+
+## How your money is protected
+
+| Layer | What it stops |
+|---|---|
+| Sub-account holding only the money to automate | Nothing outside it can ever be touched |
+| Key with Spot trading only, no withdrawal, no transfers | A stolen key can't move money out. **The bot checks this every run and refuses to trade otherwise** |
+| Key locked to this server's IP address | A stolen key is useless anywhere else (checked every run in live mode) |
+| Bot code pinned to a version you approve (`payzone-update`) | A change on GitHub, including by someone who got into your GitHub account, does nothing here until you install it |
+| Bybit's own 24-hour volume check for every new pick | A faked scan can't make the bot buy a thinly traded coin (pump-and-dump) |
+| At most 3 new picks per run, price within 5% of the signal, a real stop-loss below the price | Bad or tampered data |
+| Circuit breaker: a fall of more than 30% since the last run pauses the bot | Anything unexpected. Send `/resume` once you've checked |
+| Telegram `/stop` (only from your own chat) | Pauses everything at once. Stop-losses already on Bybit stay in place |
+| Money cap (`AT_CAP_USD`) and largest order (`AT_MAX_ORDER_USD`) | Limits what a mistake can cost |
+| Firewall, SSH keys only, automatic security updates, the bot runs as a locked-down user | Attacks on the server itself |
+
+## Setting it up (about 30 minutes)
+
+1. **Create the server** (you): Ubuntu 24.04, the smallest size, Sydney region, with your SSH key added when you create
+   it. Turn on two-factor login for the server provider account.
+2. **Log in** as root and run (Claude gives you the exact commit id):
+   ```
+   C=<commit>
+   for f in setup.sh update.sh env.example; do curl -fsSO https://raw.githubusercontent.com/ggiakoumis-max/payzone/$C/autotrade/server/$f; done
+   bash setup.sh
+   payzone-update $C
+   ```
+   `payzone-update` shows a fingerprint. Type YES only if it matches the one Claude gives you.
+3. **Bybit** (you): create a sub-account and move only the money to automate into it. In the sub-account, create an
+   API key with **Spot trading only** (plus Earn if you'll use it). Leave withdrawal and transfers off. Lock it to the
+   IP address `setup.sh` printed.
+4. **Settings**: `nano /etc/payzone/env` and fill in the key, its secret and your Telegram token and chat id. Start on
+   `AUTOTRADE=testnet` with a testnet key.
+5. **Check it**: `sudo -u payzone /opt/payzone/daily.sh; tail /var/lib/payzone/bot.log`
+
+## Everyday use
+
+- Telegram: `/status` for the state, `/stop` to pause, `/resume` to restart.
+- Updates: `payzone-update <commit>` with the commit and fingerprint Claude gives you.
+- Emergency: delete the API key on Bybit. The bot can do nothing without it.

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Run by the schedule (/etc/cron.d/payzone) as the payzone user, several times each morning. Downloads today's scan from
+# GitHub, then runs the bot. The bot trades once: on later runs it finds the account already in line and does nothing.
+set -uo pipefail
+cd /var/lib/payzone || exit 1
+exec 9>/var/lib/payzone/.lock; flock -n 9 || exit 0              # never two runs at once
+if curl -fsS --max-time 30 -o scan.new "https://raw.githubusercontent.com/ggiakoumis-max/payzone/main/site/data/scan.json?t=$(date +%s)"; then mv scan.new scan.json; fi
+set -a; . /etc/payzone/env; set +a
+export AT_SCAN_FILE=/var/lib/payzone/scan.json AT_STATE=/var/lib/payzone/state.json
+node /opt/payzone/autotrade/run.js >> /var/lib/payzone/bot.log 2>&1
+tail -n 2000 bot.log > bot.log.tmp && mv bot.log.tmp bot.log      # keep the log small
