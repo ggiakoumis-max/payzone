@@ -111,7 +111,8 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(Array.isArray(r.tilt) && r.tilt.length === 6 && r.tilt[3].s2019 === r.exec.picks[1].s2019, 'sizing-by-strength test missing, or its "now" row differs from next-open fills');
     ok(Array.isArray(r.breadth) && r.breadth.length === 4 && r.breadth[0].s2019 === r.tilt[3].s2019, 'breadth test missing, or its "now" row differs');
     ok(r.earn && r.earn.runs.length === 3 && r.earn.runs[0].s2019 === r.tilt[3].s2019 && r.earn.runs[1].s2019 <= r.earn.runs[0].s2019 && r.earn.runs[2].s2019 <= r.earn.runs[1].s2019 && r.earn.buys > 0, 'Earn test missing or out of order');
-    delete r.ranAt; delete r.seconds; delete r.exec; delete r.tilt; delete r.breadth; delete r.earn;
+    ok(Array.isArray(r.catchup) && r.catchup.length === 5 && r.catchup[0].s2019 === r.tilt[3].s2019 && r.catchup.every(x => isFinite(x.s2019)), 'catch-up test missing, or its first row differs');
+    delete r.ranAt; delete r.seconds; delete r.exec; delete r.tilt; delete r.breadth; delete r.earn; delete r.catchup;
     same('stress-test', r);
   });
 
