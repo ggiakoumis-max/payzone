@@ -100,7 +100,7 @@
       <label for="riskp">Risk per trade (%)<input type="number" id="riskp" min="0.5" max="5" step="0.5" value="1"></label>
       <label for="mode">Idle cash
         <select id="mode"><option value="full">Hold in Bitcoin (full account)</option><option value="low">Keep as cash (lower risk)</option></select></label>
-      <span class="fine">Each pick is sized so its stop loses this % of the account, max 40% in one coin</span>
+      <span class="fine">Each pick is sized so its stop loses this % of the account (1.5× for the strongest picks, 0.5× for the weakest), max 40% in one coin</span>
     </div>
     <div class="key"><b>Colour key</b><span class="sw"><i></i>Strong</span><span class="sw"><i></i>Good</span><span class="sw"><i></i>Fair</span><span class="sw"><i></i>Weak</span><span class="fine">Applied to win rate, average trade, stop width, profit/loss and room to the stop.</span></div>
     <div class="picks" id="picks"><div class="empty">Loading…</div></div>
@@ -119,18 +119,18 @@
     <div class="tbl" id="lvMonthsWrap" hidden><table><thead><tr><th class="l nosort">Monthly review</th><th class="nosort">Pay Zone</th><th class="nosort">Bitcoin core only</th><th class="nosort">Bitcoin</th><th class="nosort">Coin picks added</th></tr></thead><tbody id="lvMonths"></tbody></table></div>
     <div class="tbl" id="lvTradesWrap" hidden><table><thead><tr><th class="l nosort">Model trades</th><th class="nosort">In</th><th class="nosort">Out</th><th class="nosort">Result</th></tr></thead><tbody id="lvTrades"></tbody></table></div>
     <div class="bot" id="bot" hidden></div>
-    <p class="note">Replayed each day from the scan's own data with the v1.1 rules: 1.5% risk, up to 8 picks, the Bitcoin core, 0.2% cost per trade and 4% a year on cash. It shows what following the signals exactly would have done, with no hindsight. <b>Without the beat-Bitcoin filter</b> runs the same rules minus that filter, so after a few months we can see whether the filter earns its place. A few weeks of results mean little; judge it after 2–3 months.</p>
+    <p class="note">Replayed each day from the scan's own data with the v1.2 rules: 1.5% risk (1.5× for the strongest picks, 0.5× for the weakest), up to 8 picks, the Bitcoin core, 0.2% cost per trade and 4% a year on cash. It shows what following the signals exactly would have done, with no hindsight. <b>Without the beat-Bitcoin filter</b> runs the same rules minus that filter, so after a few months we can see whether the filter earns its place. A few weeks of results mean little; judge it after 2–3 months.</p>
   </section>
 
   <section class="card" id="howSec">
-    <h2 class="sec">How it works <span class="v11">Rules v1.1 · 4 Oct 2026</span></h2>
+    <h2 class="sec">How it works <span class="v11">Rules v1.2 · 26 Dec 2026</span></h2>
     <ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;color:var(--ink-2);font-size:14px;max-width:80ch">
       <li><b>The plan (since 8 Dec 2026):</b> the Bitcoin core below. Coin picks are optional at 1% risk, because the stress test found they made less than the core alone since 2022.</li>
       <li><b>Bitcoin core:</b> money not in picks sits in Bitcoin while it closes above its 150-day average, and as USDT in Bybit Earn below it. This is the base of the system.</li>
       <li><b>Bitcoin filter:</b> no new picks while Bitcoin is below its 200-day average. Coins you hold keep following their stops.</li>
       <li><b>Which coins:</b> the 50 most-traded coins (30-day volume) that you can buy on Bybit spot, and only coins beating Bitcoin (their price in Bitcoin is above its 50-day average).</li>
       <li><b>Buy:</b> a daily close above the 200-day average and above the highest price of the previous 55 days.</li>
-      <li><b>Size:</b> up to 8 picks, each sized so hitting its stop loses 1.5% of the account (max 40% in one coin), funded in rank order.</li>
+      <li><b>Size:</b> up to 8 picks, each sized so hitting its stop loses 1.5% of the account, times 1.5 for the strongest 20% of coins by momentum and 0.5 for the weakest half (max 40% in one coin), funded in rank order.</li>
       <li><b>Sell:</b> when a daily close (10:00 am Brisbane) drops below the trailing stop: the best close since buying minus 3.5 × ATR (average daily range), tightened to 2 × ATR after a 100% rise in 15 days.</li>
       <li><b>On Bybit:</b> set a stop-loss at the safety price shown (2 × ATR below the exit stop). It's a safety net for crashes; the normal exit is the daily close. A stop-loss right at the exit level gets triggered by quick dips during the day and cut results by about a fifth in testing.</li>
     </ul>
