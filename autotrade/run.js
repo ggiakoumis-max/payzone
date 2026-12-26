@@ -5,9 +5,10 @@
 //   BYBIT_KEY         API key: Spot trading only (plus Earn). The bot REFUSES to trade with a key that can withdraw or
 //   BYBIT_SECRET      transfer, and in live mode with a key not locked to the server's IP or from your main account.
 //   TG_TOKEN, TG_CHAT Telegram: reports, and your commands /stop, /resume, /status (only from your own chat)
+//   TG_OWNER          your own Telegram user id: only needed if TG_CHAT is a group (then only you can /resume)
 //   AT_SCOPE          core+picks (default: Bitcoin core and coin picks) · core (Bitcoin core only)
 //   AT_CAP_USD        most money the bot may manage (default: no cap) · AT_MAX_ORDER_USD largest single order (default 5000)
-//   AT_RISK           risk per pick (default 0.01) · AT_MAX_BUYS most new picks in one run (default 3)
+//   AT_RISK           risk per pick (default 0.01) · AT_MAX_BUYS most new picks in one day (default 3)
 //   AT_MIN_TURNOVER   new picks need at least this much traded on Bybit in 24 hours, in USDT (default 2,000,000)
 //   AT_MAX_DROP       circuit breaker: pause if the managed value fell more than this since the last run (default 0.3)
 //   AT_EARN           on (default): park waiting USDT in Bybit Earn by the recall rule (key needs Earn permission) · off
@@ -17,7 +18,7 @@ const fs = require('fs'), path = require('path');
 const { client } = require('./bybit');
 const { plan, DEFAULTS } = require('./plan');
 const { telegram } = require('./telegram');
-const { keyCheck, tripCheck, commands } = require('./guard');
+const { keyCheck, tripCheck, coreCheck, commands } = require('./guard');
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const usd = v => '$' + (Math.round(v * 100) / 100).toLocaleString('en-US');
@@ -74,7 +75,7 @@ async function moveEarn(bx, moves, product, day) {
 // less than planned, and each buy is cut to what is there (an order for more than the balance would be refused).
 async function execute(bx, orders, px, day, minUsd = 10) {
   const done = [];
-  let free = null;
+  let free = null, bought = 0;
   for (const [i, o] of orders.entries()) {
     if (o.type === 'buy') {
       if (free == null) free = (await bx.freeBalances()).USDT || 0;
@@ -91,11 +92,12 @@ async function execute(bx, orders, px, day, minUsd = 10) {
         done.push(`🔴 Sold ${o.qty} ${o.symbol} (≈${usd(o.qty * (px[o.symbol] || 0))}) · ${o.why}${cap}`);
       } else {
         await bx.buyUsdt(pair(o.symbol), o.usdt, id);
+        if (o.symbol !== 'BTC') bought++;
         done.push(`🟢 Bought ${o.symbol} with ${usd(o.usdt)} · ${o.why}${cap}`);
       }
-    } catch (e) { return { done, failed: `${o.type} ${o.symbol}: ${e.message}` }; }
+    } catch (e) { return { done, bought, failed: `${o.type} ${o.symbol}: ${e.message}` }; }
   }
-  return { done };
+  return { done, bought };
 }
 
 // Stop-losses go on after the trades, sized to the coins actually held now.
@@ -139,7 +141,7 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
 
   // 1. your Telegram commands: /stop pauses everything, /resume restarts it (also after the circuit breaker), /status replies
   try {
-    const cmds = commands(await updates(st.offset || 0).then(u => { if (u.length) st.offset = u[u.length - 1].update_id + 1; return u; }), env.TG_CHAT);
+    const cmds = commands(await updates(st.offset || 0).then(u => { if (u.length) st.offset = u[u.length - 1].update_id + 1; return u; }), env.TG_CHAT, env.TG_OWNER);
     for (const c of cmds) {
       if (c === 'stop') { st.paused = 'you sent /stop'; await send(`${tag}\n⏸️ Paused by your /stop. No trades until you send /resume. Stop-losses already on Bybit stay in place.`).catch(() => {}); }
       if (c === 'resume') { st.paused = null; st.lastValue = null; await send(`${tag}\n▶️ Resumed. Trading restarts on the next run.`).catch(() => {}); }
@@ -156,17 +158,25 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
     // 2. the key itself: refuse a key that could withdraw, transfer or trade anything but spot (autotrade/guard.js)
     const bad = keyCheck(await bx.apiKeyInfo(), { mode, earn: cfg.earn !== false });
     if (bad) return halt(bad);
+    // 3. the core's direction, recomputed from Bybit's own prices: a faked scan can't flip Bitcoin in or out (live only:
+    // testnet prices often wander far from the real market)
+    if (mode === 'live') { const off = coreCheck(await bx.dailyCloses('BTCUSDT'), scan.market && scan.market.coreUp); if (off) return halt(off); }
+    st.buys = st.buys && st.buys.day === day ? st.buys : { day, n: 0 };
+    cfg.maxBuys = Math.max(0, (cfg.maxBuys ?? DEFAULTS.maxBuys) - st.buys.n); // the limit is per day, across all of the morning's runs
     const { bal, px, inst, stops, turnover, earn } = await gather(bx, scan, cfg);
     const earnOk = earn && !earn.error ? earn : null;
     const p = plan({ scan, bal, px, inst, stops, turnover, earn: earnOk, cfg, now });
     if (!p.ok) return halt(p.reason);
-    // 3. circuit breaker: a sudden fall in the managed value pauses the bot until you check and send /resume
-    const trip = tripCheck(st, p.value, cfg.maxDrop ?? DEFAULTS.maxDrop);
+    // 4. circuit breaker: a sudden fall in the account's value pauses the bot until you check and send /resume
+    // (the whole account, not just the capped amount the bot manages, so a loss above the cap can't hide; and coins the
+    // scan doesn't cover still count, so one dropping out of the top 100 isn't mistaken for a loss)
+    const trip = tripCheck(st, p.account, cfg.maxDrop ?? DEFAULTS.maxDrop);
     if (trip) { st.paused = 'circuit breaker'; return halt(trip); }
-    st.lastValue = p.value;
+    st.lastValue = p.account;
     log(`Plan: ${p.orders.length} order(s), ${p.stops.length} stop-loss change(s), ${p.earn.length} Earn move(s).`);
     const redeem = await moveEarn(bx, p.earn.filter(m => m.type === 'redeem'), earnOk && earnOk.product, day);
     const ex = await execute(bx, p.orders, px, day);
+    st.buys.n += ex.bought || 0;
     ex.done.push(...p.notes.map(n => `ℹ️ ${n}`));
     if (ex.failed) { await send(`${tag}\n${[...redeem, ...ex.done, `❌ Order failed: ${ex.failed}`].join('\n')}`).catch(() => {}); return halt('an order failed', true); }
     const done = [...redeem, ...ex.done, ...await placeStops(bx, p.stops, inst, day), ...await moveEarn(bx, p.earn.filter(m => m.type === 'stake'), earnOk && earnOk.product, day)];

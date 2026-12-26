@@ -4,7 +4,7 @@
 
 function telegram(env = process.env, fetchFn = fetch) {
   const t = env.TG_TOKEN, chat = env.TG_CHAT, on = !!(t && chat);
-  const api = (method, body) => fetchFn(`https://api.telegram.org/bot${t}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  const api = (method, body) => fetchFn(`https://api.telegram.org/bot${t}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) })
     .then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok || !j.ok) throw new Error('Telegram ' + (j.description || r.status)); return j.result; });
   return {
     on, chat,

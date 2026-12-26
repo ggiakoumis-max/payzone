@@ -7,7 +7,7 @@ const DEFAULTS = {
   scope: 'core+picks',  // 'core+picks' = Bitcoin core and coin picks (default) · 'core' = Bitcoin core only
   risk: 0.01,           // risk per pick (share of the managed value lost if the exit stop is hit)
   maxPicks: 8, maxWeight: 0.4,
-  maxBuys: 3,           // most new picks bought in one run (a flood of buy signals is treated as bad data)
+  maxBuys: 3,           // most new picks bought in one day (a flood of buy signals is treated as bad data)
   maxDrop: 0.3,         // circuit breaker: pause if the managed value fell more than this since the last run (guard.js)
   minTurnover: 2e6,     // a new pick needs at least $2m traded on Bybit in 24 hours (checked on Bybit, not taken from the scan)
   minCoins: 50,         // a scan with fewer coins than this is treated as broken
@@ -125,6 +125,8 @@ function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, earn = nu
   const notes = picksOn ? others.filter(s => !coins.has(s)).map(s => `${s} is in the account but not in today's scan: left alone (not sold, not counted)`) : [];
   const total = (bal.USDT || 0) + (earn && earn.bal || 0) + value('BTC') + pickCoins.reduce((a, s) => a + value(s), 0);
   const V = Math.min(total, cfg.capUsd);
+  // everything in the account that has a price, managed or not: what the circuit breaker watches
+  const account = (bal.USDT || 0) + (earn && earn.bal || 0) + Object.keys(bal).filter(s => s !== 'USDT' && px[s] > 0).reduce((a, s) => a + value(s), 0);
   if (!(V >= cfg.minUsd)) return refuse('nothing to trade: the account is empty');
 
   const P = picksOn ? planPicks(scan, bal, px, value, V, cfg, coins, turnover) : { sells: [], buys: [], stops: [], used: 0 };
@@ -144,7 +146,7 @@ function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, earn = nu
     .filter(w => w.trigger > 0 && !(stops[w.symbol] || []).some(h => Math.abs(+h.triggerPrice / w.trigger - 1) <= cfg.stopMove));
   const n = orders.length + earnMoves.length;
   return { ok: true, reason: n ? `${orders.length} order${orders.length === 1 ? '' : 's'}${earnMoves.length ? ', 1 Earn move' : ''}` : 'already in line with the model',
-    orders, stops: stopChanges, earn: earnMoves, notes, earnStage: scan.market.earn ? scan.market.earn.stage : null, value: V, coreUp: scan.market.coreUp };
+    orders, stops: stopChanges, earn: earnMoves, notes, earnStage: scan.market.earn ? scan.market.earn.stage : null, value: V, account, coreUp: scan.market.coreUp };
 }
 
 module.exports = { plan, DEFAULTS, safetyCheck, planCore, planEarn, applyLimits };

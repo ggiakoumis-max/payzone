@@ -3,7 +3,9 @@
 // 1. keyCheck   the Bybit key itself (from /v5/user/query-api). The bot refuses to trade with a key that could move money
 //               out or trade anything but spot: so even a stolen key, or a hacked bot, can't withdraw or transfer funds.
 // 2. tripCheck  circuit breaker: a sudden fall in the managed value since the last run pauses the bot until you resume it.
-// 3. telegram commands from YOUR chat only: /stop pauses all trading, /resume restarts it, /status replies with the state.
+// 3. coreCheck  Bitcoin's 150-day trend recomputed from Bybit's own daily prices: a faked scan can't flip the core.
+// 4. telegram commands from YOUR chat only: /stop pauses all trading; /resume and /status only from you yourself
+//               (in a group chat, anyone in it may /stop, which is always safe, but only you can /resume).
 'use strict';
 
 // Permissions the key may have. Anything else that is switched on (withdrawal, transfers, derivatives, options, convert,
@@ -16,7 +18,8 @@ function keyCheck(info, { mode, earn }) {
   if (+info.readOnly === 1) return 'the Bybit key is read-only, so it cannot place trades';
   const bad = [];
   for (const [group, list] of Object.entries(info.permissions)) {
-    const on = Array.isArray(list) ? list.filter(Boolean) : [];
+    // whatever shape Bybit sends (a list, a single word), anything switched on counts: never fail open
+    const on = (Array.isArray(list) ? list : list ? [list] : []).filter(Boolean).map(String);
     const ok = group === 'Earn' && !earn ? [] : (ALLOWED[group] || []);
     on.filter(p => !ok.includes(p)).forEach(p => bad.push(`${group}: ${p}`));
   }
@@ -30,6 +33,16 @@ function keyCheck(info, { mode, earn }) {
   return null;
 }
 
+// closes: Bybit's completed daily BTC closes, oldest first · coreUp: what the scan says. Within `tol` of the average
+// the two data sources can honestly disagree, so the scan is trusted there; further away they must agree.
+function coreCheck(closes, coreUp, tol = 0.01, n = 150) {
+  if (!Array.isArray(closes) || closes.length < n) return "couldn't confirm Bitcoin's trend from Bybit's own prices";
+  const last = closes[closes.length - 1], avg = closes.slice(-n).reduce((a, x) => a + x, 0) / n, gap = last / avg - 1;
+  if (!(last > 0 && avg > 0)) return "couldn't confirm Bitcoin's trend from Bybit's own prices";
+  if (Math.abs(gap) < tol || (gap > 0) === !!coreUp) return null;
+  return `the scan says Bitcoin is ${coreUp ? 'above' : 'below'} its 150-day average, but Bybit's own prices say ${gap > 0 ? 'above' : 'below'} (${(gap * 100).toFixed(1)}%). The scan may be wrong or tampered with`;
+}
+
 // state: { lastValue } from the previous run · value: managed value now · maxDrop: share that trips the breaker
 function tripCheck(state, value, maxDrop) {
   const last = state && state.lastValue;
@@ -39,14 +52,17 @@ function tripCheck(state, value, maxDrop) {
 }
 
 // Telegram updates → commands. Only messages from your own chat id count; anyone else is ignored.
-function commands(updates, chatId) {
+// owner: your own Telegram user id (TG_OWNER), only needed if TG_CHAT is a group
+function commands(updates, chatId, owner) {
   const out = [];
   for (const u of updates || []) {
     const m = u.message || u.edited_message; if (!m || !m.chat || String(m.chat.id) !== String(chatId)) continue;
     const c = String(m.text || '').trim().toLowerCase().split(/[\s@]/)[0];
-    if (c === '/stop' || c === '/resume' || c === '/status') out.push(c.slice(1));
+    const you = m.from && (String(m.from.id) === String(chatId) || (owner && String(m.from.id) === String(owner)));
+    if (c === '/stop') out.push('stop');
+    else if ((c === '/resume' || c === '/status') && you) out.push(c.slice(1));
   }
   return out;
 }
 
-module.exports = { keyCheck, tripCheck, commands, ALLOWED };
+module.exports = { keyCheck, tripCheck, coreCheck, commands, ALLOWED };

@@ -25,10 +25,12 @@ function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true, key = TRADE_
   const ok = result => ({ ok: true, json: async () => ({ retCode: 0, retMsg: 'OK', result }) });
   const err = msg => ({ ok: true, json: async () => ({ retCode: 10001, retMsg: msg, result: {} }) });
   state.fetch = async (url, opt) => {
-    const u = new URL(url), p = u.pathname, body = opt.body ? JSON.parse(opt.body) : null; state.calls.push({ p, body, headers: opt.headers });
+    const u = new URL(url), p = u.pathname, body = opt.body ? JSON.parse(opt.body) : null; state.calls.push({ p, body, headers: opt.headers, signal: opt.signal });
     if (p === '/v5/market/tickers') { const s = u.searchParams.get('symbol').replace('USDT', ''); return px[s] ? ok({ list: [{ lastPrice: String(px[s]), turnover24h: String((state.turnover || {})[s] ?? 5e7) }] }) : ok({ list: [] }); }
     if (p === '/v5/market/instruments-info') { const s = u.searchParams.get('symbol').replace('USDT', ''); const i = INST[s]; return ok({ list: i ? [{ status: 'Trading', lotSizeFilter: { basePrecision: String(i.basePrecision), minOrderQty: String(i.minQty), minOrderAmt: String(i.minAmt) }, priceFilter: { tickSize: '0.01' } }] : [] }); }
     if (p === '/v5/user/query-api') return ok(key);
+    if (p === '/v5/market/kline') { const c = state.klines || Array.from({ length: 200 }, (_, i) => 40000 + i * 50), t0 = Date.now() - (c.length + 1) * 864e5;
+      return ok({ list: c.map((x, i) => [String(t0 + i * 864e5), '0', '0', '0', String(x)]).reverse() }); }
     if (p === '/v5/account/wallet-balance') return ok({ list: [{ coin: Object.entries(state.bal).map(([coin, v]) => ({ coin, walletBalance: String(v), locked: String(lockedOf(coin)) })) }] });
     if (p === '/v5/order/realtime') return ok({ list: state.stops[u.searchParams.get('symbol')] || [] });
     if (p === '/v5/order/cancel-all') { state.stops[body.symbol] = []; return ok({}); }
@@ -127,7 +129,7 @@ function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true, key = TRADE_
   const run = async (scan, fx, env = {}, now = NOW, tgIn = []) => { fs.writeFileSync(file, JSON.stringify(scan)); const sent = [];
     const r = await main({ env: Object.assign({ AUTOTRADE: 'testnet', BYBIT_KEY: 'k', BYBIT_SECRET: 's', TG_CHAT: '42' }, env), fetchFn: fx.fetch, send: async t => sent.push(t),
       updates: async off => tgIn.filter(u => u.update_id >= off), now, scanFile: file, stateFile: fx.stateFile }); return { r, sent }; };
-  const msg = (id, text, chat = 42) => ({ update_id: id, message: { chat: { id: chat }, text } });
+  const msg = (id, text, chat = 42, from = chat) => ({ update_id: id, message: { chat: { id: chat }, from: { id: from }, text } });
 
   await test('off by default: nothing happens without AUTOTRADE', async () => {
     const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
@@ -156,6 +158,11 @@ function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true, key = TRADE_
     const c = await run(day3, fx, { AT_SCOPE: 'core+picks' }, NOW + 2 * 86400000);
     assert(c.r.done, c.r.reason); assert(c.sent[0].includes('Sold') && c.sent[0].includes('SOL'), c.sent[0]); assert(!(fx.bal.SOL > 1e-6), 'SOL should be sold');
   });
+  await test('circuit breaker: a held coin dropping out of the scan is not mistaken for a loss', async () => {
+    const fx = fakeBybit({ bal: { USDT: 1000, SOL: 10 }, px: { BTC: 50000, SOL: 100 } });
+    await run(scanOf({ coins: [{ sym: 'SOL', status: 'in', safety: 80 }] }), fx, { AT_SCOPE: 'core+picks' });
+    const b = await run(scanOf(), fx, { AT_SCOPE: 'core+picks' }); assert(b.r.done, b.r.reason);
+  });
   await test('coins the scan does not cover (a stablecoin, a reward token) are left alone and reported', async () => {
     const fx = fakeBybit({ bal: { USDT: 1000, USDC: 500 }, px: { BTC: 50000, USDC: 1 } });
     const { r, sent } = await run(scanOf(), fx, { AT_SCOPE: 'core+picks' });
@@ -181,7 +188,7 @@ function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true, key = TRADE_
     files.forEach(f => assert(up.includes('autotrade/' + f), 'server/update.sh does not install ' + f));
   });
   // ---- safety guards (autotrade/guard.js) ----
-  const { keyCheck, tripCheck, commands } = require('./guard');
+  const { keyCheck, tripCheck, coreCheck, commands } = require('./guard');
   const withPerm = (o, top = {}) => Object.assign({}, TRADE_KEY, top, { permissions: Object.assign({}, TRADE_KEY.permissions, o) });
   await test('key guard: refuses a key that can withdraw, transfer, trade derivatives or convert', () => {
     for (const k of [{ Wallet: ['Withdraw'] }, { Wallet: ['AccountTransfer'] }, { Wallet: ['SubMemberTransfer'] }, { ContractTrade: ['Order'] }, { Derivatives: ['DerivativesTrade'] }, { Options: ['OptionsTrade'] }, { Exchange: ['ExchangeHistory'] }, { NewThing: ['Anything'] }])
@@ -207,6 +214,8 @@ function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true, key = TRADE_
     const c = await run(scanOf(), fx2, {}, NOW, [msg(1, '/stop')]); assert(!c.r.done, 'still paused on the next run (the old /stop is not re-read)');
     const d = await run(scanOf(), fx2, {}, NOW, [msg(1, '/stop'), msg(2, '/resume')]); assert(d.r.done && fx2.bal.BTC > 0, 'resumed and traded');
     assert.deepStrictEqual(commands([msg(5, '/STATUS'), msg(6, 'hello'), msg(7, '/resume', 1)], '42'), ['status']);
+    // a group chat: anyone in it may /stop (always safe); only you (TG_OWNER) may /resume
+    assert.deepStrictEqual(commands([msg(8, '/stop', -100, 555), msg(9, '/resume', -100, 555), msg(10, '/resume', -100, 7)], '-100', '7'), ['stop', 'resume']);
   });
   await test('circuit breaker: a sudden fall in managed value pauses trading until /resume', async () => {
     assert(/fell 40%/.test(tripCheck({ lastValue: 1000 }, 600, 0.3))); assert.strictEqual(tripCheck({ lastValue: 1000 }, 800, 0.3), null);
@@ -234,6 +243,38 @@ function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true, key = TRADE_
     const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 100 } }); fx.turnover = { SOL: 150000 };
     const { r } = await run(scanOf({ picks: [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.1, safety: 85 }] }), fx, { AT_SCOPE: 'core+picks' });
     assert(r.done); assert(!r.plan.orders.some(o => o.symbol === 'SOL'), 'SOL has only $150k a day on Bybit');
+  });
+  await test('key guard never fails open: a permission sent as a single word (not a list) still counts', () => {
+    assert(/Wallet: Withdraw/.test(keyCheck(withPerm({ Wallet: 'Withdraw' }), { mode: 'testnet', earn: true }) || ''));
+  });
+  await test('circuit breaker watches the whole account, so a loss above the money cap cannot hide', async () => {
+    const fx = fakeBybit({ bal: { USDT: 10000 }, px: { BTC: 50000 } });
+    await run(scanOf(), fx, { AT_CAP_USD: '500' }); fx.bal.USDT /= 2; // half of the account gone; the capped $500 still looks fine
+    const b = await run(scanOf(), fx, { AT_CAP_USD: '500' }); assert(!b.r.done && /fell 4[5-9]%/.test(b.r.reason), b.r.reason);
+  });
+  await test('new-pick limit is per day: later runs the same morning cannot buy 3 more each time', async () => {
+    const many = ['A', 'B', 'C', 'D', 'E', 'G'].map(sym => ({ sym, type: 'buy', entry: 10, risk: 0.1, safety: 8.5 }));
+    const pxs = { BTC: 50000, A: 10, B: 10, C: 10, D: 10, E: 10, G: 10 };
+    const fx = fakeBybit({ bal: { USDT: 20000 }, px: pxs });
+    await run(scanOf({ picks: many }), fx, { AT_SCOPE: 'core+picks' });
+    const second = await run(scanOf({ picks: many }), fx, { AT_SCOPE: 'core+picks' });
+    const held = ['A', 'B', 'C', 'D', 'E', 'G'].filter(c => fx.bal[c] > 0).length;
+    assert.strictEqual(held, 3, 'only 3 picks bought across the whole morning, got ' + held); assert(second.r.done);
+    const nextDay = scanOf({ picks: many, top: { ranAt: new Date(NOW + 86400000).toISOString() } });
+    await run(nextDay, fx, { AT_SCOPE: 'core+picks' }, NOW + 86400000);
+    assert(['A', 'B', 'C', 'D', 'E', 'G'].filter(c => fx.bal[c] > 0).length > 3, 'a new day allows new picks');
+  });
+  await test('core check: a scan that disagrees with Bybit\'s own Bitcoin prices is refused (live)', async () => {
+    const up = Array.from({ length: 200 }, (_, i) => 40000 + i * 50), down = up.slice().reverse();
+    assert.strictEqual(coreCheck(up, true), null); assert(/tampered/.test(coreCheck(up, false)));
+    assert(/tampered/.test(coreCheck(down, true))); assert(/couldn't confirm/.test(coreCheck(up.slice(0, 50), true)));
+    const flat = Array.from({ length: 200 }, () => 50000); flat[199] = 50200; assert.strictEqual(coreCheck(flat, false), null, 'right at the average the sources may disagree');
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } }); fx.klines = down.map(c => c);
+    const { r } = await run(scanOf(), fx, { AUTOTRADE: 'live' }); assert(!r.done && /tampered/.test(r.reason), r.reason); assert(!fx.calls.some(c => c.p === '/v5/order/create'));
+  });
+  await test('every Bybit call has a time limit, so a stuck connection cannot freeze the bot', async () => {
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
+    await run(scanOf(), fx); assert(fx.calls.length && fx.calls.every(c => c.signal), 'missing timeout');
   });
   await test('a stop that repeats each morning goes to Telegram once a day, not every run', async () => {
     const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } });

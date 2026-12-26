@@ -17,9 +17,11 @@ Places the model's orders on Bybit spot after the daily scan. It runs on a small
 ## Safety rails
 - **Can't move money out.** Every run reads the key's permissions from Bybit and refuses to trade if it can withdraw,
   transfer, or trade anything but spot. In live mode the key must also be locked to the server's IP and come from a sub-account.
-- **Your off switch.** Telegram `/stop` pauses everything, `/resume` restarts it, `/status` replies. Only your own chat counts.
-- **Circuit breaker.** A fall of more than 30% in the managed value since the last run pauses the bot until you `/resume`.
-- **Tamper checks on the scan.** At most 3 new picks per run. Every new pick needs $2m+ traded on Bybit in 24 hours
+- **Your off switch.** Telegram `/stop` pauses everything, `/resume` restarts it, `/status` replies. Only your own chat counts, and only you can `/resume`.
+- **Bitcoin's trend double-checked (live).** The 150-day signal is recomputed from Bybit's own prices; if a faked scan disagrees, nothing trades.
+- **Circuit breaker.** A fall of more than 30% in the account's value since the last run pauses the bot until you `/resume`.
+- **Never hangs.** Every Bybit and Telegram call has a 20-second limit, and each run a 10-minute limit.
+- **Tamper checks on the scan.** At most 3 new picks per day. Every new pick needs $2m+ traded on Bybit in 24 hours
   (checked on Bybit, not taken from the scan), a price within 5% of the signal and a real stop-loss below today's price.
   A scan with too few coins or too many picks is refused.
 - **Pinned code.** The server runs only a version you approved by its fingerprint (`payzone-update`).

@@ -19,13 +19,16 @@ function client({ mode, key, secret, fetchFn = fetch, recvWindow = 10000, now = 
       if (!key || !secret) throw new Error('Bybit key or secret missing');
       Object.assign(headers, { 'X-BAPI-API-KEY': key, 'X-BAPI-TIMESTAMP': ts, 'X-BAPI-RECV-WINDOW': String(recvWindow), 'X-BAPI-SIGN': sign(ts + key + recvWindow + signed) });
     }
-    const r = await fetchFn(url, { method, headers, body });
+    const r = await fetchFn(url, { method, headers, body, signal: AbortSignal.timeout(20000) }); // never hang
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.retCode !== 0) { const e = new Error(`Bybit ${path}: ${j.retMsg || r.status} (${j.retCode ?? r.status})`); e.code = j.retCode; throw e; }
     return j.result;
   }
   return {
     mode, sign,
+    // completed daily closes, oldest first (Bybit returns newest first, including today's unfinished candle)
+    dailyCloses: async (symbol, limit = 200) => { const r = await call('GET', '/v5/market/kline', { category: 'spot', symbol, interval: 'D', limit }, false);
+      const now = Date.now(); return (r.list || []).filter(k => +k[0] + 864e5 <= now).map(k => +k[4]).reverse(); },
     // the key's own permissions and IP lock, checked by autotrade/guard.js before every run
     apiKeyInfo: () => call('GET', '/v5/user/query-api'),
     ticker: async symbol => { const r = await call('GET', '/v5/market/tickers', { category: 'spot', symbol }, false); const t = (r.list || [])[0]; return t ? +t.lastPrice : null; },
