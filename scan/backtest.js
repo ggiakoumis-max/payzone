@@ -16,6 +16,7 @@ const { earnStages } = require('../engine/earn');
 const { runAccount } = require('../engine/account');
 const { walkEarly, runExperiments } = require('./experiments');
 const { binanceFunding, fakeFunding, fundSeries } = require('./funding');
+const { liquidityData, fakeLiquidity, liqSeries } = require('./liquidity');
 const src = require('./sources');
 const ROOT = path.join(__dirname, '..'), OUT = process.env.BT_OUT || path.join(ROOT, 'site', 'data', 'robust.json');
 const STRAT = path.join(ROOT, 'site', 'data', 'strategy.json');
@@ -130,7 +131,13 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
   const pct = (arr, v) => arr.filter(x => x < v).length / Math.max(1, arr.length - 1);
   const s = runAccount(g1 - g0 + 1, {
     btcClose: i => { const b = btcAt(g0 + i); if (!b) return null; const ci = P.coreAsset ? coreIndex(M, P.coreAsset, cost) : null; return ci && isFinite(ci[g0 + i]) ? ci[g0 + i] : b.bc; },
-    coreUp: i => { const { bi, bc } = btcAt(g0 + i); if (P.coreRule === 'krownStochW') return !!(M.krownUp || (M.krownUp = krownCoreUp(btc)))[bi]; return isFinite(btc.sma150[bi]) && bc > btc.sma150[bi]; },
+    coreUp: i => { const { bi, bc } = btcAt(g0 + i); if (P.coreRule === 'krownStochW') return !!(M.krownUp || (M.krownUp = krownCoreUp(btc)))[bi];
+      const up = isFinite(btc.sma150[bi]) && bc > btc.sma150[bi]; if (!P.liqCore) return up;
+      // liquidity test: 'net' / 'stable' = the core also needs that liquidity rising; 'loose' = it may also hold Bitcoin above its 100-day while both rise
+      const L = M.liq, g = g0 + i, n = L.netUp[g], s = L.stableUp[g];
+      if (P.liqCore === 'net') return up && n !== false; if (P.liqCore === 'stable') return up && s !== false;
+      const a100 = (M.btcSma100 || (M.btcSma100 = btc.d.c.map((x, k) => { if (k < 99) return NaN; let t = 0; for (let j = k - 99; j <= k; j++) t += btc.d.c[j]; return t / 100; })))[bi];
+      return up || (n === true && s === true && bc > a100); },
     beforeExits: P.tp || P.pyr ? (st, i) => { if (P.tp) takeProfit(st, g0 + i, P, coins, cost); if (P.pyr) pyramid(st, g0 + i, P, coins, cost); } : null,
     // volatility test: share of the pot in Bitcoin = target yearly swing ÷ Bitcoin's 30-day swing (at most all of it)
     coreShare: P.volTarget ? i => { const b = btcAt(g0 + i); const v = b && M.btcVol30[b.bi]; return isFinite(v) && v > 0 ? Math.min(1, P.volTarget / v) : 1; } : null,
@@ -149,7 +156,9 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
       const fundOk = !(P.hot && M.f7 && isFinite(M.f7[g]) && M.f7[g] > P.hot); // no new picks while funding is overheated (funding test)
       // breadth test: share of the 50 most-traded coins above their own 200-day average; P.breadth = minimum share, P.breadthOnly = instead of Bitcoin's 200-day
       const bmin = P.breadth ?? RULES.breadthMin, breadthOk = !(bmin > 0) || (M.breadth[g] != null && M.breadth[g] >= bmin);
-      if (P.breadthOnly ? !breadthOk || !fundOk : !open || !fundOk || !breadthOk) return [];
+      // liquidity test: new picks only while that liquidity is rising (no data yet = allowed)
+      const lq = M.liq, liqOk = !P.liqGate || ((P.liqGate === 'stable' || lq.netUp[g] !== false) && (P.liqGate === 'net' || lq.stableUp[g] !== false));
+      if (P.breadthOnly ? !breadthOk || !fundOk || !liqOk : !open || !fundOk || !breadthOk || !liqOk) return [];
       const ms = [], vs = [];
       top100[g].forEach(ci => { const c = coins[ci], j = c.idx[g]; if (j >= 90) ms.push(c.d.c[j] / c.d.c[j - 90] - 1); if (j >= 0 && isFinite(c.sma[j])) vs.push(c.d.c[j] / c.sma[j] - 1); });
       return cand.filter(x => top50[g].has(x.ci)).map(x => { const c = coins[x.ci], j = c.idx[g];
@@ -311,6 +320,7 @@ function summary(eq, closed, g0) {
   if (process.env.BT_FAKE) log('Made-up market:', raw.length, 'coins');
   const M = prepare(raw);
   const FUND = process.env.BT_FAKE ? fakeFunding(M.btc) : await binanceFunding(); M.f7 = fundSeries(M, FUND);
+  M.liq = liqSeries(M, process.env.BT_FAKE ? fakeLiquidity(M.btc) : await liquidityData()); // liquidity test
   const end = iso(M.lastG), now = new Date(M.lastG * DAY);
   log(`${M.coins.length} coins (${M.coins.filter(c => c.delisted).length} delisted), up to ${end}. Running the tests…`);
 
@@ -349,7 +359,7 @@ function summary(eq, closed, g0) {
     sizing.push({ risk, maxPicks, v11: risk === V11.risk && maxPicks === V11.maxPicks, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd }); }));
 
   // the experiments (scan/experiments.js): ideas tested against v1.1 every month
-  const { gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown, breadth, volCore, pyramid: pyr, ethbtc, reclaim, dca } = runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND });
+  const { gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown, breadth, volCore, pyramid: pyr, ethbtc, reclaim, dca, liquidity } = runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND });
 
   let ref = null; try { const s = JSON.parse(fs.readFileSync(STRAT, 'utf8')); const row = l => s.rows.find(r => r.label.startsWith(l));
     ref = { v11: { s2019: row('Pay Zone v1.1')?.s2019?.[0], s2022: row('Pay Zone v1.1')?.s2022?.[0] }, core: { s2019: row('Bitcoin core')?.s2019?.[0], s2022: row('Bitcoin core')?.s2022?.[0] } }; } catch (e) {}
@@ -360,7 +370,7 @@ function summary(eq, closed, g0) {
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },
-    gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown, breadth, volCore, pyramid: pyr, ethbtc, reclaim, dca, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
+    gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown, breadth, volCore, pyramid: pyr, ethbtc, reclaim, dca, liquidity, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
     verdict: { picksWon, fullYears: fullYears.length, beatBoth, cells: cells.length,
       tunedBeatV11: wf.tuned.b > wf.v11.b, v11BeatCoreB: wf.v11.b > wf.core.b }
   };
@@ -369,7 +379,7 @@ function summary(eq, closed, g0) {
   log(`Done in ${out.seconds}s.`);
   gate.forEach(r => log(`Gate ${r.gate} at ${r.risk * 100}% risk: from 2019 $${r.s2019.final} (worst ${Math.round(r.s2019.dd * 100)}%), from 2022 $${r.s2022.final} (worst ${Math.round(r.s2022.dd * 100)}%); bought under the 200-day: ${r.s2019.under.trades} trades, win ${r.s2019.under.win}, avg ${r.s2019.under.avg}, $${r.s2019.under.dollars}`));
   tilt.forEach(r => log(`Sizing by strength, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`));
-  [['Breadth', breadth], ['Volatility core', volCore], ['Pyramiding', pyr], ['ETH/BTC', ethbtc], ['Reclaim', reclaim]].forEach(([n, rows]) => rows.forEach(r => log(`${n}, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`)));
+  [['Breadth', breadth], ['Volatility core', volCore], ['Pyramiding', pyr], ['ETH/BTC', ethbtc], ['Reclaim', reclaim], ['Liquidity', liquidity.rows]].forEach(([n, rows]) => rows.forEach(r => log(`${n}, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`)));
   krown.forEach(r => log(`Krown, ${r.set}, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`));
   earn.runs.forEach(r => log(`Earn, ${r.label}: with picks $${r.s2019} / $${r.s2022}, core only $${r.core2019} / $${r.core22}`));
   log(`Earn recall: cash out of Earn 2+ days before ${earn.ready2days} of ${earn.buys} core buys since 2019 (1+ day: ${earn.ready1day})`);

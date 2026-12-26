@@ -14,6 +14,7 @@
 //   pyramid    Turtle-style adds to winning picks every 1-2 ATR
 //   ethbtc     the core holds ETH instead of BTC while ETH/BTC is above its average (James Fickel's view, systematic)
 //   reclaim    Cred's deviation-and-reclaim entry for picks, alone and added to the breakout
+//   liquidity  US net liquidity (Fed balance sheet − Treasury account − reverse repo) and stablecoin supply, as a gate for picks and the core
 //   dca        buying Bitcoin in 12 monthly parts and holding (Saylor / CZ style), for comparison only
 //   krown      Eric Krown's early Bitcoin buy (weekly stochastic RSI cross up) with the picks, at the bot's and the plan's settings
 //   earn       the Earn recall rule: interest given up vs cash ready for the 150-day buy (Bybit can take 48 hours to redeem)
@@ -184,7 +185,16 @@ function runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND 
     const bi = B.ff[gEnd]; return { final: Math.round(btc * B.d.c[bi]), dd: rd(dd, 3) }; };
   const d19 = dcaRun(S19), d22 = dcaRun(S22), dca = { s2019: d19.final, dd2019: d19.dd, s2022: d22.final, dd2022: d22.dd };
 
-  return { gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown, breadth, volCore, pyramid: pyramidT, ethbtc, reclaim, dca };
+  // liquidity: picks or the core only while money is expanding (net liquidity over 13 weeks, stablecoins over 30 days)
+  const LQ = [[NOW, {}], ['Picks only while net liquidity rises', { liqGate: 'net' }], ['Picks only while stablecoin supply rises', { liqGate: 'stable' }],
+    ['Picks only while both rise', { liqGate: 'both' }], ['Core also needs net liquidity rising', { liqCore: 'net' }], ['Core also needs stablecoins rising', { liqCore: 'stable' }],
+    ['Core may buy early (above 100-day) while both rise', { liqCore: 'loose' }]];
+  const flips = a => { let n = 0, p = null; for (let g = gOf(S19) - G0; g < a.length; g++) { if (a[g] == null) continue; if (p != null && a[g] !== p) n++; p = a[g]; } return n; };
+  const upShare = a => { let n = 0, u = 0; for (let g = gOf(S19) - G0; g < a.length; g++) if (a[g] != null) { n++; if (a[g]) u++; } return n ? rd(u / n, 3) : null; };
+  const liquidity = { rows: LQ.map(([l, o]) => { const r = row3(l, o), P = Object.assign({}, V11, BOT, o); return o.liqCore ? Object.assign(r, { core2019: run(P, S19, end, false).final, core2022: run(P, S22, end, false).final }) : r; }),
+    netFlips: flips(M.liq.netUp), stableFlips: flips(M.liq.stableUp), netUpShare: upShare(M.liq.netUp), stableUpShare: upShare(M.liq.stableUp) };
+
+  return { gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown, breadth, volCore, pyramid: pyramidT, ethbtc, reclaim, dca, liquidity };
 }
 
 module.exports = { walkEarly, runExperiments };
