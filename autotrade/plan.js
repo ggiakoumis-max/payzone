@@ -1,0 +1,132 @@
+// Pay Zone auto-trader: the plan. A pure function with no network access. Given today's scan and the Bybit balances,
+// it works out the orders that bring the account in line with the model. It compares holdings with the target,
+// so running it twice gives no new orders and a repeat run can't double-trade.
+'use strict';
+
+const DEFAULTS = {
+  scope: 'core+picks',  // 'core+picks' = Bitcoin core and coin picks (default) · 'core' = Bitcoin core only
+  risk: 0.01,           // risk per pick (share of the managed value lost if the exit stop is hit)
+  maxPicks: 8, maxWeight: 0.4,
+  maxOrderUsd: 5000,    // largest single order
+  capUsd: Infinity,     // most money the bot may manage
+  maxLateMin: 180,      // refuse to trade later than this after the 00:05 UTC close (late trades cost ~30% in testing)
+  minUsd: 10,           // ignore anything smaller (dust)
+  driftPct: 0.05,       // only rebalance the core when it is this far from target
+  priceTol: 0.05,       // Bybit price must be within this of the scan's price, or the data is treated as wrong
+  stopMove: 0.005,      // move a resting stop-loss only when it is this far from where it should be
+  earn: true,           // park waiting USDT in Bybit Earn (Flexible Savings) by the Earn recall rule in engine/earn.js
+  rules: 'Pay Zone v1.3' // the model version this auto-trader was built and tested for
+};
+
+const isHeld = c => c && (c.status === 'in' || c.status === 'buy');
+
+// 1. Refuse to trade on stale, late or inconsistent data. Returns a reason, or null when it is safe.
+function safetyCheck(scan, px, cfg, now) {
+  if (!scan || !scan.market) return 'no scan data';
+  if (cfg.rules && scan.rules !== cfg.rules) return `the scan uses "${scan.rules}" but the auto-trader is set for "${cfg.rules}"`;
+  const d = new Date(now), close = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 5);
+  if (!(Date.parse(scan.ranAt) >= close)) return "today's scan hasn't run yet";
+  if ((now - close) / 60000 > cfg.maxLateMin) return `too late: more than ${cfg.maxLateMin} minutes after the daily close`;
+  const M = scan.market;
+  if (typeof M.coreUp !== 'boolean' || !(M.btcPx > 0)) return 'Bitcoin data is missing from the scan';
+  if (!(px.BTC > 0) || Math.abs(px.BTC / M.btcPx - 1) > cfg.priceTol) return `Bybit's Bitcoin price (${px.BTC}) is more than ${cfg.priceTol * 100}% from the scan's (${M.btcPx})`;
+  return null;
+}
+
+// 2. Picks (only with scope core+picks): sell what the model has exited, keep what it holds, buy fresh signals.
+function planPicks(scan, bal, px, value, V, cfg) {
+  const coins = new Map((scan.coins || []).map(c => [c.sym, c]));
+  const held = Object.keys(bal).filter(s => s !== 'USDT' && s !== 'BTC' && px[s] > 0 && value(s) >= cfg.minUsd);
+  const sells = [], buys = [], stops = [];
+  let used = 0;
+  held.forEach(s => {
+    const c = coins.get(s);
+    if (!isHeld(c)) { sells.push({ type: 'sell', symbol: s, qty: bal[s], why: c ? `Pay Zone has exited ${s}` : `${s} is not in today's scan` }); return; }
+    used += value(s);
+    if (c.safety > 0) stops.push({ symbol: s, trigger: c.safety });
+  });
+  if (scan.market.btcUp && scan.market.breadthOk !== false) { // new picks need Bitcoin above its 200-day and enough breadth
+    const slots = cfg.maxPicks - held.filter(s => isHeld(coins.get(s))).length;
+    const fresh = (scan.picks || []).filter(k => k.type === 'buy' && px[k.sym] > 0 && value(k.sym) < cfg.minUsd);
+    fresh.slice(0, Math.max(0, slots)).forEach(k => {
+      if (Math.abs(px[k.sym] / k.entry - 1) > cfg.priceTol) return; // moved too far since the signal
+      const usd = Math.min(cfg.maxWeight, (k.size >= 0 ? k.size : 1) * cfg.risk / k.risk) * V; // size: strength multiplier from the scan (tilt rule)
+      if (usd < cfg.minUsd || used + usd > V) return;
+      used += usd;
+      buys.push({ type: 'buy', symbol: k.sym, usdt: usd, why: `new Pay Zone pick ${k.sym}` });
+      stops.push({ symbol: k.sym, trigger: k.safety });
+    });
+  }
+  return { sells, buys, stops, used };
+}
+
+// 3. Bitcoin core: Bitcoin while it is above its 150-day average, USDT below. Returns a sell or buy, or null.
+function planCore(coreUp, btcNow, target, V, cfg, px, bal) {
+  const want = coreUp ? target : 0, diff = want - btcNow, drift = Math.max(cfg.minUsd, cfg.driftPct * V);
+  if (diff < -drift) return { type: 'sell', symbol: 'BTC', qty: Math.min(bal.BTC || 0, -diff / px.BTC), why: coreUp ? 'free cash for picks' : 'Bitcoin closed below its 150-day average: core to USDT' };
+  if (diff > drift) return { type: 'buy', symbol: 'BTC', usdt: diff, why: 'Bitcoin is above its 150-day average: core into Bitcoin' };
+  return null;
+}
+
+// 4. Earn: move waiting USDT into or out of Bybit Flexible Savings so the share in Earn matches the recall rule.
+// usdtLeft: free USDT after today's trades · short: buys that couldn't be paid for today (redeemed for the next run).
+// A missing stage counts as "all out": the safe side is cash ready to buy.
+function planEarn(stage, earn, usdtLeft, short, V, cfg) {
+  if (!cfg.earn || !earn || !earn.product) return [];
+  const E = earn.bal || 0, share = stage && stage.share > 0 ? stage.share : 0, why = stage ? stage.why : 'no Earn reading in the scan: cash kept ready';
+  let target = share * (usdtLeft + E);
+  if (short > 0) target = Math.min(target, Math.max(0, E - short));
+  const diff = target - E, drift = Math.max(cfg.minUsd, cfg.driftPct * V), f = 10 ** earn.product.precision;
+  const down = v => Math.floor(v * f + 1e-6) / f;
+  if (diff > drift) { const u = down(Math.min(diff, usdtLeft, earn.product.max - E)); return u >= Math.max(cfg.minUsd, earn.product.min) ? [{ type: 'stake', usdt: u, why }] : []; }
+  if (diff < -drift) { const u = down(Math.min(-diff, E)); return u >= cfg.minUsd ? [{ type: 'redeem', usdt: u, why: short > 0 ? 'cash needed for today\'s buys' : why }] : []; }
+  return [];
+}
+
+// 5. Exchange limits: round quantities down to the coin's step, cap each order, drop dust.
+function applyLimits(o, inst, px, cfg) {
+  const i = inst[o.symbol] || {}, step = i.basePrecision > 0 ? i.basePrecision : 1e-8;
+  const down = q => +(Math.floor(q / step + 1e-9) * step).toFixed(10);
+  if (o.type === 'sell') {
+    let q = down(o.qty);
+    if (q * px[o.symbol] > cfg.maxOrderUsd) { q = down(cfg.maxOrderUsd / px[o.symbol]); o.capped = true; }
+    return q > 0 && q >= (i.minQty || 0) && q * px[o.symbol] >= Math.max(cfg.minUsd, i.minAmt || 0) ? Object.assign(o, { qty: q }) : null;
+  }
+  let u = Math.floor(o.usdt * 100 + 1e-6) / 100; // whole cents, never rounded up
+  if (u > cfg.maxOrderUsd) { u = cfg.maxOrderUsd; o.capped = true; }
+  return u >= Math.max(cfg.minUsd, i.minAmt || 0) ? Object.assign(o, { usdt: u }) : null;
+}
+
+// scan: site/data/scan.json · bal: { USDT, BTC, ... } · px: live Bybit prices by coin · inst: Bybit lot rules by coin
+// stops: resting stop-losses by coin [{ triggerPrice }] · earn: { bal, product } of USDT Flexible Savings (optional)
+// cfg: overrides of DEFAULTS · now: time in ms
+function plan({ scan, bal, px, inst = {}, stops = {}, earn = null, cfg: overrides = {}, now = Date.now() }) {
+  const cfg = Object.assign({}, DEFAULTS, overrides);
+  const refuse = reason => ({ ok: false, reason, orders: [], stops: [] });
+  const bad = safetyCheck(scan, px, cfg, now); if (bad) return refuse(bad);
+
+  const value = s => (bal[s] || 0) * (px[s] || 0);
+  const picksOn = /picks/.test(cfg.scope);
+  const pickCoins = picksOn ? Object.keys(bal).filter(s => s !== 'USDT' && s !== 'BTC' && px[s] > 0) : [];
+  const total = (bal.USDT || 0) + (earn && earn.bal || 0) + value('BTC') + pickCoins.reduce((a, s) => a + value(s), 0);
+  const V = Math.min(total, cfg.capUsd);
+  if (!(V >= cfg.minUsd)) return refuse('nothing to trade: the account is empty');
+
+  const P = picksOn ? planPicks(scan, bal, px, value, V, cfg) : { sells: [], buys: [], stops: [], used: 0 };
+  const core = planCore(scan.market.coreUp, value('BTC'), Math.max(0, V - P.used), V, cfg, px, bal);
+
+  // sells first, then buys paid from USDT plus the sale proceeds
+  const sells = [...(core && core.type === 'sell' ? [core] : []), ...P.sells];
+  let usdt = Math.min((bal.USDT || 0) + sells.reduce((a, o) => a + o.qty * (px[o.symbol] || 0), 0), V);
+  const wanted = [...P.buys, ...(core && core.type === 'buy' ? [core] : [])], need = wanted.reduce((a, o) => a + o.usdt, 0);
+  const buys = wanted.map(o => { const u = Math.min(o.usdt, usdt); usdt -= u; return Object.assign(o, { usdt: u }); });
+  const earnMoves = planEarn(scan.market.earn, earn, usdt, need - buys.reduce((a, o) => a + o.usdt, 0), V, cfg);
+
+  const orders = [...sells, ...buys].map(o => applyLimits(o, inst, px, cfg)).filter(Boolean);
+  const stopChanges = P.stops.filter(w => !(stops[w.symbol] || []).some(h => Math.abs(+h.triggerPrice / w.trigger - 1) <= cfg.stopMove));
+  const n = orders.length + earnMoves.length;
+  return { ok: true, reason: n ? `${orders.length} order${orders.length === 1 ? '' : 's'}${earnMoves.length ? ', 1 Earn move' : ''}` : 'already in line with the model',
+    orders, stops: stopChanges, earn: earnMoves, earnStage: scan.market.earn ? scan.market.earn.stage : null, value: V, coreUp: scan.market.coreUp };
+}
+
+module.exports = { plan, DEFAULTS, safetyCheck, planCore, planEarn, applyLimits };

@@ -1,0 +1,208 @@
+// Tests for the auto-trader, against a pretend Bybit (no internet, no keys, no real orders).
+//   node autotrade/test.js
+'use strict';
+const assert = require('assert');
+const crypto = require('crypto');
+const { client } = require('./bybit');
+const { plan } = require('./plan');
+const { main } = require('./run');
+
+let pass = 0, fail = 0;
+const test = async (name, fn) => { try { await fn(); pass++; console.log('  ok  ', name); } catch (e) { fail++; console.log('  FAIL', name, '\n      ', e.message); } };
+
+const NOW = Date.UTC(2026, 11, 23, 0, 20);              // 10:20 am Brisbane, 15 minutes after the daily close
+const scanOf = (o = {}) => Object.assign({ rules: 'Pay Zone v1.3', ranAt: new Date(NOW - 5 * 60000).toISOString(),
+  market: Object.assign({ coreUp: true, btcUp: true, btcPx: 50000 }, o.market || {}), picks: o.picks || [], coins: o.coins || [] }, o.top || {});
+const INST = { BTC: { basePrecision: 0.000001, minQty: 0.000048, minAmt: 1 }, SOL: { basePrecision: 0.001, minQty: 0.01, minAmt: 1 }, ETH: { basePrecision: 0.0001, minQty: 0.0001, minAmt: 1 } };
+
+// A pretend Bybit: keeps balances, fills market orders at the ticker price, refuses repeated order ids.
+function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true }) {
+  const state = { bal: Object.assign({}, bal), earn, ids: new Set(), stops: {}, calls: [] };
+  const ok = result => ({ ok: true, json: async () => ({ retCode: 0, retMsg: 'OK', result }) });
+  const err = msg => ({ ok: true, json: async () => ({ retCode: 10001, retMsg: msg, result: {} }) });
+  state.fetch = async (url, opt) => {
+    const u = new URL(url), p = u.pathname, body = opt.body ? JSON.parse(opt.body) : null; state.calls.push({ p, body, headers: opt.headers });
+    if (p === '/v5/market/tickers') { const s = u.searchParams.get('symbol').replace('USDT', ''); return px[s] ? ok({ list: [{ lastPrice: String(px[s]) }] }) : ok({ list: [] }); }
+    if (p === '/v5/market/instruments-info') { const s = u.searchParams.get('symbol').replace('USDT', ''); const i = INST[s]; return ok({ list: i ? [{ status: 'Trading', lotSizeFilter: { basePrecision: String(i.basePrecision), minOrderQty: String(i.minQty), minOrderAmt: String(i.minAmt) }, priceFilter: { tickSize: '0.01' } }] : [] }); }
+    if (p === '/v5/account/wallet-balance') return ok({ list: [{ coin: Object.entries(state.bal).map(([coin, v]) => ({ coin, walletBalance: String(v), locked: '0' })) }] });
+    if (p === '/v5/order/realtime') return ok({ list: state.stops[u.searchParams.get('symbol')] || [] });
+    if (p === '/v5/order/cancel-all') { state.stops[body.symbol] = []; return ok({}); }
+    if (p === '/v5/earn/product') return earnOn ? ok({ list: [{ productId: '428', coin: 'USDT', status: 'Available', minStakeAmount: '1', maxStakeAmount: '1000000', precision: '4', estimateApr: '4%' }] }) : err('earn unavailable');
+    if (p === '/v5/earn/position') return earnOn ? ok({ list: state.earn ? [{ coin: 'USDT', productId: '428', amount: String(state.earn) }] : [] }) : err('API key has no Earn permission');
+    if (p === '/v5/earn/place-order') {
+      if (state.ids.has(body.orderLinkId)) return err('Duplicate orderLinkId'); state.ids.add(body.orderLinkId); const a = +body.amount;
+      if (body.orderType === 'Stake') { assert(a <= state.bal.USDT + 1e-6, 'staked more USDT than held'); state.bal.USDT -= a; state.earn = (state.earn || 0) + a; }
+      else { assert(a <= (state.earn || 0) + 1e-6, 'redeemed more than in Earn'); state.earn -= a; state.redeeming = (state.redeeming || 0) + a; } // arrives later, like Bybit
+      return ok({ orderId: 'e' });
+    }
+    if (p === '/v5/order/create') {
+      if (fail && fail(body)) return err('Insufficient balance');
+      if (state.ids.has(body.orderLinkId)) return err('Duplicate orderLinkId'); state.ids.add(body.orderLinkId);
+      const s = body.symbol.replace('USDT', '');
+      if (body.orderFilter === 'tpslOrder') { (state.stops[body.symbol] = state.stops[body.symbol] || []).push({ triggerPrice: body.triggerPrice, qty: body.qty }); return ok({ orderId: 'x' }); }
+      if (body.side === 'Buy') { const u2 = +body.qty; assert(u2 <= state.bal.USDT + 1e-6, 'bought with more USDT than held'); state.bal.USDT -= u2; state.bal[s] = (state.bal[s] || 0) + u2 * 0.999 / px[s]; }
+      else { const q = +body.qty; assert(q <= (state.bal[s] || 0) + 1e-9, 'sold more than held'); state.bal[s] -= q; state.bal.USDT = (state.bal.USDT || 0) + q * px[s] * 0.999; }
+      return ok({ orderId: 'x' });
+    }
+    return err('unknown endpoint ' + p);
+  };
+  return state;
+}
+
+(async () => {
+  console.log('Pay Zone auto-trader tests');
+
+  await test('signing matches Bybit v5: HMAC-SHA256 of timestamp + key + recvWindow + body', async () => {
+    const fx = fakeBybit({ bal: { USDT: 100 }, px: { BTC: 50000 } });
+    const bx = client({ mode: 'testnet', key: 'K', secret: 'S', fetchFn: fx.fetch, now: () => 1700000000000 });
+    await bx.buyUsdt('BTCUSDT', 50, 'id1');
+    const c = fx.calls.at(-1), want = crypto.createHmac('sha256', 'S').update('1700000000000' + 'K' + '10000' + JSON.stringify(c.body)).digest('hex');
+    assert.strictEqual(c.headers['X-BAPI-SIGN'], want); assert.strictEqual(c.headers['X-BAPI-API-KEY'], 'K');
+  });
+  await test('testnet and live go to different hosts', async () => {
+    const seen = []; const f = async url => { seen.push(new URL(url).host); return { ok: true, json: async () => ({ retCode: 0, result: { list: [{ lastPrice: '1' }] } }) }; };
+    await client({ mode: 'testnet', fetchFn: f }).ticker('BTCUSDT'); await client({ mode: 'live', fetchFn: f }).ticker('BTCUSDT');
+    assert.deepStrictEqual(seen, ['api-testnet.bybit.com', 'api.bybit.com']);
+  });
+
+  await test('core: Bitcoin above its 150-day average and all in USDT → buy Bitcoin with it', () => {
+    const p = plan({ scan: scanOf(), bal: { USDT: 2000 }, px: { BTC: 50000 }, inst: INST, now: NOW });
+    assert(p.ok); assert.strictEqual(p.orders.length, 1); assert.strictEqual(p.orders[0].type, 'buy'); assert.strictEqual(p.orders[0].symbol, 'BTC'); assert.strictEqual(p.orders[0].usdt, 2000);
+  });
+  await test('core: Bitcoin below its 150-day average → sell all the Bitcoin, rounded down to the lot step', () => {
+    const p = plan({ scan: scanOf({ market: { coreUp: false } }), bal: { BTC: 0.0412345678, USDT: 3 }, px: { BTC: 50000 }, inst: INST, now: NOW });
+    assert.strictEqual(p.orders.length, 1); assert.strictEqual(p.orders[0].type, 'sell'); assert.strictEqual(p.orders[0].qty, 0.041234);
+  });
+  await test('core: already in line → no orders (a second run never double-trades)', () => {
+    const p = plan({ scan: scanOf(), bal: { BTC: 0.04, USDT: 5 }, px: { BTC: 50000 }, inst: INST, now: NOW });
+    assert(p.ok); assert.strictEqual(p.orders.length, 0);
+  });
+  await test('safety: refuses if today\'s scan has not run', () => {
+    const p = plan({ scan: scanOf({ top: { ranAt: new Date(NOW - 86400000).toISOString() } }), bal: { USDT: 2000 }, px: { BTC: 50000 }, now: NOW });
+    assert(!p.ok && /hasn't run/.test(p.reason));
+  });
+  await test('safety: refuses to trade late (more than 3 hours after the close)', () => {
+    const late = NOW + 4 * 3600000;
+    const p = plan({ scan: scanOf({ top: { ranAt: new Date(NOW).toISOString() } }), bal: { USDT: 2000 }, px: { BTC: 50000 }, now: late });
+    assert(!p.ok && /too late/.test(p.reason));
+  });
+  await test('safety: refuses when Bybit\'s price and the scan disagree by more than 5%', () => {
+    const p = plan({ scan: scanOf(), bal: { USDT: 2000 }, px: { BTC: 60000 }, now: NOW });
+    assert(!p.ok && /more than 5%/.test(p.reason));
+  });
+  await test('safety: refuses a scan from a different rules version (new strategies need a fresh check)', () => {
+    const p = plan({ scan: scanOf({ top: { rules: 'Pay Zone v2' } }), bal: { USDT: 2000 }, px: { BTC: 50000 }, now: NOW });
+    assert(!p.ok && /set for/.test(p.reason));
+  });
+  await test('limits: cap on managed money and on each order', () => {
+    const p = plan({ scan: scanOf(), bal: { USDT: 20000 }, px: { BTC: 50000 }, inst: INST, now: NOW, cfg: { capUsd: 3000, maxOrderUsd: 1000 } });
+    assert.strictEqual(p.orders[0].usdt, 1000); assert(p.orders[0].capped);
+  });
+  await test('picks: buy a fresh pick sized to 1% risk, with a stop-loss, and the rest into the core', () => {
+    const scan = scanOf({ picks: [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.1, safety: 85 }] });
+    const p = plan({ scan, bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 101 }, inst: INST, now: NOW, cfg: { scope: 'core+picks' } });
+    const sol = p.orders.find(o => o.symbol === 'SOL'), btc = p.orders.find(o => o.symbol === 'BTC');
+    assert.strictEqual(sol.usdt, 200); assert.strictEqual(btc.usdt, 1800); assert.deepStrictEqual(p.stops, [{ symbol: 'SOL', trigger: 85 }]);
+  });
+  await test('picks: sell a coin the model has exited; no new picks while Bitcoin is below its 200-day', () => {
+    const scan = scanOf({ market: { btcUp: false }, coins: [{ sym: 'ETH', status: 'sell' }], picks: [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.1, safety: 85 }] });
+    const p = plan({ scan, bal: { USDT: 10, BTC: 0.03, ETH: 0.2 }, px: { BTC: 50000, ETH: 3000, SOL: 100 }, inst: INST, now: NOW, cfg: { scope: 'core+picks' } });
+    assert(p.orders.some(o => o.type === 'sell' && o.symbol === 'ETH')); assert(!p.orders.some(o => o.symbol === 'SOL'));
+  });
+  await test('core only (AT_SCOPE=core): pick coins in the account are left alone', () => {
+    const p = plan({ scan: scanOf({ coins: [{ sym: 'ETH', status: 'sell' }] }), bal: { BTC: 0.04, ETH: 1 }, px: { BTC: 50000, ETH: 3000 }, inst: INST, now: NOW, cfg: { scope: 'core' } });
+    assert.strictEqual(p.orders.length, 0);
+  });
+  await test('default scope is core+picks: an exited pick in the account is sold', () => { assert.strictEqual(require('./plan').DEFAULTS.scope, 'core+picks'); const p = plan({ scan: scanOf({ coins: [{ sym: 'ETH', status: 'sell' }] }), bal: { BTC: 0.04, ETH: 1 }, px: { BTC: 50000, ETH: 3000 }, inst: INST, now: NOW }); assert.ok(p.orders.some(o => o.symbol === 'ETH' && o.type === 'sell'), JSON.stringify(p.orders)); });
+
+  // end to end, against the pretend Bybit
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const file = path.join(os.tmpdir(), 'pz-autotrade-scan.json');
+  const run = async (scan, fx, env = {}, now = NOW) => { fs.writeFileSync(file, JSON.stringify(scan)); const sent = [];
+    const r = await main({ env: Object.assign({ AUTOTRADE: 'testnet', BYBIT_KEY: 'k', BYBIT_SECRET: 's' }, env), fetchFn: fx.fetch, send: async t => sent.push(t), now, scanFile: file }); return { r, sent }; };
+
+  await test('off by default: nothing happens without AUTOTRADE', async () => {
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
+    const { r } = await run(scanOf(), fx, { AUTOTRADE: '' }); assert.strictEqual(r.reason, 'off'); assert.strictEqual(fx.calls.length, 0);
+  });
+  await test('end to end: buys Bitcoin, reports to Telegram, and a second run does nothing', async () => {
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
+    const a = await run(scanOf(), fx); assert(a.r.done && a.r.actions === 1); assert(/TESTNET/.test(a.sent[0]) && /Bought BTC/.test(a.sent[0]));
+    const b = await run(scanOf(), fx); assert(b.r.done && b.r.actions === 0);
+  });
+  await test('end to end: picks with a stop-loss placed on the coins actually bought', async () => {
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 100 } });
+    const scan = scanOf({ picks: [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.1, safety: 85 }] });
+    const { r, sent } = await run(scan, fx, { AT_SCOPE: 'core+picks' });
+    assert(r.done); assert(/Stop-loss for SOL at \$85/.test(sent[0])); assert.strictEqual(fx.stops.SOLUSDT.length, 1); assert(+fx.stops.SOLUSDT[0].qty > 0);
+  });
+  await test('a failed order stops everything and alerts', async () => {
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 }, fail: b => b.side === 'Buy' });
+    const { r, sent } = await run(scanOf(), fx); process.exitCode = 0;
+    assert(!r.done && /order failed/.test(r.reason)); assert(sent.some(t => /Order failed/.test(t)));
+  });
+  await test('the public log never shows amounts', async () => {
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } }); const lines = [], orig = console.log;
+    console.log = (...a) => lines.push(a.join(' ')); try { await run(scanOf(), fx); } finally { console.log = orig; }
+    assert(!lines.some(l => /\$\d|2000|USDT \d/.test(l)), 'log shows an amount: ' + lines.join(' | '));
+  });
+
+  await test('sizing by strength: a pick with size 1.5 gets 1.5x the money', () => {
+    const scan = scanOf({ picks: [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.1, safety: 85, size: 1.5 }] });
+    const p = plan({ scan, bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 100 }, inst: INST, now: NOW });
+    assert.strictEqual(p.orders.find(o => o.symbol === 'SOL').usdt, 300);
+  });
+  await test('breadth filter: no new picks when the scan says breadth is too low', () => {
+    const scan = scanOf({ market: { breadthOk: false }, picks: [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.1, safety: 85 }] });
+    const p = plan({ scan, bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 100 }, inst: INST, now: NOW });
+    assert(!p.orders.some(o => o.symbol === 'SOL'), JSON.stringify(p.orders));
+  });
+  // Bybit Earn: the recall rule from engine/earn.js decides how much waiting cash sits in Flexible Savings
+  const PROD = { productId: '428', min: 1, max: Infinity, precision: 4 };
+  const bear = { stage: 'bear', share: 0.9, why: 'bear' }, flip = { stage: 'flip', share: 0, why: 'flip' }, turning = { stage: 'turning', share: 0.45, why: 'turning' };
+  const cash = (earnStage, o = {}) => scanOf({ market: { coreUp: false, btcUp: false, earn: earnStage } });
+  await test('Earn: bear market → 90% of the waiting cash into Earn, 10% kept ready', () => {
+    const p = plan({ scan: cash(bear), bal: { USDT: 2000 }, px: { BTC: 50000 }, inst: INST, now: NOW, earn: { bal: 0, product: PROD } });
+    assert.deepStrictEqual(p.earn.map(m => [m.type, m.usdt]), [['stake', 1800]]); assert.strictEqual(p.orders.length, 0);
+  });
+  await test('Earn: turning → half comes back out', () => {
+    const p = plan({ scan: cash(turning), bal: { USDT: 200 }, px: { BTC: 50000 }, inst: INST, now: NOW, earn: { bal: 1800, product: PROD } });
+    assert.deepStrictEqual(p.earn.map(m => [m.type, m.usdt]), [['redeem', 900]]);
+  });
+  await test('Earn: within 2% of the 150-day, or no reading in the scan → everything out', () => {
+    for (const st of [flip, undefined]) {
+      const p = plan({ scan: cash(st), bal: { USDT: 200 }, px: { BTC: 50000 }, inst: INST, now: NOW, earn: { bal: 1800, product: PROD } });
+      assert.deepStrictEqual(p.earn.map(m => [m.type, m.usdt]), [['redeem', 1800]]);
+    }
+  });
+  await test('Earn: buy signal with cash still in Earn → buys with what is free, redeems the rest for the next run', () => {
+    const p = plan({ scan: scanOf({ market: { earn: { stage: 'up', share: 0, why: 'up' } } }), bal: { USDT: 500 }, px: { BTC: 50000 }, inst: INST, now: NOW, earn: { bal: 1500, product: PROD } });
+    assert.deepStrictEqual(p.orders.map(o => [o.type, o.symbol, o.usdt]), [['buy', 'BTC', 500]]);
+    assert.deepStrictEqual(p.earn.map(m => [m.type, m.usdt]), [['redeem', 1500]]); assert.strictEqual(p.value, 2000);
+  });
+  await test('Earn: small differences are left alone (no churn)', () => {
+    const p = plan({ scan: cash(bear), bal: { USDT: 210 }, px: { BTC: 50000 }, inst: INST, now: NOW, earn: { bal: 1790, product: PROD } });
+    assert.strictEqual(p.earn.length, 0);
+  });
+  await test('end to end: Earn deposit after the trades, reported in Telegram; a second run does nothing', async () => {
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
+    const a = await run(cash(bear), fx); assert(a.r.done); assert(/Moved \$1,800 into Bybit Earn/.test(a.sent[0]), a.sent[0]); assert.strictEqual(fx.earn, 1800);
+    const b = await run(cash(bear), fx); assert.strictEqual(b.r.actions, 0);
+  });
+  await test('end to end: a redeem goes in before the buy', async () => {
+    const fx = fakeBybit({ bal: { USDT: 500 }, px: { BTC: 50000 }, earn: 1500 });
+    const { r } = await run(scanOf({ market: { earn: { stage: 'up', share: 0, why: 'up' } } }), fx); assert(r.done);
+    const order = fx.calls.filter(c => /place-order|order\/create/.test(c.p)).map(c => c.body.side || c.body.orderType);
+    assert.deepStrictEqual(order, ['Redeem', 'Buy']);
+  });
+  await test('end to end: key without Earn permission → still trades, warns once in Telegram', async () => {
+    const fx = fakeBybit({ bal: { USDT: 100, BTC: 0.04 }, px: { BTC: 50000 }, earnOn: false });
+    const { r, sent } = await run(cash(bear), fx); assert(r.done); assert(/Sold/.test(sent[0]) && /Earn not used today/.test(sent[0]), sent[0]);
+  });
+  await test('AT_EARN=off: the bot never touches Earn', async () => {
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
+    await run(cash(bear), fx, { AT_EARN: 'off' }); assert(!fx.calls.some(c => /earn/.test(c.p)));
+  });
+
+  console.log(`\n${pass} passed, ${fail} failed`); process.exitCode = fail ? 1 : 0;
+})();
