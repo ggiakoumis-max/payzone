@@ -114,8 +114,8 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(r.funding && r.funding.after.length === 5 && r.funding.core.length === 7 && r.funding.picks.length === 3, 'funding test missing');
     ok(r.exec && r.exec.picks.length === 6 && r.exec.core.length === 3 && r.exec.picks[0].s2019 === r.tp[0].s2019, 'harsh-execution test missing, or its first row differs from the backtest');
     ok(Array.isArray(r.coreTests) && r.coreTests.length >= 12 && r.coreTests[0].s2019 === r.main.s2019.core.final && r.coreTests[0].s2022 === r.main.s2022.core.final, 'the core comparison should match the Bitcoin core exactly');
-    ok(Array.isArray(r.tilt) && r.tilt.length === 6 && r.tilt[0].s2019 === r.exec.picks[1].s2019, 'sizing-by-strength test missing, or its "same size" row differs from next-open fills');
-    ok(r.earn && r.earn.runs.length === 3 && r.earn.runs[0].s2019 === r.tilt[0].s2019 && r.earn.runs[1].s2019 <= r.earn.runs[0].s2019 && r.earn.runs[2].s2019 <= r.earn.runs[1].s2019 && r.earn.buys > 0, 'Earn test missing or out of order');
+    ok(Array.isArray(r.tilt) && r.tilt.length === 6 && r.tilt[3].s2019 === r.exec.picks[1].s2019, 'sizing-by-strength test missing, or its v1.2 row differs from next-open fills');
+    ok(r.earn && r.earn.runs.length === 3 && r.earn.runs[0].s2019 === r.tilt[3].s2019 && r.earn.runs[1].s2019 <= r.earn.runs[0].s2019 && r.earn.runs[2].s2019 <= r.earn.runs[1].s2019 && r.earn.buys > 0, 'Earn test missing or out of order');
     delete r.ranAt; delete r.seconds; delete r.gate; delete r.stops; delete r.coreTests; delete r.tp; delete r.early; delete r.funding; delete r.exec; delete r.tilt; delete r.earn;
     same('stress-test', r);
   });
