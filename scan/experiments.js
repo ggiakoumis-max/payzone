@@ -9,6 +9,7 @@
 //   exec       harsh execution: bot fills at the next open, a day late, slippage, missed buys
 //   coreTests  the Bitcoin core's own switch rule: other averages, waiting for closes, Ethereum, Weinstein versions
 //   tilt       sizing picks by signal strength (momentum tier), at the bot's 1% risk and next-open fills
+//   krown      Eric Krown's early Bitcoin buy (weekly stochastic RSI cross up) with the picks, at the bot's and the plan's settings
 //   earn       the Earn recall rule: interest given up vs cash ready for the 150-day buy (Bybit can take 48 hours to redeem)
 'use strict';
 const { RULES } = require('../engine/rules');
@@ -136,7 +137,14 @@ function runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND 
     return { label, s2019: a.final, s2022: b.final, core2019: c19.final, core22: c22.final }; });
   const earn = { runs: earnRuns, buys: buys.length, ready2days: buys.filter(x => x.out2).length, ready1day: buys.filter(x => x.out1).length, late: buys.filter(x => !x.out2) };
 
-  return { gate, stops, coreTests, tp, early, funding, exec, tilt, earn };
+  // Krown's early Bitcoin buy, with the picks: the whole account, so the core and the picks share the money as they would live
+  const krown = [];
+  [['Bot settings (1% risk, next-open fills)', { risk: 0.01, exec: 'nextOpen' }], ['Plan settings (1.5% risk, signal close)', {}]].forEach(([set, o]) =>
+    [['150-day core (v1.2, now)', {}], ['Krown early buy + 150-day core', { coreRule: 'krownStochW' }]].forEach(([label, c]) => {
+      const P = Object.assign({}, V11, o, c), a = run(P, S19), b = run(P, S22), y = Object.fromEntries(Object.entries(a.years).map(([k, v]) => [k, rd(v, 3)]));
+      krown.push({ set, label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, years: y, core2019: run(P, S19, end, false).final }); }));
+
+  return { gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown };
 }
 
 module.exports = { walkEarly, runExperiments };

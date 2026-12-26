@@ -125,7 +125,7 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
   const pct = (arr, v) => arr.filter(x => x < v).length / Math.max(1, arr.length - 1);
   const s = runAccount(g1 - g0 + 1, {
     btcClose: i => { const b = btcAt(g0 + i); return b ? b.bc : null; },
-    coreUp: i => { const { bi, bc } = btcAt(g0 + i); return isFinite(btc.sma150[bi]) && bc > btc.sma150[bi]; },
+    coreUp: i => { const { bi, bc } = btcAt(g0 + i); if (P.coreRule === 'krownStochW') return !!(M.krownUp || (M.krownUp = krownCoreUp(btc)))[bi]; return isFinite(btc.sma150[bi]) && bc > btc.sma150[bi]; },
     beforeExits: P.tp ? (st, i) => takeProfit(st, g0 + i, P, coins, cost) : null,
     // Earn test: 'recall' = only the share the Earn recall rule allows earns interest; 'none' = no interest; default = all of the cash
     cashShare: P.earn ? i => { if (P.earn === 'none') return 0; const b = btcAt(g0 + i); const e = b && M.btcEarn[b.bi]; return e ? e.share : 0; } : null,
@@ -187,6 +187,20 @@ function krownSeries(C, T) {
   const sma3 = A => A.map((v, j) => j >= 2 ? (A[j] + A[j - 1] + A[j - 2]) / 3 : NaN), K = sma3(st), D = sma3(K);
   for (let j = 1; j < wi.length; j++) if (K[j] > D[j] && K[j - 1] <= D[j - 1] && D[j - 1] < 20) stochUp[wi[j]] = 1;
   return { rsi, ema, stochUp };
+}
+// The Krown early-buy core as a day-by-day yes/no for Bitcoin (same logic as coreOnly's 'stochW'), so the full account
+// with picks can use it (see the "krown" test): above the 150-day average, or an early buy after a weekly stochastic RSI
+// cross up from below 20 with the price above its 50-day average, held until a close below the 50-day.
+function krownCoreUp(c) {
+  const C = c.d.c, N = C.length, kr = krownSeries(C, c.d.t), up = new Uint8Array(N); let s50 = 0, early = false;
+  for (let i = 0; i < N; i++) {
+    s50 += C[i]; if (i >= 50) s50 -= C[i - 50]; const a50 = i >= 49 ? s50 / 50 : NaN, above = isFinite(c.sma150[i]) && C[i] > c.sma150[i];
+    if (!above && kr.stochUp[i] && C[i] > a50) early = true;
+    if (early && !(C[i] > a50)) early = false;
+    up[i] = above || early ? 1 : 0;
+    if (above) early = false;
+  }
+  return up;
 }
 function coreOnly(M, from, to, { n = 150, confirm = 1, mix = { BTC: 1 }, weekly = false, wk30 = false, rise = 0, hot = 0, mode = 'noBuy', neg = false, costX = 0, krown = '' } = {}) {
   const g0 = Math.max(gOf(from), G0) - G0, g1 = Math.min(gOf(to), M.lastG) - G0, cost = costX || FIX.cost;
@@ -291,7 +305,7 @@ function summary(eq, closed, g0) {
     sizing.push({ risk, maxPicks, v11: risk === V11.risk && maxPicks === V11.maxPicks, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd }); }));
 
   // the experiments (scan/experiments.js): ideas tested against v1.1 every month
-  const { gate, stops, coreTests, tp, early, funding, exec, tilt, earn } = runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND });
+  const { gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown } = runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND });
 
   let ref = null; try { const s = JSON.parse(fs.readFileSync(STRAT, 'utf8')); const row = l => s.rows.find(r => r.label.startsWith(l));
     ref = { v11: { s2019: row('Pay Zone v1.1')?.s2019?.[0], s2022: row('Pay Zone v1.1')?.s2022?.[0] }, core: { s2019: row('Bitcoin core')?.s2019?.[0], s2022: row('Bitcoin core')?.s2022?.[0] } }; } catch (e) {}
@@ -302,7 +316,7 @@ function summary(eq, closed, g0) {
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },
-    gate, stops, coreTests, tp, early, funding, exec, tilt, earn, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
+    gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
     verdict: { picksWon, fullYears: fullYears.length, beatBoth, cells: cells.length,
       tunedBeatV11: wf.tuned.b > wf.v11.b, v11BeatCoreB: wf.v11.b > wf.core.b }
   };
@@ -311,6 +325,7 @@ function summary(eq, closed, g0) {
   log(`Done in ${out.seconds}s.`);
   gate.forEach(r => log(`Gate ${r.gate} at ${r.risk * 100}% risk: from 2019 $${r.s2019.final} (worst ${Math.round(r.s2019.dd * 100)}%), from 2022 $${r.s2022.final} (worst ${Math.round(r.s2022.dd * 100)}%); bought under the 200-day: ${r.s2019.under.trades} trades, win ${r.s2019.under.win}, avg ${r.s2019.under.avg}, $${r.s2019.under.dollars}`));
   tilt.forEach(r => log(`Sizing by strength, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`));
+  krown.forEach(r => log(`Krown, ${r.set}, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`));
   earn.runs.forEach(r => log(`Earn, ${r.label}: with picks $${r.s2019} / $${r.s2022}, core only $${r.core2019} / $${r.core22}`));
   log(`Earn recall: cash out of Earn 2+ days before ${earn.ready2days} of ${earn.buys} core buys since 2019 (1+ day: ${earn.ready1day})`);
   log(`From 2019: Pay Zone $${v11.final} (worst fall ${Math.round(v11.dd * 100)}%), Bitcoin core $${core.final}, Bitcoin $${btc.final}`);
