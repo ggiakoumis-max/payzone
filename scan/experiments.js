@@ -9,6 +9,9 @@
 //   exec       harsh execution: bot fills at the next open, a day late, slippage, missed buys
 //   coreTests  the Bitcoin core's own switch rule: other averages, waiting for closes, Ethereum, Weinstein versions
 //   tilt       sizing picks by signal strength (momentum tier), at the bot's 1% risk and next-open fills
+//   breadth    new picks only when most of the 50 most-traded coins are above their 200-day average
+//   volCore    volatility-scaled Bitcoin core: less Bitcoin when its swings are extreme
+//   pyramid    Turtle-style adds to winning picks every 1-2 ATR
 //   krown      Eric Krown's early Bitcoin buy (weekly stochastic RSI cross up) with the picks, at the bot's and the plan's settings
 //   earn       the Earn recall rule: interest given up vs cash ready for the 150-day buy (Bybit can take 48 hours to redeem)
 'use strict';
@@ -144,7 +147,19 @@ function runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND 
       const P = Object.assign({}, V11, o, c), a = run(P, S19), b = run(P, S22), y = Object.fromEntries(Object.entries(a.years).map(([k, v]) => [k, rd(v, 3)]));
       krown.push({ set, label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, years: y, core2019: run(P, S19, end, false).final }); }));
 
-  return { gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown };
+  // three ideas from other traders, all at the bot's settings (1% risk, next-open fills, v1.2 sizing); the first row of each is v1.2 as it is now
+  const BOT = { risk: 0.01, exec: 'nextOpen' }, row3 = (label, o) => { const P = Object.assign({}, V11, BOT, o), a = run(P, S19), b = run(P, S22);
+    return { label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win, years: Object.fromEntries(Object.entries(a.years).map(([k, v]) => [k, rd(v, 3)])) }; };
+  const NOW = 'v1.2 as now';
+  const breadth = [[NOW, {}], ['Breadth ≥ 40% (plus Bitcoin above its 200-day)', { breadth: 0.4 }], ['Breadth ≥ 50% (plus Bitcoin above its 200-day)', { breadth: 0.5 }],
+    ['Breadth ≥ 60% (plus Bitcoin above its 200-day)', { breadth: 0.6 }], ['Breadth ≥ 50% instead of Bitcoin\'s 200-day', { breadth: 0.5, breadthOnly: true }]].map(([l, o]) => row3(l, o));
+  const volCore = [[NOW, {}], ['Target 60% a year', { volTarget: 0.6 }], ['Target 80% a year', { volTarget: 0.8 }], ['Target 100% a year', { volTarget: 1.0 }]].map(([l, o]) => {
+    const r = row3(l, o), P = Object.assign({}, V11, BOT, o), c19 = run(P, S19, end, false), c22 = run(P, S22, end, false);
+    return Object.assign(r, { core2019: c19.final, coreDd2019: c19.dd, core2022: c22.final, coreDd2022: c22.dd }); });
+  const pyramidT = [[NOW, {}], ['Add ½ every 1 ATR, up to 2 adds', { pyr: { step: 1, max: 2, size: 0.5 } }], ['Add 1× every 1 ATR, up to 2 adds', { pyr: { step: 1, max: 2, size: 1 } }],
+    ['Add ½ every 2 ATR, up to 3 adds', { pyr: { step: 2, max: 3, size: 0.5 } }], ['Add 1× every 2 ATR, up to 3 adds', { pyr: { step: 2, max: 3, size: 1 } }]].map(([l, o]) => row3(l, o));
+
+  return { gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown, breadth, volCore, pyramid: pyramidT };
 }
 
 module.exports = { walkEarly, runExperiments };

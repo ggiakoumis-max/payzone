@@ -87,7 +87,12 @@ function prepare(coins) {
     top100[g] = a.slice(0, 100).map(x => x[0]);
     top50[g] = new Set(a.filter(x => coins[x[0]].sym !== 'BTC').slice(0, RULES.pickTop).map(x => x[0]));
   }
-  return { coins, btc, W, lastG, top50, top100, btcEarn: earnStages(btc.d.c) }; // Earn recall stage for each Bitcoin day
+  // breadth: each day's share of the 50 most-traded coins closing above their own 200-day average (breadth test)
+  const breadth = new Array(W).fill(null);
+  for (let g = 0; g < W; g++) { let n = 0, up = 0; top50[g].forEach(ci => { const c = coins[ci], j = c.idx[g]; if (j >= 0 && isFinite(c.sma[j])) { n++; if (c.d.c[j] > c.sma[j]) up++; } }); if (n >= 10) breadth[g] = up / n; }
+  // Bitcoin's 30-day swing, yearly (volatility test)
+  const bc = btc.d.c, btcVol30 = bc.map((x, i) => { if (i < 30) return NaN; let s = 0, s2 = 0; for (let k = i - 29; k <= i; k++) { const r = Math.log(bc[k] / bc[k - 1]); s += r; s2 += r * r; } const m = s / 30; return Math.sqrt(Math.max(0, s2 / 30 - m * m) * 365); });
+  return { coins, btc, W, lastG, top50, top100, breadth, btcVol30, btcEarn: earnStages(btc.d.c) }; // Earn recall stage for each Bitcoin day
 }
 
 // ---------- each coin's own trades under one setting (engine/rules.js) ----------
@@ -126,12 +131,14 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
   const s = runAccount(g1 - g0 + 1, {
     btcClose: i => { const b = btcAt(g0 + i); return b ? b.bc : null; },
     coreUp: i => { const { bi, bc } = btcAt(g0 + i); if (P.coreRule === 'krownStochW') return !!(M.krownUp || (M.krownUp = krownCoreUp(btc)))[bi]; return isFinite(btc.sma150[bi]) && bc > btc.sma150[bi]; },
-    beforeExits: P.tp ? (st, i) => takeProfit(st, g0 + i, P, coins, cost) : null,
+    beforeExits: P.tp || P.pyr ? (st, i) => { if (P.tp) takeProfit(st, g0 + i, P, coins, cost); if (P.pyr) pyramid(st, g0 + i, P, coins, cost); } : null,
+    // volatility test: share of the pot in Bitcoin = target yearly swing ÷ Bitcoin's 30-day swing (at most all of it)
+    coreShare: P.volTarget ? i => { const b = btcAt(g0 + i); const v = b && M.btcVol30[b.bi]; return isFinite(v) && v > 0 ? Math.min(1, P.volTarget / v) : 1; } : null,
     // Earn test: 'recall' = only the share the Earn recall rule allows earns interest; 'none' = no interest; default = all of the cash
     cashShare: P.earn ? i => { if (P.earn === 'none') return 0; const b = btcAt(g0 + i); const e = b && M.btcEarn[b.bi]; return e ? e.share : 0; } : null,
     exitPrice: (p, i) => p.tr.xt != null && p.tr.xt - G0 <= g0 + i ? p.tr.xp : null,
     markPrice: (p, i) => close(coins[p.ci], g0 + i),
-    record: (p, i, v) => ({ ret: P.tp ? (p.tpGot + v) / p.cost - 1 : p.tr.xp / p.tr.ep * (1 - cost) * (1 - cost) - 1, delisted: !!p.tr.delisted, under: p.under, cost: p.cost, gain: (p.tpGot || 0) + v - p.cost, tp: !!p.tpHit }),
+    record: (p, i, v) => ({ ret: P.tp ? (p.tpGot + v) / p.cost - 1 : P.pyr ? v / p.cost - 1 : p.tr.xp / p.tr.ep * (1 - cost) * (1 - cost) - 1, delisted: !!p.tr.delisted, under: p.under, cost: p.cost, gain: (p.tpGot || 0) + v - p.cost, tp: !!p.tpHit }),
     candidates: (i, st) => {
       const g = g0 + i, cand = byDay.get(g); if (!cand) return [];
       const { bi, bc } = btcAt(g);
@@ -140,7 +147,9 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
       const up200 = isFinite(btc.sma[bi]) && bc > btc.sma[bi], gate = P.gate || '200';
       const open = gate === '200' ? up200 : gate === '150' ? st.parked : true, size = gate === 'half' && !up200 ? 0.5 : 1;
       const fundOk = !(P.hot && M.f7 && isFinite(M.f7[g]) && M.f7[g] > P.hot); // no new picks while funding is overheated (funding test)
-      if (!open || !fundOk) return [];
+      // breadth test: share of the 50 most-traded coins above their own 200-day average; P.breadth = minimum share, P.breadthOnly = instead of Bitcoin's 200-day
+      const breadthOk = !P.breadth || (M.breadth[g] != null && M.breadth[g] >= P.breadth);
+      if (P.breadthOnly ? !breadthOk || !fundOk : !open || !fundOk || !breadthOk) return [];
       const ms = [], vs = [];
       top100[g].forEach(ci => { const c = coins[ci], j = c.idx[g]; if (j >= 90) ms.push(c.d.c[j] / c.d.c[j - 90] - 1); if (j >= 0 && isFinite(c.sma[j])) vs.push(c.d.c[j] / c.sma[j] - 1); });
       return cand.filter(x => top50[g].has(x.ci)).map(x => { const c = coins[x.ci], j = c.idx[g];
@@ -150,6 +159,21 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
     }
   }, { cost, cashYield: FIX.cashYield, risk: P.risk, maxPicks: P.maxPicks, maxWeight: RULES.maxWeight });
   return summary(s.eq, s.closed, g0);
+}
+// Turtle pyramiding (see the "pyramid" test): P.pyr = { step, max, size } adds `size` × the first amount each time a held pick closes
+// another `step` × ATR above its entry, up to `max` adds, while the account has cash and the coin stays under the 40% cap.
+// ATR at entry is taken from the stop distance (risk = 3.5 × ATR ÷ entry). Adds ride the same trailing-stop exit.
+function pyramid(st, g, P, coins, cost) {
+  let val = st.idle; st.pos.forEach(p => val += p.q * p.last);
+  st.pos.forEach(p => {
+    const c = coins[p.ci], i = c.idx[g]; if (i < 0 || g <= p.tr.et - G0 || (p.tr.xt != null && p.tr.xt - G0 <= g)) return;
+    p.adds = p.adds || 0; p.cost0 = p.cost0 || p.cost; if (p.adds >= P.pyr.max) return;
+    const atr = p.tr.ep * p.tr.risk / RULES.atrM, px = c.d.c[i];
+    if (!(px >= p.tr.ep + (p.adds + 1) * P.pyr.step * atr)) return;
+    const room = RULES.maxWeight * val - p.q * px, amt = Math.min(p.cost0 * P.pyr.size, st.idle, room); if (amt < 1) return;
+    st.idle -= amt; let net = amt * (1 - cost); if (st.parked) net *= 1 - cost;
+    p.q += net / px; p.cost += amt; p.adds++;
+  });
 }
 // take profit (see the "tp" test): P.tp = [[R, share], ...] sells that share of the starting amount at entry × (1 + R × risk),
 // on the first day after entry whose high reaches it (a resting limit order). Whatever is left follows the trailing stop as usual.
@@ -305,7 +329,7 @@ function summary(eq, closed, g0) {
     sizing.push({ risk, maxPicks, v11: risk === V11.risk && maxPicks === V11.maxPicks, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd }); }));
 
   // the experiments (scan/experiments.js): ideas tested against v1.1 every month
-  const { gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown } = runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND });
+  const { gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown, breadth, volCore, pyramid: pyr } = runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND });
 
   let ref = null; try { const s = JSON.parse(fs.readFileSync(STRAT, 'utf8')); const row = l => s.rows.find(r => r.label.startsWith(l));
     ref = { v11: { s2019: row('Pay Zone v1.1')?.s2019?.[0], s2022: row('Pay Zone v1.1')?.s2022?.[0] }, core: { s2019: row('Bitcoin core')?.s2019?.[0], s2022: row('Bitcoin core')?.s2022?.[0] } }; } catch (e) {}
@@ -316,7 +340,7 @@ function summary(eq, closed, g0) {
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },
-    gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
+    gate, stops, coreTests, tp, early, funding, exec, tilt, earn, krown, breadth, volCore, pyramid: pyr, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
     verdict: { picksWon, fullYears: fullYears.length, beatBoth, cells: cells.length,
       tunedBeatV11: wf.tuned.b > wf.v11.b, v11BeatCoreB: wf.v11.b > wf.core.b }
   };
@@ -325,6 +349,7 @@ function summary(eq, closed, g0) {
   log(`Done in ${out.seconds}s.`);
   gate.forEach(r => log(`Gate ${r.gate} at ${r.risk * 100}% risk: from 2019 $${r.s2019.final} (worst ${Math.round(r.s2019.dd * 100)}%), from 2022 $${r.s2022.final} (worst ${Math.round(r.s2022.dd * 100)}%); bought under the 200-day: ${r.s2019.under.trades} trades, win ${r.s2019.under.win}, avg ${r.s2019.under.avg}, $${r.s2019.under.dollars}`));
   tilt.forEach(r => log(`Sizing by strength, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`));
+  [['Breadth', breadth], ['Volatility core', volCore], ['Pyramiding', pyr]].forEach(([n, rows]) => rows.forEach(r => log(`${n}, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`)));
   krown.forEach(r => log(`Krown, ${r.set}, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`));
   earn.runs.forEach(r => log(`Earn, ${r.label}: with picks $${r.s2019} / $${r.s2022}, core only $${r.core2019} / $${r.core22}`));
   log(`Earn recall: cash out of Earn 2+ days before ${earn.ready2days} of ${earn.buys} core buys since 2019 (1+ day: ${earn.ready1day})`);
