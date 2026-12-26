@@ -11,7 +11,7 @@
 // the made-up market's last day (repeatable results) and BT_OUT=<file> writes the result elsewhere (used by dev/test.js).
 'use strict';
 const fs = require('fs'), path = require('path');
-const { RULES, DAY, indicators, walk, tierOf } = require('../engine/rules');
+const { RULES, VERSION, DAY, indicators, walk, tierOf } = require('../engine/rules');
 const { earnStages } = require('../engine/earn');
 const { runAccount } = require('../engine/account');
 const { walkEarly, runExperiments } = require('./experiments');
@@ -298,7 +298,7 @@ function summary(eq, closed, g0) {
 
   const out = {
     ranAt: new Date().toISOString(), fake: !!process.env.BT_FAKE, to: end, seconds: Math.round((Date.now() - t0) / 1000),
-    coins: M.coins.length, delisted: M.coins.filter(c => c.delisted).length, rules: 'Pay Zone v1.1',
+    coins: M.coins.length, delisted: M.coins.filter(c => c.delisted).length, rules: VERSION,
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },

@@ -61,7 +61,7 @@ function buildAlert(scan, prev, siteUrl, mine, opts) {
   } else {
     L.push('', core ? `OPTIONAL PICKS · higher risk, not part of the plan (if you take any: 1% risk, ${usd(acct)} account):` : `TOP PICKS (1.5% risk, ${usd(acct)} account):`);
     let left = acct;
-    P.forEach((k, i) => { const amt = Math.max(0, Math.min(0.4 * acct, riskK * acct / k.risk, left)); left -= amt;
+    P.forEach((k, i) => { const amt = Math.max(0, Math.min(0.4 * acct, (k.size ?? 1) * riskK * acct / k.risk, left)); left -= amt;
       const win = (k.peer && k.peer.win != null ? k.peer.win : (scan.stats.all || {}).win);
       L.push(`${i + 1}. ${k.sym}: ${k.type === 'pending' ? 'wait, buy above ' + price(k.entry) : 'buy now ~' + price(k.entry)} · exit stop ${price(k.stop)} (${pct(-k.risk)}) · Bybit safety ${price(k.safety)} · similar coins win ${Math.round(win * 100)}% · ${usd(amt)}`);
       const src = k.peer && k.peer.n >= 30 && k.peer.r1 != null ? k.peer : (scan.stats || {}).all || {};

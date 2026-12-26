@@ -121,8 +121,8 @@ function runExperiments({ M, run, tradesFor, coreOnly, V11, S19, S22, end, FUND 
     coreTests.push({ label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, switches: a.switches, years: Object.fromEntries(Object.entries(a.years).map(([y, v]) => [y, rd(v, 3)])) }); });
 
   // sizing by strength: risk multiplier by momentum tier (top = strongest 20% of coins that day, upper = next 30%, lower = the rest)
-  const TILTS = [['Same size for every pick (now)', { top: 1, upper: 1, lower: 1 }], ['Strong 1.25×, weak 0.75×', { top: 1.25, upper: 1.25, lower: 0.75 }],
-    ['Top 1.25×, weak 0.75×', { top: 1.25, upper: 1, lower: 0.75 }], ['Top 1.5×, weak 0.5×', { top: 1.5, upper: 1, lower: 0.5 }],
+  const TILTS = [['Same size for every pick (v1.1)', { top: 1, upper: 1, lower: 1 }], ['Strong 1.25×, weak 0.75×', { top: 1.25, upper: 1.25, lower: 0.75 }],
+    ['Top 1.25×, weak 0.75×', { top: 1.25, upper: 1, lower: 0.75 }], ['Top 1.5×, weak 0.5× (v1.2, now)', { top: 1.5, upper: 1, lower: 0.5 }],
     ['Skip the weakest tier', { top: 1, upper: 1, lower: 0 }], ['Top 1.5× only', { top: 1.5, upper: 1, lower: 1 }]];
   const tilt = TILTS.map(([label, t]) => { const P = Object.assign({}, V11, { risk: 0.01, exec: 'nextOpen', tilt: t }); const a = run(P, S19), b = run(P, S22);
     return { label, tilt: t, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win }; });
