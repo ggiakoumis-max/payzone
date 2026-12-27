@@ -6,6 +6,7 @@
 //   breadth  new picks only while enough of the 50 most-traded coins are above their 200-day average: adopted in v1.3
 //   catchup  missed mornings: drop that day's buys, or buy the next morning if still within 5% of the signal (Dec 2026 test)
 //   usdtDom  USDT dominance (USDT's share of the crypto market) as a liquidity signal for the core and the picks (Dec 2026 test)
+//   pizzino  Jason & Michael Pizzino (TIA): 50-week average, weekly Gann swing, Fear & Greed for the core and the picks
 //   daxx     Kyle Stagoll ("Daxx", Market Mastery): anchored VWAP for the core, weekly-style order-block retest entries for picks
 //   earn     the Earn recall rule: interest given up vs cash ready for the 150-day buy (Bybit can take 48 hours to redeem)
 // Ideas tested and rejected (Krown, Weinstein, funding, take-profit, early entries, pyramiding, ETH/BTC, reclaim,
@@ -95,7 +96,20 @@ function runExperiments({ M, run, tradesFor, BASE, S19, S22, end }) {
       if (o.ob) r.filled = Math.round(tradesFor(P).reduce((a, l) => a + l.length, 0) / base * 1000) / 1000;
       return r; }) };
 
-  return { exec, tilt, breadth, earn, catchup, usdtDom, daxx };
+  // Pizzino brothers: the 50-week average and the weekly Gann swing for the core; the Fear & Greed Index for both
+  const pizzino = { fngDays: M.fngDays, rows: [['v1.3 as now', {}],
+    ['Core: 50-week average instead of the 150-day (daily closes)', { pzCore: 'w50' }],
+    ['Core: 50-week average, weekly closes only', { pzCore: 'w50wk' }],
+    ['Core: weekly Gann swing up', { pzCore: 'gann' }],
+    ['Core: 150-day AND weekly Gann swing up', { pzCore: 'gann&150' }],
+    ['Picks: none while Fear & Greed is 80 or more (extreme greed)', { fngGate: 80 }],
+    ['Core: early buy in extreme fear (15 or under) until neutral or the 150-day, 20% stop', { fngEarly: true }],
+    ['Both Fear & Greed rules', { fngGate: 80, fngEarly: true }]].map(([label, o]) => {
+      const r = row(label, Object.assign({}, BOT, o));
+      if (o.pzCore || o.fngEarly || label === 'v1.3 as now') { const P = Object.assign({}, BASE, BOT, o); Object.assign(r, { core2019: run(P, S19, end, false).final, core2022: run(P, S22, end, false).final }); }
+      return r; }) };
+
+  return { exec, tilt, breadth, earn, catchup, usdtDom, daxx, pizzino };
 }
 
 module.exports = { runExperiments };

@@ -18,6 +18,7 @@ const { runAccount } = require('../engine/account');
 const { runExperiments } = require('./experiments');
 const src = require('./sources');
 const { usdtDomData, fakeUsdtDom, domSeries } = require('./usdtdom');
+const { fngData, fakeFng, fngSeries } = require('./fng');
 const ROOT = path.join(__dirname, '..'), OUT = process.env.BT_OUT || path.join(ROOT, 'site', 'data', 'robust.json');
 const STRAT = path.join(ROOT, 'site', 'data', 'strategy.json');
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
@@ -100,6 +101,16 @@ function prepare(coins) {
     const vw = (a, i) => pw[i + 1] - pw[a] > 0 ? (pv[i + 1] - pv[a]) / (pw[i + 1] - pw[a]) : NaN;
     btc.avLow = Cb.map((x, i) => { if (i < 364) return NaN; let a = i - 364; for (let k = a; k <= i; k++) if (L[k] < L[a]) a = k; return vw(a, i); });
     const HALV = ['2016-07-09', '2020-05-11', '2024-04-20'].map(gOf);
+    // Pizzino test: the 50-week average (350 daily closes) and the weekly Gann swing. Weeks run Monday to Sunday (UTC);
+    // the swing turns up after two weeks in a row with a higher high, down after two in a row with a lower low, and is
+    // known from that Sunday's close. Both use only data up to that day.
+    btc.sma350 = Cb.map((x, i) => { if (i < 349) return NaN; let t = 0; for (let k = i - 349; k <= i; k++) t += Cb[k]; return t / 350; });
+    { const wk = t => Math.floor((t - 4) / 7); let cur = null, prev = null, up = 0, dn = 0, state = null; btc.gann = new Array(n).fill(null);
+      for (let i = 0; i < n; i++) {
+        const w = wk(btc.d.t[i]); if (!cur || cur.w !== w) cur = { w, h: H[i], l: L[i] }; else { cur.h = Math.max(cur.h, H[i]); cur.l = Math.min(cur.l, L[i]); }
+        const last = i === n - 1 || wk(btc.d.t[i + 1]) !== w; // the week's last day (Sunday) closes the week
+        if (last) { if (prev) { up = cur.h > prev.h ? up + 1 : 0; dn = cur.l < prev.l ? dn + 1 : 0; if (up >= 2 && dn < 2) state = true; else if (dn >= 2 && up < 2) state = false; } prev = cur; }
+        btc.gann[i] = state; } }
     btc.avHalv = Cb.map((x, i) => { const h = HALV.filter(g => g <= btc.d.t[i]).pop(); if (h == null) return NaN; const a = btc.d.t.findIndex(t => t >= h); return a >= 0 && a <= i ? vw(a, i) : NaN; }); }
   return { coins, btc, W, lastG, top50, top100, breadth, btcEarn: earnStages(btc.d.c) }; // Earn recall stage for each Bitcoin day
 }
@@ -164,9 +175,21 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
   const btcAt = g => { const bi = btc.ff[g]; return bi < 0 ? null : { bi, bc: btc.d.c[bi] }; };
   const pct = (arr, v) => arr.filter(x => x < v).length / Math.max(1, arr.length - 1);
   const bmin = P.breadth ?? RULES.breadthMin, tilt = P.tilt || RULES.tilt;
+  const st = {}; // state for the core rules that remember (weekly-close switch, early fear buy)
   const s = runAccount(g1 - g0 + 1, {
     btcClose: i => { const b = btcAt(g0 + i); return b ? b.bc : null; },
     coreUp: i => { const { bi, bc } = btcAt(g0 + i), up = isFinite(btc.sma150[bi]) && bc > btc.sma150[bi];
+      if (P.pzCore) { // Pizzino test: 'w50' = above the 50-week average; 'w50wk' = the same, changed only on weekly closes;
+        // 'gann' = weekly Gann swing up; 'gann&150' = swing up and above the 150-day (unknown swing = the 150-day rule)
+        const sunday = i + 1 >= g1 - g0 + 1 || !btcAt(g0 + i + 1) || Math.floor((btc.d.t[btcAt(g0 + i + 1).bi] - 4) / 7) !== Math.floor((btc.d.t[bi] - 4) / 7);
+        if (P.pzCore === 'w50') return isFinite(btc.sma350[bi]) ? bc > btc.sma350[bi] : up;
+        if (P.pzCore === 'w50wk') { if (sunday || st.wk == null) st.wk = isFinite(btc.sma350[bi]) ? bc > btc.sma350[bi] : up; return st.wk; }
+        const sw = btc.gann[bi]; if (sw == null) return up; return P.pzCore === 'gann' ? sw : up && sw; }
+      if (P.fngEarly) { // Pizzino test: early Bitcoin buy in extreme fear (15 or under), held until the mood is back to neutral (50),
+        // the 150-day rule takes over, or Bitcoin falls 20% below the early buy
+        const f = M.fng[g0 + i];
+        if (up) st.early = null; else if (st.early) { if ((f != null && f >= 50) || bc < st.early * 0.8) st.early = null; } else if (f != null && f <= 15) st.early = bc;
+        if (st.early) return true; }
       if (P.vwCore) { // anchored VWAP test (Daxx): 'low' / 'halv' = hold Bitcoin while above that VWAP; '&150' = and above the 150-day; '|150' = or
         const [k, mode] = P.vwCore.split(/(?=[&|])/), v = k === 'low' ? btc.avLow[bi] : btc.avHalv[bi]; if (!isFinite(v)) return up;
         const above = bc > v; return mode === '&150' ? up && above : mode === '|150' ? up || above : above; }
@@ -186,6 +209,7 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
       if (!(isFinite(btc.sma[bi]) && bc > btc.sma[bi])) return [];
       if (bmin > 0 && !(M.breadth[g] != null && M.breadth[g] >= bmin)) return [];
       if (P.domGate && M.dom50.below[g] === false) return []; // USDT dominance test: new picks only while dominance is falling
+      if (P.fngGate && M.fng[g] != null && M.fng[g] >= P.fngGate) return []; // Pizzino test: no new picks in extreme greed
       const ms = [], vs = [];
       top100[g].forEach(ci => { const c = coins[ci], j = c.idx[g]; if (j >= 90) ms.push(c.d.c[j] / c.d.c[j - 90] - 1); if (j >= 0 && isFinite(c.sma[j])) vs.push(c.d.c[j] / c.sma[j] - 1); });
       return cand.filter(x => top50[g].has(x.ci)).map(x => { const c = coins[x.ci], j = c.idx[g];
@@ -220,6 +244,9 @@ function summary(eq, closed, g0) {
   if (process.env.BT_FAKE) log('Made-up market:', raw.length, 'coins');
   const M = prepare(raw);
   if (process.env.BT_FAKE) DOM = fakeUsdtDom(M.btc);
+  let FNG = null; // Fear & Greed (scan/fng.js); without data the Pizzino mood rows are skipped
+  if (process.env.BT_FAKE) FNG = fakeFng(M.btc); else try { FNG = await fngData(); log('Fear & Greed days:', FNG.size); } catch (e) { log('Fear & Greed not reachable:', e.message); }
+  M.fngDays = FNG ? FNG.size : 0; M.fng = FNG ? fngSeries(M, FNG, G0) : new Array(M.W).fill(null);
   M.domDays = DOM ? DOM.size : 0; if (DOM) { M.dom50 = domSeries(M, DOM, G0, 50); M.dom100 = domSeries(M, DOM, G0, 100); }
   const end = iso(M.lastG), now = new Date(M.lastG * DAY);
   log(`${M.coins.length} coins (${M.coins.filter(c => c.delisted).length} delisted), up to ${end}. Running the tests…`);
@@ -259,7 +286,7 @@ function summary(eq, closed, g0) {
     sizing.push({ risk, maxPicks, v11: risk === BASE.risk && maxPicks === BASE.maxPicks, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd }); }));
 
   // the checks behind the rules in use (scan/experiments.js)
-  const { exec, tilt, breadth, earn, catchup, usdtDom, daxx } = runExperiments({ M, run, tradesFor, BASE, S19, S22, end });
+  const { exec, tilt, breadth, earn, catchup, usdtDom, daxx, pizzino } = runExperiments({ M, run, tradesFor, BASE, S19, S22, end });
 
   let ref = null; try { const s = JSON.parse(fs.readFileSync(STRAT, 'utf8')); const row = l => s.rows.find(r => r.label.startsWith(l));
     ref = { v11: { s2019: row('Pay Zone v1.1')?.s2019?.[0], s2022: row('Pay Zone v1.1')?.s2022?.[0] }, core: { s2019: row('Bitcoin core')?.s2019?.[0], s2022: row('Bitcoin core')?.s2022?.[0] } }; } catch (e) {}
@@ -270,7 +297,7 @@ function summary(eq, closed, g0) {
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },
-    exec, tilt, breadth, earn, catchup, usdtDom, daxx, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
+    exec, tilt, breadth, earn, catchup, usdtDom, daxx, pizzino, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
     verdict: { picksWon, fullYears: fullYears.length, beatBoth, cells: cells.length,
       tunedBeatV11: wf.tuned.b > wf.v11.b, v11BeatCoreB: wf.v11.b > wf.core.b }
   };
@@ -279,6 +306,7 @@ function summary(eq, closed, g0) {
   log(`Done in ${out.seconds}s.`);
   [['Bot fills', exec.picks], ['Sizing by strength', tilt], ['Breadth', breadth], ['Catch-up buys', catchup]].forEach(([n, rows]) => rows.forEach(r => log(`${n}, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`)));
   if (usdtDom.rows) usdtDom.rows.forEach(r => log(`USDT dominance, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)${r.core2019 ? `; core only $${r.core2019} / $${r.core2022}` : ''}`));
+  pizzino.rows.forEach(r => log(`Pizzino, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)${r.core2019 ? `; core only $${r.core2019} / $${r.core2022}` : ''}`));
   daxx.rows.forEach(r => log(`Daxx, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)${r.core2019 ? `; core only $${r.core2019} / $${r.core2022}` : ''}${r.filled != null ? `; ${Math.round(r.filled * 100)}% of signals filled` : ''}`));
   if (usdtDom.lead) log(`USDT dominance turned down a median ${usdtDom.lead.median} days before ${usdtDom.lead.n} Bitcoin 150-day buy signals since 2019 (already falling at ${usdtDom.lead.fallingAtBuy} of them)`);
   earn.runs.forEach(r => log(`Earn, ${r.label}: with picks $${r.s2019} / $${r.s2022}, core only $${r.core2019} / $${r.core22}`));
