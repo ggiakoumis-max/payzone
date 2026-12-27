@@ -92,6 +92,15 @@ function prepare(coins) {
   for (let g = 0; g < W; g++) { let n = 0, up = 0; top50[g].forEach(ci => { const c = coins[ci], j = c.idx[g]; if (j >= 0 && isFinite(c.sma[j])) { n++; if (c.d.c[j] > c.sma[j]) up++; } }); if (n >= 10) breadth[g] = up / n; }
   // Bitcoin's 50-day average (USDT dominance test: the early core buy also needs Bitcoin above it)
   btc.sma50 = btc.d.c.map((x, i) => { if (i < 49) return NaN; let t = 0; for (let k = i - 49; k <= i; k++) t += btc.d.c[k]; return t / 50; });
+  // anchored VWAP (Daxx test): the volume-weighted average price since an anchor. Typical price (high+low+close)/3, weighted
+  // by Bitcoin volume (quote volume / close). avLow = anchored at the lowest low of the past 365 days (the latest cycle
+  // low as it was known that day); avHalv = anchored at the latest halving. Both use only data up to that day.
+  { const H = btc.d.h, L = btc.d.l, Cb = btc.d.c, n = Cb.length, pv = new Float64Array(n + 1), pw = new Float64Array(n + 1);
+    for (let i = 0; i < n; i++) { const w = btc.d.v[i] / Cb[i] || 0; pv[i + 1] = pv[i] + (H[i] + L[i] + Cb[i]) / 3 * w; pw[i + 1] = pw[i] + w; }
+    const vw = (a, i) => pw[i + 1] - pw[a] > 0 ? (pv[i + 1] - pv[a]) / (pw[i + 1] - pw[a]) : NaN;
+    btc.avLow = Cb.map((x, i) => { if (i < 364) return NaN; let a = i - 364; for (let k = a; k <= i; k++) if (L[k] < L[a]) a = k; return vw(a, i); });
+    const HALV = ['2016-07-09', '2020-05-11', '2024-04-20'].map(gOf);
+    btc.avHalv = Cb.map((x, i) => { const h = HALV.filter(g => g <= btc.d.t[i]).pop(); if (h == null) return NaN; const a = btc.d.t.findIndex(t => t >= h); return a >= 0 && a <= i ? vw(a, i) : NaN; }); }
   return { coins, btc, W, lastG, top50, top100, breadth, btcEarn: earnStages(btc.d.c) }; // Earn recall stage for each Bitcoin day
 }
 
@@ -115,6 +124,17 @@ function coinTrades(c, P) {
       const j = t.ei + 2, oj = j < N ? (O ? O[j] : C[j - 1]) : null; // same fallback as fillAt when there are no opens
       if (!P.catchup || oj == null || Math.abs(oj / t.entry - 1) > 0.05) return;
       f = [T[j], oj];
+    }
+    if (P.ob) { // order-block retest (Daxx test): instead of buying the breakout, rest a buy order at the last down candle
+      // (close below open) in the 20 days before the breakout, at its top or its midpoint, for up to `wait` days. If the model
+      // sells first, or price never comes back, there is no trade. The exit stays the model's exit.
+      const Hh = c.d.h, Ll = c.d.l, Op = q => O ? O[q] : C[q - 1]; let k = -1; // without opens: the previous close
+      for (let q = t.ei - 1; q >= Math.max(1, t.ei - 20); q--) if (C[q] < Op(q)) { k = q; break; }
+      if (k < 0) return;
+      const lvl = P.ob.level === 'mid' ? (Hh[k] + Ll[k]) / 2 : Hh[k]; if (!(lvl < t.entry)) return;
+      f = null;
+      for (let j = t.ei + 1; j <= Math.min(N - 1, t.ei + P.ob.wait); j++) { if (t.xi != null && j >= t.xi) break; if (Ll[j] <= lvl) { f = [T[j], Math.min(Op(j), lvl)]; break; } }
+      if (!f) return;
     }
     const stop = t.entry * (1 - t.risk), risk = (f[1] - stop) / f[1]; if (!(risk > 0)) return; // filled below the stop: no trade
     let xt = null, xp = null;
@@ -146,7 +166,11 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
   const bmin = P.breadth ?? RULES.breadthMin, tilt = P.tilt || RULES.tilt;
   const s = runAccount(g1 - g0 + 1, {
     btcClose: i => { const b = btcAt(g0 + i); return b ? b.bc : null; },
-    coreUp: i => { const { bi, bc } = btcAt(g0 + i), up = isFinite(btc.sma150[bi]) && bc > btc.sma150[bi]; if (!P.domCore) return up;
+    coreUp: i => { const { bi, bc } = btcAt(g0 + i), up = isFinite(btc.sma150[bi]) && bc > btc.sma150[bi];
+      if (P.vwCore) { // anchored VWAP test (Daxx): 'low' / 'halv' = hold Bitcoin while above that VWAP; '&150' = and above the 150-day; '|150' = or
+        const [k, mode] = P.vwCore.split(/(?=[&|])/), v = k === 'low' ? btc.avLow[bi] : btc.avHalv[bi]; if (!isFinite(v)) return up;
+        const above = bc > v; return mode === '&150' ? up && above : mode === '|150' ? up || above : above; }
+      if (!P.domCore) return up;
       // USDT dominance test: 'early' = also hold Bitcoin while dominance is falling and Bitcoin is above its 50-day average;
       // 'exit' = leave Bitcoin early while dominance is rising; 'both' = the two together. Unknown dominance = no change.
       const fall = M['dom' + (P.domN || 50)].below[g0 + i], early = fall === true && bc > btc.sma50[bi];
@@ -201,7 +225,7 @@ function summary(eq, closed, g0) {
   log(`${M.coins.length} coins (${M.coins.filter(c => c.delisted).length} delisted), up to ${end}. Running the tests…`);
 
   const cache = new Map();
-  const tradesFor = P => { const k = `${P.entryN}|${P.atrM}|${P.rs}|${P.exec || ''}|${P.miss ? 1 : ''}|${P.skip || ''}|${P.catchup ? 1 : ''}`; if (!cache.has(k)) cache.set(k, M.coins.map(c => c.sym === 'BTC' ? [] : coinTrades(c, P))); return cache.get(k); };
+  const tradesFor = P => { const k = `${P.entryN}|${P.atrM}|${P.rs}|${P.exec || ''}|${P.miss ? 1 : ''}|${P.skip || ''}|${P.catchup ? 1 : ''}|${P.ob ? P.ob.level + P.ob.wait : ''}`; if (!cache.has(k)) cache.set(k, M.coins.map(c => c.sym === 'BTC' ? [] : coinTrades(c, P))); return cache.get(k); };
   const run = (P, from, to = end, picks = true) => simulate(M, tradesFor(P), P, from, to, picks);
   const slim = r => ({ final: r.final, dd: r.dd, trades: r.trades, win: r.win, delistedLosses: r.delistedLosses });
 
@@ -235,7 +259,7 @@ function summary(eq, closed, g0) {
     sizing.push({ risk, maxPicks, v11: risk === BASE.risk && maxPicks === BASE.maxPicks, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd }); }));
 
   // the checks behind the rules in use (scan/experiments.js)
-  const { exec, tilt, breadth, earn, catchup, usdtDom } = runExperiments({ M, run, BASE, S19, S22, end });
+  const { exec, tilt, breadth, earn, catchup, usdtDom, daxx } = runExperiments({ M, run, tradesFor, BASE, S19, S22, end });
 
   let ref = null; try { const s = JSON.parse(fs.readFileSync(STRAT, 'utf8')); const row = l => s.rows.find(r => r.label.startsWith(l));
     ref = { v11: { s2019: row('Pay Zone v1.1')?.s2019?.[0], s2022: row('Pay Zone v1.1')?.s2022?.[0] }, core: { s2019: row('Bitcoin core')?.s2019?.[0], s2022: row('Bitcoin core')?.s2022?.[0] } }; } catch (e) {}
@@ -246,7 +270,7 @@ function summary(eq, closed, g0) {
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },
-    exec, tilt, breadth, earn, catchup, usdtDom, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
+    exec, tilt, breadth, earn, catchup, usdtDom, daxx, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
     verdict: { picksWon, fullYears: fullYears.length, beatBoth, cells: cells.length,
       tunedBeatV11: wf.tuned.b > wf.v11.b, v11BeatCoreB: wf.v11.b > wf.core.b }
   };
@@ -255,6 +279,7 @@ function summary(eq, closed, g0) {
   log(`Done in ${out.seconds}s.`);
   [['Bot fills', exec.picks], ['Sizing by strength', tilt], ['Breadth', breadth], ['Catch-up buys', catchup]].forEach(([n, rows]) => rows.forEach(r => log(`${n}, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`)));
   if (usdtDom.rows) usdtDom.rows.forEach(r => log(`USDT dominance, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)${r.core2019 ? `; core only $${r.core2019} / $${r.core2022}` : ''}`));
+  daxx.rows.forEach(r => log(`Daxx, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)${r.core2019 ? `; core only $${r.core2019} / $${r.core2022}` : ''}${r.filled != null ? `; ${Math.round(r.filled * 100)}% of signals filled` : ''}`));
   if (usdtDom.lead) log(`USDT dominance turned down a median ${usdtDom.lead.median} days before ${usdtDom.lead.n} Bitcoin 150-day buy signals since 2019 (already falling at ${usdtDom.lead.fallingAtBuy} of them)`);
   earn.runs.forEach(r => log(`Earn, ${r.label}: with picks $${r.s2019} / $${r.s2022}, core only $${r.core2019} / $${r.core22}`));
   log(`Earn recall: cash out of Earn 2+ days before ${earn.ready2days} of ${earn.buys} core buys since 2019 (1+ day: ${earn.ready1day})`);

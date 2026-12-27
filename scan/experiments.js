@@ -6,6 +6,7 @@
 //   breadth  new picks only while enough of the 50 most-traded coins are above their 200-day average: adopted in v1.3
 //   catchup  missed mornings: drop that day's buys, or buy the next morning if still within 5% of the signal (Dec 2026 test)
 //   usdtDom  USDT dominance (USDT's share of the crypto market) as a liquidity signal for the core and the picks (Dec 2026 test)
+//   daxx     Kyle Stagoll ("Daxx", Market Mastery): anchored VWAP for the core, weekly-style order-block retest entries for picks
 //   earn     the Earn recall rule: interest given up vs cash ready for the 150-day buy (Bybit can take 48 hours to redeem)
 // Ideas tested and rejected (Krown, Weinstein, funding, take-profit, early entries, pyramiding, ETH/BTC, reclaim,
 // liquidity, volatility core, DCA) are recorded with their results in the rulebook; their code was removed in Dec 2026.
@@ -13,7 +14,7 @@
 const DAY = 864e5;
 const gOf = iso => Date.parse(iso + 'T00:00:00Z') / DAY, G0 = Date.UTC(2017, 0, 1) / DAY;
 
-function runExperiments({ M, run, BASE, S19, S22, end }) {
+function runExperiments({ M, run, tradesFor, BASE, S19, S22, end }) {
   const BOT = { risk: 0.01, exec: 'nextOpen' }; // the bot's settings: 1% risk a pick, filled at the next day's open
   const row = (label, o, extra) => { const P = Object.assign({}, BASE, o), a = run(P, S19), b = run(P, S22);
     return Object.assign({ label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win }, extra); };
@@ -78,7 +79,23 @@ function runExperiments({ M, run, BASE, S19, S22, end }) {
     usdtDom = { days: M.domDays, rows, lead: { n: leads.length, median: leads.length ? leads[leads.length >> 1] : null, all: leads, fallingAtBuy: falling } };
   }
 
-  return { exec, tilt, breadth, earn, catchup, usdtDom };
+  // Daxx (Kyle Stagoll): anchored VWAP as the core's switch, and buying the order-block retest instead of the breakout
+  const base = tradesFor(Object.assign({}, BASE, BOT)).reduce((a, l) => a + l.length, 0);
+  const daxx = { rows: [['v1.3 as now', {}],
+    ['Core: Bitcoin above its VWAP from the 365-day low (instead of the 150-day)', { vwCore: 'low' }],
+    ['Core: above the 150-day AND the VWAP from the 365-day low', { vwCore: 'low&150' }],
+    ['Core: above the 150-day OR the VWAP from the 365-day low', { vwCore: 'low|150' }],
+    ['Core: Bitcoin above its VWAP from the last halving', { vwCore: 'halv' }],
+    ['Core: above the 150-day AND the halving VWAP', { vwCore: 'halv&150' }],
+    ['Picks: buy the order-block retest (top of block), within 10 days', { ob: { level: 'top', wait: 10 } }],
+    ['Picks: buy the order-block retest (top of block), within 30 days', { ob: { level: 'top', wait: 30 } }],
+    ['Picks: buy the order-block midpoint, within 30 days', { ob: { level: 'mid', wait: 30 } }]].map(([label, o]) => {
+      const r = row(label, Object.assign({}, BOT, o)), P = Object.assign({}, BASE, BOT, o);
+      if (o.vwCore || label === 'v1.3 as now') Object.assign(r, { core2019: run(P, S19, end, false).final, core2022: run(P, S22, end, false).final });
+      if (o.ob) r.filled = Math.round(tradesFor(P).reduce((a, l) => a + l.length, 0) / base * 1000) / 1000;
+      return r; }) };
+
+  return { exec, tilt, breadth, earn, catchup, usdtDom, daxx };
 }
 
 module.exports = { runExperiments };
