@@ -18,7 +18,7 @@ const src = require('./sources');
 const { buildAlert, sendTelegram, sendEmail } = require('./alert');
 
 const ROOT = path.join(__dirname, '..');
-const readJSON = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return d; } };
+const readJSON = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
 // Bybit list, cached in the repository because Bybit blocks some cloud regions
@@ -61,7 +61,7 @@ async function main({ env = process.env, sources = src, send = { sendTelegram, s
   fs.writeFileSync(HIST, JSON.stringify(hist.slice(-400)));
 
   let mine = null;
-  if (env.MY_TRADES) { try { mine = JSON.parse(env.MY_TRADES); log('Your trades:', Array.isArray(mine) ? mine.length : 0); } catch (e) { log('MY_TRADES is not valid, so your trades were skipped. Copy it again from the page.'); } }
+  if (env.MY_TRADES) { try { mine = JSON.parse(env.MY_TRADES); log('Your trades:', Array.isArray(mine) ? mine.length : 0); } catch { log('MY_TRADES is not valid, so your trades were skipped. Copy it again from the page.'); } }
   const account = +String(env.ACCOUNT || '').replace(/[^0-9.]/g, '') || 0;
   const brisbaneDay = new Date(Date.now() + 10 * 3600e3).getUTCDay(); // 1 = Monday
   const { text, html, subject, quiet } = buildAlert(result, prev, env.SITE_URL, mine, { account, plan: result.plan, full: !!env.FORCE || brisbaneDay === 1 });

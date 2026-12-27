@@ -30,7 +30,7 @@ async function coinList(top, cgKey) {
       await sleep(2500);
     }
     if (out.length) return out;
-  } catch (e) { out.length = 0; }
+  } catch { out.length = 0; }
   const j = await getJSON('https://api.coinmarketcap.com/data-api/v3/cryptocurrency/listing?start=1&limit=400&sortBy=market_cap&sortType=desc&convert=USD');
   return ((j.data || {}).cryptoCurrencyList || []).map(x => { const q = (x.quotes || [])[0] || {};
     return { id: x.id, symbol: x.symbol, name: x.name, tags: x.tags || [], market_cap_rank: x.cmcRank, market_cap: q.marketCap, current_price: q.price,
@@ -62,8 +62,8 @@ async function okxKlines(sym) { // fallback where Binance is blocked: about 4 ye
 }
 async function klines(sym) {
   if (!/^[A-Z0-9]{1,15}$/.test(sym)) return null;
-  if (state.binanceOK) { try { const k = await binanceKlines(sym + 'USDT'); if (k.length) return k; } catch (e) { /* fall through */ } }
-  try { return await okxKlines(sym); } catch (e) { return null; }
+  if (state.binanceOK) { try { const k = await binanceKlines(sym + 'USDT'); if (k.length) return k; } catch { /* fall through */ } }
+  try { return await okxKlines(sym); } catch { return null; }
 }
 
 // ---- every Binance USDT pair ever listed, delisted ones included (for the stress test) ----
@@ -72,10 +72,21 @@ async function binancePairs() {
   return j.symbols.filter(s => s.quoteAsset === 'USDT').map(s => ({ base: s.baseAsset, pair: s.symbol, live: s.status === 'TRADING' }));
 }
 
-// ---- Bybit spot USDT pairs (null if Bybit can't be reached, e.g. blocked in the server's region) ----
+// ---- Bybit spot USDT pairs. Bybit blocks US servers (GitHub's), so CoinGecko's list of Bybit's pairs is the backup ----
 async function bybitCoins() {
-  const j = await getJSON('https://api.bybit.com/v5/market/instruments-info?category=spot&limit=1000', { tries: 2 });
-  return j.result.list.filter(x => x.quoteCoin === 'USDT' && x.status === 'Trading').map(x => x.baseCoin);
+  try {
+    const j = await getJSON('https://api.bybit.com/v5/market/instruments-info?category=spot&limit=1000', { tries: 1 });
+    return j.result.list.filter(x => x.quoteCoin === 'USDT' && x.status === 'Trading').map(x => x.baseCoin);
+  } catch { /* blocked: use CoinGecko below */ }
+  const out = new Set();
+  for (let page = 1; page <= 15; page++) { // 100 pairs a page; CoinGecko's free API allows a few requests a minute
+    const j = await getJSON(`https://api.coingecko.com/api/v3/exchanges/bybit_spot/tickers?page=${page}&depth=false`, { tries: 3 });
+    const t = j.tickers || [];
+    t.filter(x => x.target === 'USDT' && !x.is_stale && !x.is_anomaly && /^[A-Z0-9]{1,15}$/.test(x.base)).forEach(x => out.add(x.base));
+    if (t.length < 100) break;
+    await sleep(6500);
+  }
+  return [...out];
 }
 
 // Bitcoin funding rate, 7-day average as a yearly rate (market heat). OKX first (reachable from GitHub), Bybit as backup.
@@ -84,7 +95,7 @@ async function funding() {
     const j = await getJSON('https://www.okx.com/api/v5/public/funding-rate-history?instId=BTC-USDT-SWAP&limit=21', { tries: 2 });
     const r = (j.data || []).map(x => +x.fundingRate).filter(isFinite);
     if (r.length >= 15) return { fund7: r.reduce((a, x) => a + x, 0) / r.length * 3 * 365, src: 'OKX', asOf: new Date(+j.data[0].fundingTime).toISOString() };
-  } catch (e) { /* try Bybit */ }
+  } catch { /* try Bybit */ }
   const j = await getJSON('https://api.bybit.com/v5/market/funding/history?category=linear&symbol=BTCUSDT&limit=21', { tries: 2 });
   const L = (j.result && j.result.list) || [], r = L.map(x => +x.fundingRate).filter(isFinite);
   if (r.length < 15) throw new Error('not enough funding data');

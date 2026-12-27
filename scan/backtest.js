@@ -57,7 +57,7 @@ async function binanceMarket() {
 async function pool(items, n, fn) {
   let next = 0; const out = new Array(items.length);
   await Promise.all(Array.from({ length: n }, async () => {
-    while (next < items.length) { const k = next++; try { out[k] = await fn(items[k], k); } catch (e) { out[k] = null; } await src.sleep(80); }
+    while (next < items.length) { const k = next++; try { out[k] = await fn(items[k], k); } catch { out[k] = null; } await src.sleep(80); }
   }));
   return out;
 }
@@ -289,7 +289,7 @@ function summary(eq, closed, g0) {
   const { exec, tilt, breadth, earn, catchup, usdtDom, daxx, pizzino } = runExperiments({ M, run, tradesFor, BASE, S19, S22, end });
 
   let ref = null; try { const s = JSON.parse(fs.readFileSync(STRAT, 'utf8')); const row = l => s.rows.find(r => r.label.startsWith(l));
-    ref = { v11: { s2019: row('Pay Zone v1.1')?.s2019?.[0], s2022: row('Pay Zone v1.1')?.s2022?.[0] }, core: { s2019: row('Bitcoin core')?.s2019?.[0], s2022: row('Bitcoin core')?.s2022?.[0] } }; } catch (e) {}
+    ref = { v11: { s2019: row('Pay Zone v1.1')?.s2019?.[0], s2022: row('Pay Zone v1.1')?.s2022?.[0] }, core: { s2019: row('Bitcoin core')?.s2019?.[0], s2022: row('Bitcoin core')?.s2022?.[0] } }; } catch {}
 
   const out = {
     ranAt: new Date().toISOString(), fake: !!process.env.BT_FAKE, to: end, seconds: Math.round((Date.now() - t0) / 1000),
