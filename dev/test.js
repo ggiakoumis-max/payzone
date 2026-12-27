@@ -113,7 +113,8 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(r.earn && r.earn.runs.length === 3 && r.earn.runs[0].s2019 === r.tilt[3].s2019 && r.earn.runs[1].s2019 <= r.earn.runs[0].s2019 && r.earn.runs[2].s2019 <= r.earn.runs[1].s2019 && r.earn.buys > 0, 'Earn test missing or out of order');
     ok(Array.isArray(r.catchup) && r.catchup.length === 5 && r.catchup[0].s2019 === r.tilt[3].s2019 && r.catchup.every(x => isFinite(x.s2019)), 'catch-up test missing, or its first row differs');
     ok(r.usdtDom && r.usdtDom.rows.length === 7 && r.usdtDom.rows[0].s2019 === r.tilt[3].s2019 && r.usdtDom.rows[0].core2019 === r.earn.runs[0].core2019 && r.usdtDom.rows.every(x => isFinite(x.s2019)) && r.usdtDom.lead.n >= 0, 'USDT dominance test missing, or its "now" row differs');
-    delete r.usdtDom;
+    ok(r.daxx && r.daxx.rows.length === 9 && r.daxx.rows[0].s2019 === r.tilt[3].s2019 && r.daxx.rows.every(x => isFinite(x.s2019)) && r.daxx.rows.slice(6).every(x => x.filled > 0 && x.filled < 1), 'Daxx test missing, or its "now" row differs');
+    delete r.usdtDom; delete r.daxx;
     delete r.ranAt; delete r.seconds; delete r.exec; delete r.tilt; delete r.breadth; delete r.earn; delete r.catchup;
     same('stress-test', r);
   });
