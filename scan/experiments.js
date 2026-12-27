@@ -5,12 +5,13 @@
 //   tilt     sizing picks by signal strength (momentum tier), at the bot's settings: adopted in v1.2
 //   breadth  new picks only while enough of the 50 most-traded coins are above their 200-day average: adopted in v1.3
 //   catchup  missed mornings: drop that day's buys, or buy the next morning if still within 5% of the signal (Dec 2026 test)
+//   usdtDom  USDT dominance (USDT's share of the crypto market) as a liquidity signal for the core and the picks (Dec 2026 test)
 //   earn     the Earn recall rule: interest given up vs cash ready for the 150-day buy (Bybit can take 48 hours to redeem)
 // Ideas tested and rejected (Krown, Weinstein, funding, take-profit, early entries, pyramiding, ETH/BTC, reclaim,
 // liquidity, volatility core, DCA) are recorded with their results in the rulebook; their code was removed in Dec 2026.
 'use strict';
 const DAY = 864e5;
-const gOf = iso => Date.parse(iso + 'T00:00:00Z') / DAY;
+const gOf = iso => Date.parse(iso + 'T00:00:00Z') / DAY, G0 = Date.UTC(2017, 0, 1) / DAY;
 
 function runExperiments({ M, run, BASE, S19, S22, end }) {
   const BOT = { risk: 0.01, exec: 'nextOpen' }; // the bot's settings: 1% risk a pick, filled at the next day's open
@@ -50,7 +51,34 @@ function runExperiments({ M, run, BASE, S19, S22, end }) {
   const catchup = [['Bot never misses a morning (as now)', {}], ['Misses 1 morning in 20, buys dropped', { skip: 20 }], ['Misses 1 morning in 20, catch-up buys', { skip: 20, catchup: true }],
     ['Misses 1 morning in 10, buys dropped', { skip: 10 }], ['Misses 1 morning in 10, catch-up buys', { skip: 10, catchup: true }]].map(([label, o]) => row(label, Object.assign({}, BOT, o)));
 
-  return { exec, tilt, breadth, earn, catchup };
+  // USDT dominance: does its turn down (money moving from USDT back into crypto) beat the 150-day rule? Bot settings.
+  // lead = for each Bitcoin 150-day buy signal since 2019, how many days earlier dominance had last turned down
+  let usdtDom = { days: M.domDays || 0, note: 'no USDT dominance data this run' };
+  if (M.dom50) {
+    const NOW = 'v1.3 as now', coreToo = o => o.domCore;
+    const rows = [[NOW, {}], ['Picks only while USDT dominance is falling (below its 50-day average)', { domGate: true }],
+      ['Core buys early while dominance falls (50-day) and Bitcoin is above its 50-day', { domCore: 'early' }],
+      ['Core buys early, dominance on its 100-day average', { domCore: 'early', domN: 100 }],
+      ['Core leaves early while dominance rises (50-day)', { domCore: 'exit' }],
+      ['Core: early buy and early exit (50-day)', { domCore: 'both' }],
+      ['Early core buy + picks only while dominance falls', { domCore: 'early', domGate: true }]].map(([label, o]) => {
+      const r = row(label, Object.assign({}, BOT, o));
+      if (coreToo(o) || label === NOW) { const P = Object.assign({}, BASE, BOT, o); Object.assign(r, { core2019: run(P, S19, end, false).final, core2022: run(P, S22, end, false).final }); }
+      return r; });
+    const B = M.btc, D = M.dom50, leads = []; let falling = 0;
+    for (let i = 1; i < B.d.c.length; i++) {
+      const up = c => isFinite(B.sma150[c]) && B.d.c[c] > B.sma150[c];
+      if (!(up(i) && !up(i - 1)) || B.d.t[i] < gOf(S19)) continue;
+      const g = B.d.t[i] - G0; if (g < 0 || g >= M.W) continue;
+      if (D.below[g] === true) falling++;
+      let k = g; while (k > 0 && D.below[k] !== false) k--; // back to the last day dominance was still rising
+      if (D.below[k] === false && k < g) leads.push(g - k);
+    }
+    leads.sort((a, b) => a - b);
+    usdtDom = { days: M.domDays, rows, lead: { n: leads.length, median: leads.length ? leads[leads.length >> 1] : null, all: leads, fallingAtBuy: falling } };
+  }
+
+  return { exec, tilt, breadth, earn, catchup, usdtDom };
 }
 
 module.exports = { runExperiments };
