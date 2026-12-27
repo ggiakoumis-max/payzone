@@ -105,9 +105,9 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
   }
 
   let acct = 1000, riskP = 1, mode = 'full';
-  try { const v = JSON.parse(localStorage.getItem('tr-size3') || 'null'); if (v) { acct = +v.acct || 1000; riskP = +v.riskP || 1; mode = v.mode || 'full'; } } catch (e) {}
+  try { const v = JSON.parse(localStorage.getItem('tr-size3') || 'null'); if (v) { acct = +v.acct || 1000; riskP = +v.riskP || 1; mode = v.mode || 'full'; } } catch {}
   $('acct').value = acct; $('riskp').value = riskP; $('mode').value = mode;
-  const saveSize = () => { try { localStorage.setItem('tr-size3', JSON.stringify({ acct, riskP, mode })); } catch (e) {} };
+  const saveSize = () => { try { localStorage.setItem('tr-size3', JSON.stringify({ acct, riskP, mode })); } catch {} };
   $('mode').addEventListener('change', e => { mode = e.target.value; saveSize(); if (scan) renderPicks(); renderTrades(); });
   $('acct').addEventListener('input', e => { acct = Math.max(0, +e.target.value || 0); saveSize(); if (scan) renderPicks(); renderTrades(); });
   $('riskp').addEventListener('input', e => { riskP = Math.min(5, Math.max(0.5, +e.target.value || 1)); saveSize(); if (scan) renderPicks(); renderTrades(); });
@@ -369,23 +369,23 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
         const q = +$('mtQty').value;
         await tradesRef.doc(id).set({ sym, entryDate: d, entryPx: px, cost: amt, qty: q > 0 ? q : null, note: $('mtNote').value.trim().slice(0, 120), status: 'open', createdAt: new Date().toISOString() });
         $('mtMsg').textContent = `Added ${sym}.`; $('mtSym').value = ''; $('mtPx').value = ''; $('mtAmt').value = ''; $('mtQty').value = ''; $('mtNote').value = '';
-      } catch (err) { $('mtMsg').textContent = 'Couldn\'t save the trade. Try again.'; }
+      } catch { $('mtMsg').textContent = 'Couldn\'t save the trade. Try again.'; }
       $('mtAdd').disabled = false;
     });
     document.addEventListener('click', async e => {
       const b = e.target.closest('[data-act]'); if (!b || !tradesRef) return;
       const id = b.dataset.id, act = b.dataset.act;
-      if (act === 'stopset') { b.disabled = true; try { await tradesRef.doc(id).update({ myStop: +b.dataset.stop }); } catch (err) { b.disabled = false; b.textContent = 'Couldn\'t save, try again'; } return; }
+      if (act === 'stopset') { b.disabled = true; try { await tradesRef.doc(id).update({ myStop: +b.dataset.stop }); } catch { b.disabled = false; b.textContent = 'Couldn\'t save, try again'; } return; }
       if (act === 'close') { closing = closing === id ? null : id; confirmDel = null; renderTrades(); }
       else if (act === 'cancel') { closing = null; renderTrades(); }
       else if (act === 'saveclose') {
         const x = +$('cx-' + id).value, d = $('cd-' + id).value;
         if (!(x > 0) || !d) { b.textContent = 'Enter the sell price and date'; return; }
         b.disabled = true;
-        try { await tradesRef.doc(id).update({ status: 'closed', exitPx: x, exitDate: d }); closing = null; } catch (err) { b.disabled = false; b.textContent = 'Couldn\'t save, try again'; }
+        try { await tradesRef.doc(id).update({ status: 'closed', exitPx: x, exitDate: d }); closing = null; } catch { b.disabled = false; b.textContent = 'Couldn\'t save, try again'; }
       } else if (act === 'del') {
         if (confirmDel !== id) { confirmDel = id; renderTrades(); return; }
-        try { await tradesRef.doc(id).delete(); } catch (err) { $('mtMsg').textContent = 'Couldn\'t delete the trade. Try again.'; }
+        try { await tradesRef.doc(id).delete(); } catch { $('mtMsg').textContent = 'Couldn\'t delete the trade. Try again.'; }
         confirmDel = null;
       }
     });
@@ -512,7 +512,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
   const dt = s => s ? new Date(s).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
   const T = window.PZ_TRADES; // GitHub page only: trades kept in this browser
   if (T) {
-  const ls = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
+  const ls = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
   const msg = t => { $('bkMsg').textContent = t; };
   function status() {
     const o = T.load(), n = Object.keys(o).length, open = Object.values(o).filter(t => t.status !== 'closed').length;
@@ -548,13 +548,13 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
       if (!T.save(o)) throw new Error('storage');
       T.emit(); ls.set(T.KEY + '-backup', new Date().toISOString()); status();
       msg(`Restored ${add} trade${add === 1 ? '' : 's'}${same ? ` (${same} already here, left as they were)` : ''}.`);
-    } catch (err) { msg('That file isn\'t a Pay Zone backup. Choose the payzone-trades-….json file you downloaded.'); }
+    } catch { msg('That file isn\'t a Pay Zone backup. Choose the payzone-trades-….json file you downloaded.'); }
   });
   $('bkTg').addEventListener('click', async () => {
     const open = Object.values(T.load()).filter(t => t.status !== 'closed')
       .map(t => Object.assign({ s: t.sym, d: t.entryDate, p: +t.entryPx }, t.myStop > 0 ? { st: +t.myStop } : {}));
     const text = JSON.stringify(open);
-    let ok = false; try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {}
+    let ok = false; try { await navigator.clipboard.writeText(text); ok = true; } catch {}
     const old = $('bk').querySelector('textarea'); if (old) old.remove();
     if (!ok) { const ta = document.createElement('textarea'); ta.value = text; ta.readOnly = true; $('bk').appendChild(ta); ta.select(); }
     ls.set(T.KEY + '-tg', new Date().toISOString()); status();

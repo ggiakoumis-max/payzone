@@ -6,8 +6,8 @@ window.PZ_ENV = 'github';
 (() => {
   const get = f => fetch('data/' + f + '?t=' + Date.now(), { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
   const KEY = 'payzone-trades-v1';
-  const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) { return {}; } };
-  const save = o => { try { localStorage.setItem(KEY, JSON.stringify(o)); localStorage.setItem(KEY + '-changed', new Date().toISOString()); setTimeout(() => window.PZ_BACKUP && window.PZ_BACKUP(), 0); return true; } catch (e) { return false; } };
+  const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch { return {}; } };
+  const save = o => { try { localStorage.setItem(KEY, JSON.stringify(o)); localStorage.setItem(KEY + '-changed', new Date().toISOString()); setTimeout(() => window.PZ_BACKUP && window.PZ_BACKUP(), 0); return true; } catch { return false; } };
   const subs = new Set();
   const emit = () => { const o = load(); const q = { docs: Object.keys(o).map(id => ({ id, data: () => o[id] })) }; subs.forEach(cb => cb(q)); };
   const tradeDoc = id => ({
