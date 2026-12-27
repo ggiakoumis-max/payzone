@@ -27,7 +27,7 @@ const excluded = c => STABLE.has(c.symbol.toUpperCase()) || BADNAME.test(c.name)
 // Daily candles for one coin, or the reason there are none
 async function history(c, klines) {
   let k = null;
-  try { k = await klines(c.symbol.toUpperCase()); } catch (e) { k = null; }
+  try { k = await klines(c.symbol.toUpperCase()); } catch { k = null; }
   if (!Array.isArray(k) || !k.length) return { why: 'not on Binance' };
   const now = Date.now(), done = k.filter(x => x[6] < now); // completed candles only
   // the same ticker can be a different coin on Binance: require the price within 10% of the market-cap list
@@ -107,7 +107,7 @@ function liveRecord(rows, btcMap) {
   const btc = rows.find(r => r.sym === 'BTC'); if (!btc || !btc.rec.t.length) return null;
   const days = btc.rec.t, cost = P.cost, risk = P.risk;
   const elig = rows.filter(r => r.pickable);
-  elig.forEach(r => { try { const r2 = run(r._d, btcMap, false, true); r.trsNoRS = r2 ? r2.trs : []; } catch (e) { r.trsNoRS = []; } });
+  elig.forEach(r => { try { const r2 = run(r._d, btcMap, false, true); r.trsNoRS = r2 ? r2.trs : []; } catch { r.trsNoRS = []; } });
   const pxOn = (r, t) => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.c[i] : null; };
   // breadth filter on each past day: the same 50 most-traded coins (Bitcoin excluded) as today's market reading
   const top50 = rows.filter(r => r.sym !== 'BTC' && r.qv30 != null).sort((a, b) => b.qv30 - a.qv30).slice(0, P.pickTop);
@@ -275,4 +275,4 @@ async function scan(TOP, opts) {
   return { ranAt: new Date().toISOString(), rules: VERSION, engine: ENGINE, live, top: TOP, count: coins.length, skipped, failed, market, picks, watch, stats, exchange: bybit ? 'Bybit spot' : null, coins };
 }
 
-module.exports = { scan, run, excluded, ENGINE, LIVE0 };
+module.exports = { scan, run, excluded };

@@ -55,4 +55,4 @@ function earnNow(C, P = EARN) {
 const ICON = { up: '🟢', flip: '🟠', turning: '🟡', bear: '🔵' };
 const earnLine = e => e ? `${ICON[e.stage]} Earn: ${Math.round(e.share * 100)}% of waiting cash in Bybit Earn · ${e.why}` : null;
 
-module.exports = { EARN, earnStages, earnNow, earnLine };
+module.exports = { earnStages, earnNow, earnLine };
