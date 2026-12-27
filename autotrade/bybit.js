@@ -59,4 +59,4 @@ async function wallet(call) {
   ((r.list || [])[0] || { coin: [] }).coin.forEach(c => { const w = +c.walletBalance || 0; total[c.coin] = w; free[c.coin] = Math.max(0, w - (+c.locked || 0)); });
   return { total, free };
 }
-module.exports = { client, HOSTS };
+module.exports = { client };

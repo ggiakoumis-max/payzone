@@ -65,4 +65,4 @@ function commands(updates, chatId, owner) {
   return out;
 }
 
-module.exports = { keyCheck, tripCheck, coreCheck, commands, ALLOWED };
+module.exports = { keyCheck, tripCheck, coreCheck, commands };

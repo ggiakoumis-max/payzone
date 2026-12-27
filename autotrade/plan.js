@@ -149,4 +149,4 @@ function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, earn = nu
     orders, stops: stopChanges, earn: earnMoves, notes, earnStage: scan.market.earn ? scan.market.earn.stage : null, value: V, account, coreUp: scan.market.coreUp };
 }
 
-module.exports = { plan, DEFAULTS, safetyCheck, planCore, planEarn, applyLimits };
+module.exports = { plan, DEFAULTS };

@@ -47,7 +47,7 @@ async function gather(bx, scan, cfg) {
       px[s] = await bx.ticker(pair(s)); inst[s] = await bx.instrument(pair(s));
       if (s !== 'BTC' && !(bal[s] > 0)) turnover[s] = await bx.turnover(pair(s)); // for new buys: Bybit's own volume check
       if (s !== 'BTC' && bal[s] > 0) stops[s] = await bx.openStops(pair(s));
-    } catch (e) { /* not tradable on Bybit: left out of the plan */ }
+    } catch { /* not tradable on Bybit: left out of the plan */ }
   }
   return { bal, px, inst, stops, turnover, earn: cfg.earn === false ? null : await earnInfo(bx) };
 }
@@ -118,7 +118,7 @@ async function placeStops(bx, wanted, inst, day) {
 }
 
 // State kept between runs (on the server): Telegram position, paused flag, last managed value, notices already sent today.
-const readState = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return {}; } };
+const readState = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return {}; } };
 const writeState = (f, st) => { try { fs.writeFileSync(f, JSON.stringify(st), { mode: 0o600 }); } catch (e) { log("Couldn't save the state file:", e.message); } };
 
 async function main({ env = process.env, fetchFn = fetch, send, updates, now = Date.now(),
@@ -151,7 +151,7 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
   if (st.paused) return halt(`paused (${st.paused}). Send /resume in Telegram to restart`);
 
   let scan;
-  try { scan = JSON.parse(fs.readFileSync(scanFile, 'utf8')); } catch (e) { return halt("couldn't read today's scan"); }
+  try { scan = JSON.parse(fs.readFileSync(scanFile, 'utf8')); } catch { return halt("couldn't read today's scan"); }
   const cfg = settings(env);
   const bx = client({ mode, key: env.BYBIT_KEY, secret: env.BYBIT_SECRET, fetchFn }); // signs with the real clock on every call
   try {
@@ -189,5 +189,5 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
   } catch (e) { return halt(`Bybit error: ${e.message}`, true); }
 }
 
-module.exports = { main, settings, gather, earnInfo, moveEarn, execute, placeStops };
+module.exports = { main, settings };
 if (require.main === module) main().catch(e => { console.error(e); process.exitCode = 1; });
