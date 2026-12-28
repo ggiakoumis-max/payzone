@@ -1,5 +1,5 @@
-// Earn recall rule: how much of the core's waiting cash may sit in Bybit Flexible Savings, decided by Bitcoin's
-// daily closes. The cash comes back out of Earn BEFORE the 150-day buy signal, because Bybit can take up to 48 hours
+// Earn recall rule: how much of the core's waiting cash may sit in an Earn product, decided by Bitcoin's
+// daily closes. The cash comes back out of Earn BEFORE the 150-day buy signal, because Earn can take up to 48 hours
 // to redeem and buying a day late cost about 30% in testing. A false alarm only costs a few days' interest.
 //
 //   up        Bitcoin above its 150-day average: the core holds Bitcoin, nothing in Earn
@@ -53,6 +53,6 @@ function earnNow(C, P = EARN) {
 }
 
 const ICON = { up: '🟢', flip: '🟠', turning: '🟡', bear: '🔵' };
-const earnLine = e => e ? `${ICON[e.stage]} Earn: ${Math.round(e.share * 100)}% of waiting cash in Bybit Earn · ${e.why}` : null;
+const earnLine = e => e ? `${ICON[e.stage]} Earn: ${Math.round(e.share * 100)}% of waiting cash in Binance Earn · ${e.why}` : null;
 
 module.exports = { earnStages, earnNow, earnLine };

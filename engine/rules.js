@@ -13,7 +13,7 @@ const RULES = Object.freeze({
   paraM: 2,      // ... the stop tightens to 2 x ATR
   rsN: 50,       // beating Bitcoin: coin price in BTC above its own 50-day average
   coreN: 150,    // Bitcoin core: hold Bitcoin above its 150-day average, cash below
-  safetyK: 2,    // Bybit safety stop-loss sits 2 x ATR below the exit stop
+  safetyK: 2,    // Binance safety stop-loss sits 2 x ATR below the exit stop
   cost: 0.002,   // trading cost per side (fee + slippage)
   maxPicks: 8,   // up to 8 picks ...
   risk: 0.015,   // ... each sized so its stop loses 1.5% of the account (max 40% in one coin)
@@ -74,7 +74,7 @@ function walk(d, ind, P = RULES, useRS = true) {
       pos.peak = Math.max(pos.peak, C[i]);
       if (P.paraX && i >= 15 && C[i] / C[i - 15] >= 1 + P.paraX) pos.m = P.paraM;
       pos.stop = Math.max(pos.stop, pos.peak - pos.m * ind.atr[i]);
-      trades[trades.length - 1].sp.push(pos.stop); // the stop after each close (the bot dry run places its Bybit safety stop from it)
+      trades[trades.length - 1].sp.push(pos.stop); // the stop after each close (the bot dry run places its Binance safety stop from it)
       if (C[i] < pos.stop) { const t = trades[trades.length - 1]; t.xi = i; t.exit = C[i]; t.peak = pos.peak; pos = null; }
     } else if (C[i] > ind.sma[i] && C[i] > hh && (!useRS || ind.rsOk[i])) {
       const stop = C[i] - P.atrM * ind.atr[i];

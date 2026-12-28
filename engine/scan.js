@@ -1,17 +1,17 @@
 // Pay Zone daily scan (the rules in engine/rules.js). Pure calculation: the caller supplies the data sources.
-//   scan(top, { list, bybit, klines }) -> the scan result written to site/data/scan.json
+//   scan(top, { list, listed, klines }) -> the scan result written to site/data/scan.json
 //   list(top)     -> coins by market cap [{ id, symbol, name, tags, market_cap_rank, market_cap, current_price,
 //                     price_change_percentage_24h, price_change_percentage_7d_in_currency }]
-//   bybit         -> array of coin symbols with a USDT spot pair on Bybit, or null if unknown
+//   listed        -> array of coin symbols with a USDT spot pair on Binance (the bot's exchange), or null if unknown
 //   klines(sym)   -> Binance-format daily candles [openTime, open, high, low, close, vol, closeTime, quoteVol], or null
 // History: v18 standalone runner; v19 (Dec 2026) shares engine/rules.js with the stress test and drops unused code paths.
 'use strict';
 const { RULES: P, VERSION, DAY, indicators, walk, tierOf } = require('./rules');
 const { runAccount } = require('./account');
-const { earnNow, earnStages } = require('./earn');
+const { earnNow } = require('./earn');
 const { DEFAULTS: BOT } = require('../autotrade/plan');
-const { botSim, DRY_START, BYBIT_SHARE } = require('./botsim'); // the auto-trader's own settings: the bot dry run follows them exactly
-const CASH_YIELD = 0.04; // interest on the cash side (USDT in Bybit Earn), a year
+const { botSim, DRY_START } = require('./botsim'); // the auto-trader's own settings: the bot dry run follows them exactly
+const CASH_YIELD = 0.04; // interest on the cash side (USDT in an Earn product), a year. The bot leaves its USDT in the account, so its dry run earns none
 
 const ENGINE = 19;
 const LIVE0 = Date.UTC(2026, 9, 1); // Live record start: a model $1,000 on these rules from 1 Oct 2026
@@ -62,7 +62,7 @@ function run(d, btcMap, isBtc, noRS) {
   const closed = trades.filter(t => t.xi != null);
   const wins = closed.filter(t => t.exit > t.entry).length;
   const tl = closed.map(t => ({ t: d.t[t.ei], risk: t.risk, ret: (t.exit / t.entry) * (1 - P.cost) * (1 - P.cost) - 1, mfe: t.peak / t.entry - 1 }));
-  // sf: the Bybit safety stop resting through each day of the trade (set after the previous close), for the bot dry run
+  // sf: the Binance safety stop resting through each day of the trade (set after the previous close), for the bot dry run
   const safeBy = t => { const o = {}; (t.sp || []).forEach((st, k) => { const j = t.ei + k; if (j + 1 < N && d.t[j + 1] >= LIVE0) o[d.t[j + 1]] = st - P.safetyK * atr[j]; }); return o; };
   const trs = trades.map(t => ({ et: d.t[t.ei], ep: t.entry, risk: t.risk, xt: t.xi != null ? d.t[t.xi] : null, xp: t.xi != null ? t.exit : null, sf: safeBy(t) }));
   const last = trades[trades.length - 1];
@@ -80,7 +80,7 @@ function run(d, btcMap, isBtc, noRS) {
     sellRet: sellNow ? last.exit / last.entry - 1 : null,
     entryDate: open ? day(d.t[open.ei]) : null, entryPx: open ? open.entry : null,
     stop: stopNow, tight: !!open && open.m !== P.atrM,
-    safety: open ? stopNow - P.safetyK * atr[i] : null, // Bybit stop-loss: safety net below the close-based stop
+    safety: open ? stopNow - P.safetyK * atr[i] : null, // Binance stop-loss: safety net below the close-based stop
     rs: rsOk[i], rsVs: rsVs[i], lastExit: lastExit ? day(d.t[lastExit.xi]) : null, lastExitRet: lastExit ? lastExit.exit / lastExit.entry - 1 : null,
     trigger: open ? null : nextHH,          // a close above this (and above the 200-day, beating Bitcoin) = buy
     sma200: sma[i], sma150: sma150[i],
@@ -138,7 +138,7 @@ function liveRecord(rows, btcMap, extra = [], prevLive = null) {
     memo.set(di, out); return out;
   };
   // the model account (engine/account.js, shared with the stress test), on the live data
-  function sim(key, withPicks, o = {}) { // o: { risk, earn, start } to run the model at the bot's settings and capital
+  function sim(key, withPicks, o = {}) { // o: { risk, noYield, start } to run the model at the bot's settings and capital
     const T = []; if (withPicks) elig.forEach(r => (r[key] || []).forEach(tr => { if (tr.et >= LIVE0 && tr.risk <= P.maxRisk) T.push(Object.assign({ sym: r.sym, row: r }, tr)); }));
     const s = runAccount(days.length, {
       btcClose: di => btc.rec.c[di],
@@ -154,30 +154,28 @@ function liveRecord(rows, btcMap, extra = [], prevLive = null) {
         return cand.map(tr => { const i = tr.row.rec.t.indexOf(t); const mp = pctArr(ms, tr.row.rec.m90[i]); return { key: tr.sym, tr, entry: tr.ep, risk: tr.risk, size: P.tilt[tierOf(mp)], sc: 0.6 * mp + 0.2 * pctArr(vs, tr.row.rec.v200[i]) }; })
           .sort((a, b) => b.sc - a.sc);
       },
-      ...(o.earn ? { cashShare: di => di ? (o.earn[days[di - 1]] || 0) : 0 } : {})
-    }, { start: o.start ?? 1000, cost, cashYield: CASH_YIELD, risk: o.risk ?? risk, maxPicks: P.maxPicks, maxWeight: P.maxWeight });
+    }, { start: o.start ?? 1000, cost, cashYield: o.noYield ? 0 : CASH_YIELD, risk: o.risk ?? risk, maxPicks: P.maxPicks, maxWeight: P.maxWeight });
     return { eq: s.eq.map(v => Math.round(v * 100) / 100), closed: s.closed, inBtc: s.parked,
       open: s.pos.map(p => ({ sym: p.tr.sym, in: day(p.tr.et), entry: rd(p.tr.ep, 6), now: rd(p.last, 6), ret: rd(p.last / p.tr.ep - 1, 3), usd: Math.round(p.q * p.last - p.cost) })) };
   }
   // Bot dry run: the auto-trader's exact protocol on paper from 1 Oct (engine/botsim.js, shared with the stress test).
   function bot(withPicks) {
     const at = (r, k, t) => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec[k][i] : null; };
-    const stg = earnStages(btc._d.c), earnOf = {}; btc._d.t.forEach((t, k) => { if (t >= LIVE0 && stg[k]) earnOf[t] = stg[k].share; });
     const adapt = tr => tr.x || (tr.x = { sym: tr.sym, ep: tr.ep, risk: tr.risk, xp: tr.xp, exitAt: i => tr.xt === days[i],
       open: i => at(tr.row, 'o', days[i]), low: i => at(tr.row, 'l', days[i]), close: i => pxOn(tr.row, days[i]), safety: i => tr.sf[days[i]], safetyNow: tr.row.safety,
-      turnover: i => { const v = i > 0 ? at(tr.row, 'v', days[i - 1]) : null; return v == null ? null : v * BYBIT_SHARE; } });
-    const r = botSim({ n: days.length, cfg: BOT, cost, cashYield: CASH_YIELD, label: i => day(days[i]),
+      turnover: i => { const v = i > 0 ? at(tr.row, 'v', days[i - 1]) : null; return v; } });
+    const r = botSim({ n: days.length, cfg: BOT, cost, cashYield: 0, label: i => day(days[i]),
       btcOpen: i => btc.rec.o[i], btcClose: i => i >= 0 ? btc.rec.c[i] : null,
       coreUp: i => btc.rec.c[i] > btc.rec.s150[i], picksOn: i => btc.rec.c[i] > btc.rec.s200[i] && (signals(i).length > 0 || breadthOn(days[i])),
-      earnShare: i => earnOf[days[i]] || 0,
+      earnShare: () => 0,
       cands: i => withPicks ? signals(i).map(x => ({ x: adapt(x.tr), size: x.size, sc: x.sc })) : [] });
     r.fills = r.fills.slice(-30);
     return r;
   }
   const main = sim('trs', true), noRS = sim('trsNoRS', true), core = sim('trs', false);
   let dry = null; try { dry = bot(true); } catch (e) { dry = { error: String(e).slice(0, 120) }; }
-  // the model at the bot's settings (1% risk, Earn stages): what the dry run is compared with, so the gap shows only the bot's timing
-  let botModel = null; try { const st = earnStages(btc._d.c), es = {}; btc._d.t.forEach((t, k) => { if (t >= LIVE0 && st[k]) es[t] = st[k].share; }); botModel = sim('trs', true, { risk: BOT.risk, earn: es, start: DRY_START }).eq; } catch { botModel = null; }
+  // the model at the bot's settings (1% risk, no interest on cash): what the dry run is compared with, so the gap shows only the bot's timing
+  let botModel = null; try { botModel = sim('trs', true, { risk: BOT.risk, noYield: true, start: DRY_START }).eq; } catch { botModel = null; }
   return { start: day(LIVE0), rules: VERSION.replace('Pay Zone ', ''), days: days.map(day), eq: main.eq, btc: btc.rec.c.map(c => Math.round(1000 * c / btc.rec.c[0] * 100) / 100), core: core.eq, noRS: noRS.eq,
     closed: main.closed, open: main.open, inBtc: main.inBtc, bot: dry, botModel, log };
 }
@@ -186,7 +184,7 @@ async function scan(TOP, opts) {
   const list = await opts.list(TOP);
   const skipped = list.slice(0, 80).filter(excluded).map(c => c.symbol.toUpperCase());
   const uni = list.filter(c => !excluded(c)).slice(0, TOP);
-  const bybit = opts.bybit ? new Set(opts.bybit) : null;
+  const listed = opts.listed ? new Set(opts.listed) : null;
 
   // 1. price history
   const rows = [], failed = [], hist = [];
@@ -224,9 +222,9 @@ async function scan(TOP, opts) {
       rows.push(Object.assign({ sym, name: c.name, rank: c.market_cap_rank, mcap: c.market_cap, chg7d: (c.price_change_percentage_7d_in_currency || 0) / 100, src: d.src, uniIdx: uni.indexOf(c), _d: d }, r));
     } catch (e) { failed.push({ sym, why: String(e).slice(0, 80) }); }
   });
-  // pick-eligible = the 50 most-traded coins (30-day volume), as in the backtest, and on Bybit spot
+  // pick-eligible = the 50 most-traded coins (30-day volume), as in the backtest, and on Binance spot
   rows.filter(r => r.qv30 != null).sort((a, b) => b.qv30 - a.qv30).forEach((r, i) => r.volRank = i + 1);
-  rows.forEach(r => { r.pickable = r.sym !== 'BTC' && r.volRank != null && r.volRank <= P.pickTop && (!bybit || bybit.has(r.sym)); });
+  rows.forEach(r => { r.pickable = r.sym !== 'BTC' && r.volRank != null && r.volRank <= P.pickTop && (!listed || listed.has(r.sym)); });
   [...rows].filter(r => r.mom90 != null).sort((a, b) => b.mom90 - a.mom90).forEach((r, i) => r.momRank = i + 1);
 
   // 3. past signals, pooled by momentum tier and by volatility (similar coins)
@@ -274,7 +272,7 @@ async function scan(TOP, opts) {
   const breadth = top.length >= 10 ? top.filter(r => r.vs200 > 0).length / top.length : null;
   const market = { breadth: breadth == null ? null : rd(breadth, 3), breadthMin: P.breadthMin, breadthOk: breadth == null ? null : breadth >= P.breadthMin, btcUp: btcRow ? btcRow.trend : null, btcVs200: btcRow ? rd(btcRow.vs200, 3) : null, btcPx: btcRow ? rd(btcRow.px, 6) : null, sma200: btcRow ? rd(btcRow.sma200, 6) : null,
     coreUp: btcRow && btcRow.sma150 ? btcRow.px > btcRow.sma150 : null, sma150: btcRow ? rd(btcRow.sma150, 6) : null,
-    earn: btcRow && btcRow._d && btcRow._d.c ? earnNow(btcRow._d.c) : null }; // how much waiting cash may sit in Bybit Earn (engine/earn.js)
+    earn: btcRow && btcRow._d && btcRow._d.c ? earnNow(btcRow._d.c) : null }; // how much waiting cash may sit in Binance Earn (engine/earn.js)
   const ranked = cands.sort((a, b) => b.score - a.score).slice(0, P.maxPicks);
   const paused = market.btcUp === false || market.breadthOk === false; // new picks need Bitcoin above its 200-day AND enough breadth
   const picks = paused ? [] : ranked;
@@ -287,7 +285,7 @@ async function scan(TOP, opts) {
     entryDate: r.entryDate, entryPx: rd(r.entryPx, 6), stop: rd(r.stop, 6), trigger: rd(r.trigger, 6),
     safety: rd(r.safety, 6), rs: r.rs, rsVs: rd(r.rsVs, 3), lastExit: r.lastExit, lastExitRet: rd(r.lastExitRet, 3), top50: !!(r.volRank && r.volRank <= P.pickTop), volRank: r.volRank || null,
     atrPct: rd(r.atrPct, 3), mom90: rd(r.mom90, 3), momRank: r.momRank || null, tight: r.tight || false,
-    bybit: bybit ? bybit.has(r.sym) : null, trailPct: r.stop != null ? rd((r.px - r.stop) / r.px, 3) : null,
+    listed: listed ? listed.has(r.sym) : null, trailPct: r.stop != null ? rd((r.px - r.stop) / r.px, 3) : null,
     bt: { from: r.bt.from, sys: rd(r.bt.sys, 3), hold: rd(r.bt.hold, 3), dd: rd(r.bt.dd, 3), trades: r.bt.trades, win: rd(r.bt.win, 2) },
     own: r.own
   });
@@ -299,7 +297,7 @@ async function scan(TOP, opts) {
   all.forEach(r => { if (r.sym !== 'BTC' && (r.pickable || known.has(r.sym)) && (isOpen(r) || ago(r.lastExit) <= 10)) follow.push({ sym: r.sym, name: r.name, px: rd(r.px, 6), seen: r.asOf }); });
   before.forEach(f => { if (!all.some(r => r.sym === f.sym) && ago(f.seen) <= 60) follow.push(f); });
   const watched = {}; ((live && live.log) || []).forEach(x => { const r = rows.find(z => z.sym === x.s) || extra.find(z => z.sym === x.s); const px = r ? rd(r.px, 6) : ((prev && prev.watched) || {})[x.s]; if (px) watched[x.s] = px; });
-  return { ranAt: new Date().toISOString(), rules: VERSION, engine: ENGINE, live, top: TOP, count: coins.length, skipped, failed, market, picks, watch, stats, exchange: bybit ? 'Bybit spot' : null, coins, followed, follow, watched };
+  return { ranAt: new Date().toISOString(), rules: VERSION, engine: ENGINE, live, top: TOP, count: coins.length, skipped, failed, market, picks, watch, stats, exchange: listed ? 'Binance spot' : null, coins, followed, follow, watched };
 }
 
 module.exports = { scan, run, excluded };

@@ -11,17 +11,16 @@
 //      more than 5% (and $10) off target, except that just enough Bitcoin is always sold to pay for the day's picks, and
 //      below the 150-day all of it goes
 //   4. sells first, then buys paid from free USDT (0.1% kept back), nothing under $10. Any size trades in full the same
-//      morning (the bot splits it into orders of about $5,000); a new pick needs $2m of daily trading on Bybit and is at
-//      most 1% of it (Bybit's past trading is estimated from Binance's, see BYBIT_SHARE)
-//   5. Earn: the Earn recall rule's share of the waiting USDT sits in Bybit Earn (moved only when 5% off target) and earns
-//      interest; Earn is drawn on first when the buys need it
-//   6. during the day: each pick's Bybit safety stop-loss sells if the price trades down to it (at the stop, or at the
+//      morning (the bot splits it into orders of about $5,000); a new pick needs $2m of daily trading on Binance and is at
+//      most 1% of it
+//   5. Earn (Bybit only, so switched off now: earnShare 0): the Earn recall rule's share of the waiting USDT earns interest,
+//      moved only when 5% off target; Earn is drawn on first when the buys need it
+//   6. during the day: each pick's Binance safety stop-loss sells if the price trades down to it (at the stop, or at the
 //      open if it opened below)
-// cfg.ratchetStop (stress test only): the Bybit safety stop may only move up. By default it also widens when the coin's daily
+// cfg.ratchetStop (stress test only): the Binance safety stop may only move up. By default it also widens when the coin's daily
 // swings grow; the exit stop, which decides the sale at the daily close, never falls in either case.
 // cfg.dayCapUsd (stress test only): the bot before 28 Dec 2026, which traded at most this much per coin per day, sells included.
-// Not modelled (no history for them): Bybit's own prices, the price impact of large orders, lot-size rounding, and
-// Earn's up-to-48-hour redemption (the recall rule brings the cash back early for that reason).
+// Not modelled (no history for them): the price impact of large orders and lot-size rounding.
 //
 // Days are numbered 0..n-1. The caller describes the market through these functions:
 //   btcOpen(i), btcClose(i)  Bitcoin's open and close on day i (open may be null: the previous close is used)
@@ -29,14 +28,11 @@
 //   earnShare(i)             after day i's close: the Earn recall rule's share of the waiting cash (0 to 1)
 //   cands(i)                 the picks signalled at day i's close, best first: [{ x, size }] where x describes the trade:
 //                            { sym, ep (signal price), risk, xp (exit price), exitAt(i) (exit signalled at day i's close),
-//                              open(i), low(i), close(i), safety(i) (the Bybit safety stop resting during day i), safetyNow,
-//                              turnover(i) (optional: Bybit's traded value known on the morning of day i) }
+//                              open(i), low(i), close(i), safety(i) (the Binance safety stop resting during day i), safetyNow,
+//                              turnover(i) (optional: Binance's traded value known on the morning of day i) }
 //   label(i)                 the date of day i, for the fills list
 'use strict';
 
-// Bybit's spot trading as a share of Binance's, to estimate Bybit's past turnover from Binance's candles: the median of 36 coins
-// listed on both on 28 Dec 2026 was 0.31 (middle half 0.22 to 0.63). An estimate: it varies by coin and by day.
-const BYBIT_SHARE = 0.31;
 const DRY_START = 2000; // the dry run's starting capital (daily dry run and the stress test's history)
 const rd = (x, n = 4) => x == null || !isFinite(x) ? null : +(+x).toPrecision(n);
 
@@ -49,7 +45,7 @@ function botSim({ n, btcOpen, btcClose, coreUp, picksOn, earnShare, cands, label
     if (why === 'exit' && p.q * px > dayCap) { const q = dayCap / px, v = q * px * (1 - cost); usdt += v; p.q -= q; p.got = (p.got || 0) + v; p.exiting = true; return; } // old bot: one part a day
     const last = p.q * px * (1 - cost), v = last + (p.got || 0); usdt += last; pos.splice(pos.indexOf(p), 1);
     closed.push({ sym: p.x.sym, in: p.inDay, out: label(i), ret: rd(v / p.cost - 1, 3), usd: Math.round(v - p.cost), why });
-    fill(i, 'Sell ' + p.x.sym + (why === 'safety' ? ' (Bybit safety stop)' : ''), ref, px);
+    fill(i, 'Sell ' + p.x.sym + (why === 'safety' ? ' (safety stop)' : ''), ref, px);
   };
 
   // the bot's morning plan, from the decisions made after the previous close (d), at day i's opening prices
@@ -98,9 +94,9 @@ function botSim({ n, btcOpen, btcClose, coreUp, picksOn, earnShare, cands, label
   for (let i = 0; i < n; i++) {
     const bc = btcClose(i);
     if (bc == null) { eq.push(eq.length ? eq[eq.length - 1] : start); continue; } // no Bitcoin price that day: carry on
-    earn *= 1 + cashYield / 365; // interest on the USDT in Bybit Earn
+    earn *= 1 + cashYield / 365; // interest on any USDT in Earn
     if (pend) morning(i, pend);
-    // during the day: Bybit safety stop-losses
+    // during the day: Binance safety stop-losses
     pos.slice().forEach(p => { let st = p.x.safety(i); if (B.ratchetStop && st > 0) st = p.best = Math.max(p.best || 0, st); const l = p.x.low(i); if (st > 0 && l != null && l <= st) { const o = p.x.open(i); sellPick(p, i, o != null ? Math.min(o, st) : st, 'safety', st); } });
     // after the close: what the scan tells the bot for tomorrow
     pos.forEach(p => { const c = p.x.close(i); if (c != null) p.last = c; });
@@ -125,4 +121,4 @@ function botSim({ n, btcOpen, btcClose, coreUp, picksOn, earnShare, cands, label
     avgSlip: fills.length ? rd(fills.reduce((a, f) => a + Math.abs(f.slip || 0), 0) / fills.length, 4) : null };
 }
 
-module.exports = { botSim, DRY_START, BYBIT_SHARE };
+module.exports = { botSim, DRY_START };
