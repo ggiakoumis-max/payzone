@@ -408,21 +408,22 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     $('stNote').textContent = z.note || '';
   }
 
-  // v37: bot dry run. The live model, but every order is placed after the close and filled at the next day's open, like a bot.
+  // Bot dry run: the auto-trader's exact protocol on paper, compared with the model at the bot's settings (1% risk, Earn stages).
   function renderBot(B, L) {
     const el = $('bot'); if (!el) return;
     if (!B || B.error || !B.eq || !B.eq.length) { el.hidden = true; return; }
-    const last = a => a[a.length - 1], gap = last(B.eq) / last(L.eq) - 1, g = Math.abs(gap) <= 0.01 ? 1 : Math.abs(gap) <= 0.03 ? 3 : 4;
+    const last = a => a[a.length - 1], ref = L.botModel && L.botModel.length ? L.botModel : L.eq, gap = last(B.eq) / last(ref) - 1, g = Math.abs(gap) <= 0.01 ? 1 : Math.abs(gap) <= 0.03 ? 3 : 4;
     const ord = (B.orders || []).length ? `<ul>${B.orders.map(o => `<li>${esc(o.order)} · ${Math.round((o.share || 0) * 100)}% of the account${o.stop ? ` · then a stop-loss at ${price(o.stop)}` : ''}</li>`).join('')}</ul>` : '<span class="fine">No orders: it would do nothing at tomorrow\'s open.</span>';
     const fills = (B.fills || []).slice(-8).reverse();
     el.hidden = false;
-    el.innerHTML = `<div class="hd"><b>🤖 Bot dry run</b><span>Paper only: no real orders. The same model, but every order fills at the next day's open, as a bot would.</span></div>
-      <div class="row"><div><small>Dry-run account</small><b class="g${g}">${usd(last(B.eq))}</b><span class="fine">model ${usd(last(L.eq))} (${pct(gap, 1)})</span></div>
+    el.innerHTML = `<div class="hd"><b>🤖 Bot dry run</b><span>Paper only: no real orders. Trades by the Bybit bot's rules and settings: ${Math.round((B.risk || 0.01) * 100)}% risk per pick, at most 3 buys a day, fills at the next open, the 5% core band, the Bybit safety stop-loss, and interest only on the USDT in Earn.</span></div>
+      <div class="row"><div><small>Dry-run account</small><b class="g${g}">${usd(last(B.eq))}</b><span class="fine">model at bot settings ${usd(last(ref))} (${pct(gap, 1)})</span></div>
         <div><small>Orders filled</small><b>${(B.fills || []).length}</b><span class="fine">last 30 kept</span></div>
         <div><small>Avg slippage</small><b>${B.avgSlip == null ? '—' : (B.avgSlip * 100).toFixed(2) + '%'}</b><span class="fine">open vs signal close</span></div></div>
+      ${B.cash ? `<span class="fine">Where the money sits: ${usd(B.cash.btc)} Bitcoin core · ${usd(B.cash.earn)} USDT in Bybit Earn · ${usd(B.cash.usdt)} USDT ready${(B.open || []).length ? ` · ${B.open.length} pick${B.open.length === 1 ? '' : 's'}` : ''}</span>` : ''}
       <div><b style="font-size:14px">At tomorrow's open it would:</b>${ord}</div>
       ${fills.length ? `<div class="tbl"><table><thead><tr><th class="l nosort">Recent fills</th><th class="nosort">Date</th><th class="nosort">Signal price</th><th class="nosort">Filled</th><th class="nosort">Slippage</th></tr></thead><tbody>${fills.map(f => `<tr><td class="l">${esc(f.order)}</td><td>${date(f.date)}</td><td>${price(f.ref)}</td><td>${price(f.fill)}</td><td class="${Math.abs(f.slip || 0) <= 0.005 ? 'g1' : Math.abs(f.slip || 0) <= 0.02 ? 'g3' : 'g4'}">${pct(f.slip, 2)}</td></tr>`).join('')}</tbody></table></div>` : ''}
-      <span class="fine">Green = the dry run keeps within 1% of the model. After 2–3 months this shows whether a bot trading for real would match the results, before any money is automated.</span>`;
+      <span class="fine">Green = the dry run keeps within 1% of the model at the bot's settings. After 2–3 months this shows whether a bot trading for real would match the results, before any money is automated.</span>`;
   }
   function renderLive(L) {
     if (!L || L.error || !L.eq || !L.eq.length) { $('lvCheck').hidden = true; $('lvMonthsWrap').hidden = true; $('lvTiles').innerHTML = `<div><span class="k">${L && L.error ? 'The live record couldn\'t be worked out in this scan.' : 'The live record starts with the next scan.'}</span></div>`; $('lvChart').hidden = true; $('lvTradesWrap').hidden = true; return; }
