@@ -17,6 +17,8 @@
 //      interest; Earn is drawn on first when the buys need it
 //   6. during the day: each pick's Bybit safety stop-loss sells if the price trades down to it (at the stop, or at the
 //      open if it opened below)
+// cfg.ratchetStop (stress test only): the Bybit safety stop may only move up. By default it also widens when the coin's daily
+// swings grow; the exit stop, which decides the sale at the daily close, never falls in either case.
 // cfg.dayCapUsd (stress test only): the bot before 28 Dec 2026, which traded at most this much per coin per day, sells included.
 // Not modelled (no history for them): Bybit's own prices, the price impact of large orders, lot-size rounding, and
 // Earn's up-to-48-hour redemption (the recall rule brings the cash back early for that reason).
@@ -99,7 +101,7 @@ function botSim({ n, btcOpen, btcClose, coreUp, picksOn, earnShare, cands, label
     earn *= 1 + cashYield / 365; // interest on the USDT in Bybit Earn
     if (pend) morning(i, pend);
     // during the day: Bybit safety stop-losses
-    pos.slice().forEach(p => { const st = p.x.safety(i), l = p.x.low(i); if (st > 0 && l != null && l <= st) { const o = p.x.open(i); sellPick(p, i, o != null ? Math.min(o, st) : st, 'safety', st); } });
+    pos.slice().forEach(p => { let st = p.x.safety(i); if (B.ratchetStop && st > 0) st = p.best = Math.max(p.best || 0, st); const l = p.x.low(i); if (st > 0 && l != null && l <= st) { const o = p.x.open(i); sellPick(p, i, o != null ? Math.min(o, st) : st, 'safety', st); } });
     // after the close: what the scan tells the bot for tomorrow
     pos.forEach(p => { const c = p.x.close(i); if (c != null) p.last = c; });
     const on = picksOn(i);

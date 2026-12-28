@@ -32,8 +32,9 @@ async function history(c, klines) {
   try { k = await klines(c.symbol.toUpperCase()); } catch { k = null; }
   if (!Array.isArray(k) || !k.length) return { why: 'not on Binance' };
   const now = Date.now(), done = k.filter(x => x[6] < now); // completed candles only
-  // the same ticker can be a different coin on Binance: require the price within 10% of the market-cap list
-  if (Math.abs(+k[k.length - 1][4] / c.current_price - 1) >= 0.1) return { why: 'different coin on Binance' };
+  // the same ticker can be a different coin on Binance: require the price within 10% of the market-cap list (a followed coin
+  // that is no longer on the list is compared with its own last price instead, with more room)
+  if (Math.abs(+k[k.length - 1][4] / c.current_price - 1) >= (c.room || 0.1)) return { why: 'different coin on Binance' };
   if (done.length < 220) return { why: 'less than 220 days of history' };
   return { src: 'binance', t: done.map(x => x[0]), o: done.map(x => +x[1]), h: done.map(x => +x[2]), l: done.map(x => +x[3]), c: done.map(x => +x[4]), v: done.map(x => +x[7]) };
 }
@@ -107,7 +108,11 @@ function summarise(a) {
 // Live record: a model $1,000 following the rules from LIVE0, replayed from today's data. The money rules are in
 // engine/account.js (shared with the stress test). The bot dry run below is deliberately separate: it fills orders a day
 // later, at the next open, to show what a real bot would get.
-function liveRecord(rows, btcMap) {
+// Signals are remembered: once a day has been scanned, its accepted signals (coin, day, size, order) are kept in live.log and
+// replayed from there. Without that, a coin leaving today's top 50 would vanish from the past record, taking its result with it.
+// extra = coins with a remembered signal or an open position that are no longer in the scan's list; they never count towards
+// rankings or breadth. prevLive = the previous scan's record.
+function liveRecord(rows, btcMap, extra = [], prevLive = null) {
   const btc = rows.find(r => r.sym === 'BTC'); if (!btc || !btc.rec.t.length) return null;
   const days = btc.rec.t, cost = P.cost, risk = P.risk;
   const elig = rows.filter(r => r.pickable);
@@ -117,6 +122,21 @@ function liveRecord(rows, btcMap) {
   const top50 = rows.filter(r => r.sym !== 'BTC' && r.qv30 != null).sort((a, b) => b.qv30 - a.qv30).slice(0, P.pickTop);
   const breadthOn = t => { let n = 0, up = 0; top50.forEach(r => { const i = r.rec.t.indexOf(t); const v = i >= 0 ? r.rec.v200[i] : null; if (v != null && isFinite(v)) { n++; if (v > 0) up++; } }); return n < 10 || up / n >= P.breadthMin; };
   const pctArr = (arr, v) => arr.filter(x => x != null && x < v).length / Math.max(1, arr.filter(x => x != null).length - 1);
+  const old = prevLive && Array.isArray(prevLive.log) && prevLive.days ? prevLive : null, through = old ? old.days[old.days.length - 1] : '';
+  const bySym = new Map([...extra, ...rows].map(r => [r.sym, r])), memo = new Map(), log = old ? old.log.slice() : [];
+  // the signals accepted at day di's close, best first
+  const signals = di => {
+    if (memo.has(di)) return memo.get(di);
+    const t = days[di], d = day(t); let out = [];
+    if (d <= through) out = old.log.filter(x => x.d === d).map(x => { const row = bySym.get(x.s), tr = row && row.trs.find(z => z.et === t); return tr ? { tr: Object.assign({ sym: row.sym, row }, tr), size: x.z, sc: x.c } : null; }).filter(Boolean);
+    else if (btc.rec.c[di] > btc.rec.s200[di] && breadthOn(t)) {
+      const val = (r, k) => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec[k][i] : null; }, ms = rows.map(r => val(r, 'm90')), vs = rows.map(r => val(r, 'v200'));
+      elig.forEach(row => { const tr = row.trs.find(z => z.et === t && z.risk <= P.maxRisk); if (!tr) return; const mp = pctArr(ms, val(row, 'm90'));
+        out.push({ tr: Object.assign({ sym: row.sym, row }, tr), size: P.tilt[tierOf(mp)], sc: 0.6 * mp + 0.2 * pctArr(vs, val(row, 'v200')) }); });
+      out.sort((a, b) => b.sc - a.sc); out.forEach(x => log.push({ s: x.tr.sym, d, z: x.size, c: rd(x.sc, 6) }));
+    }
+    memo.set(di, out); return out;
+  };
   // the model account (engine/account.js, shared with the stress test), on the live data
   function sim(key, withPicks, o = {}) { // o: { risk, earn, start } to run the model at the bot's settings and capital
     const T = []; if (withPicks) elig.forEach(r => (r[key] || []).forEach(tr => { if (tr.et >= LIVE0 && tr.risk <= P.maxRisk) T.push(Object.assign({ sym: r.sym, row: r }, tr)); }));
@@ -127,6 +147,7 @@ function liveRecord(rows, btcMap) {
       markPrice: (p, di) => pxOn(p.tr.row, days[di]),
       record: (p, di, v) => ({ sym: p.tr.sym, in: day(p.tr.et), out: day(days[di]), ret: rd(p.tr.xp / p.tr.ep * (1 - cost) * (1 - cost) - 1, 3), usd: Math.round(v - p.cost) }),
       candidates: di => {
+        if (withPicks && key === 'trs') return signals(di).map(x => ({ key: x.tr.sym, tr: x.tr, entry: x.tr.ep, risk: x.tr.risk, size: x.size, sc: x.sc }));
         const t = days[di]; if (!(btc.rec.c[di] > btc.rec.s200[di]) || !breadthOn(t)) return [];
         const cand = T.filter(tr => tr.et === t); if (!cand.length) return [];
         const ms = rows.map(r => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.m90[i] : null; }), vs = rows.map(r => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec.v200[i] : null; });
@@ -140,7 +161,6 @@ function liveRecord(rows, btcMap) {
   }
   // Bot dry run: the auto-trader's exact protocol on paper from 1 Oct (engine/botsim.js, shared with the stress test).
   function bot(withPicks) {
-    const T = []; if (withPicks) elig.forEach(r => (r.trs || []).forEach(tr => { if (tr.et >= LIVE0) T.push(Object.assign({ sym: r.sym, row: r }, tr)); }));
     const at = (r, k, t) => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec[k][i] : null; };
     const stg = earnStages(btc._d.c), earnOf = {}; btc._d.t.forEach((t, k) => { if (t >= LIVE0 && stg[k]) earnOf[t] = stg[k].share; });
     const adapt = tr => tr.x || (tr.x = { sym: tr.sym, ep: tr.ep, risk: tr.risk, xp: tr.xp, exitAt: i => tr.xt === days[i],
@@ -148,11 +168,9 @@ function liveRecord(rows, btcMap) {
       turnover: i => { const v = i > 0 ? at(tr.row, 'v', days[i - 1]) : null; return v == null ? null : v * BYBIT_SHARE; } });
     const r = botSim({ n: days.length, cfg: BOT, cost, cashYield: CASH_YIELD, label: i => day(days[i]),
       btcOpen: i => btc.rec.o[i], btcClose: i => i >= 0 ? btc.rec.c[i] : null,
-      coreUp: i => btc.rec.c[i] > btc.rec.s150[i], picksOn: i => btc.rec.c[i] > btc.rec.s200[i] && breadthOn(days[i]),
+      coreUp: i => btc.rec.c[i] > btc.rec.s150[i], picksOn: i => btc.rec.c[i] > btc.rec.s200[i] && (signals(i).length > 0 || breadthOn(days[i])),
       earnShare: i => earnOf[days[i]] || 0,
-      cands: i => { const t = days[i], cand = T.filter(tr => tr.et === t); if (!cand.length) return [];
-        const ms = rows.map(r => at(r, 'm90', t)), vs = rows.map(r => at(r, 'v200', t));
-        return cand.map(tr => { const mp = pctArr(ms, at(tr.row, 'm90', t)); return { x: adapt(tr), size: P.tilt[tierOf(mp)], sc: 0.6 * mp + 0.2 * pctArr(vs, at(tr.row, 'v200', t)) }; }).sort((a, b) => b.sc - a.sc); } });
+      cands: i => withPicks ? signals(i).map(x => ({ x: adapt(x.tr), size: x.size, sc: x.sc })) : [] });
     r.fills = r.fills.slice(-30);
     return r;
   }
@@ -161,7 +179,7 @@ function liveRecord(rows, btcMap) {
   // the model at the bot's settings (1% risk, Earn stages): what the dry run is compared with, so the gap shows only the bot's timing
   let botModel = null; try { const st = earnStages(btc._d.c), es = {}; btc._d.t.forEach((t, k) => { if (t >= LIVE0 && st[k]) es[t] = st[k].share; }); botModel = sim('trs', true, { risk: BOT.risk, earn: es, start: DRY_START }).eq; } catch { botModel = null; }
   return { start: day(LIVE0), rules: VERSION.replace('Pay Zone ', ''), days: days.map(day), eq: main.eq, btc: btc.rec.c.map(c => Math.round(1000 * c / btc.rec.c[0] * 100) / 100), core: core.eq, noRS: noRS.eq,
-    closed: main.closed, open: main.open, inBtc: main.inBtc, bot: dry, botModel };
+    closed: main.closed, open: main.open, inBtc: main.inBtc, bot: dry, botModel, log };
 }
 
 async function scan(TOP, opts) {
@@ -178,6 +196,23 @@ async function scan(TOP, opts) {
   }
   const bh = hist.find(([c, d]) => c.symbol.toUpperCase() === 'BTC' && d.src);
   const btcMap = bh ? new Map(bh[1].t.map((t, i) => [Math.floor(t / DAY), bh[1].c[i]])) : null;
+
+  // coins to keep watching although they are no longer in the top list: open positions (their stop must keep trailing and their
+  // exit must still be signalled, whatever their rank) and coins with a signal in the live record
+  const prev = opts.prev && opts.prev.rules === VERSION ? opts.prev : null, inList = new Set(uni.map(c => c.symbol.toUpperCase())), extra = [];
+  const isOpen = r => r.status === 'in' || r.status === 'buy' || r.status === 'sell';
+  const before = prev ? (prev.follow || prev.coins.filter(isOpen).map(c => ({ sym: c.sym, name: c.name, px: c.px, seen: c.asOf }))) : [];
+  const want = new Map(before.map(f => [f.sym, f]));
+  ((prev && prev.live && prev.live.log) || []).forEach(x => { if (!want.has(x.s)) want.set(x.s, { sym: x.s, name: x.s, px: ((prev.watched || {})[x.s]) || null, record: true }); });
+  for (const f of want.values()) {
+    if (inList.has(f.sym)) continue;
+    const c = list.find(x => x.symbol.toUpperCase() === f.sym && (x.name === f.name || f.record)) || { symbol: f.sym, name: f.name, market_cap_rank: null, market_cap: 0, current_price: f.px, room: 0.5 };
+    let d; try { d = await history(c, opts.klines); } catch (e) { d = { why: String(e).slice(0, 80) }; }
+    const r = d.src ? run(d, btcMap, false) : null;
+    if (r) extra.push(Object.assign({ sym: f.sym, name: c.name, rank: c.market_cap_rank, mcap: c.market_cap || 0, chg7d: (c.price_change_percentage_7d_in_currency || 0) / 100, src: d.src, record: !!f.record, _d: d }, r));
+    else if (!f.record) failed.push({ sym: f.sym, why: d.why || 'less than 220 days of history', following: true });
+    await sleep(opts.pause == null ? 120 : opts.pause);
+  }
 
   // 2. the rules on every coin
   hist.forEach(([c, d]) => {
@@ -245,8 +280,8 @@ async function scan(TOP, opts) {
   const picks = paused ? [] : ranked;
   const watch = paused ? ranked.map(k => k.sym) : [];
 
-  let live; try { live = liveRecord(rows, btcMap); } catch (e) { live = { error: String(e).slice(0, 120) }; }
-  const coins = rows.map(r => ({
+  let live; try { live = liveRecord(rows, btcMap, extra, prev && prev.live); } catch (e) { live = { error: String(e).slice(0, 120) }; }
+  const out = r => ({
     sym: r.sym, name: r.name, rank: r.rank, mcap: Math.round(r.mcap), px: rd(r.px, 6), chg7d: rd(r.chg7d, 3), src: r.src, days: r.days, asOf: r.asOf,
     trend: r.trend, vs200: rd(r.vs200, 3), status: r.status, sellRet: rd(r.sellRet, 3),
     entryDate: r.entryDate, entryPx: rd(r.entryPx, 6), stop: rd(r.stop, 6), trigger: rd(r.trigger, 6),
@@ -255,8 +290,16 @@ async function scan(TOP, opts) {
     bybit: bybit ? bybit.has(r.sym) : null, trailPct: r.stop != null ? rd((r.px - r.stop) / r.px, 3) : null,
     bt: { from: r.bt.from, sys: rd(r.bt.sys, 3), hold: rd(r.bt.hold, 3), dd: rd(r.bt.dd, 3), trades: r.bt.trades, win: rd(r.bt.win, 2) },
     own: r.own
-  }));
-  return { ranAt: new Date().toISOString(), rules: VERSION, engine: ENGINE, live, top: TOP, count: coins.length, skipped, failed, market, picks, watch, stats, exchange: bybit ? 'Bybit spot' : null, coins };
+  });
+  const coins = rows.map(out), followed = extra.filter(r => !r.record).map(r => out(Object.assign(r, { own: Object.assign(summarise(r.tl), { since: r.bt.from }) })));
+  // tomorrow's list: every coin that was eligible as a pick and is still open, for 10 days after its exit (in case a bot run was
+  // missed), and for up to 60 days while its prices can't be loaded
+  const today = btcRow ? btcRow.asOf : day(Date.now()), ago = d => d ? (Date.parse(today) - Date.parse(d)) / DAY : Infinity, follow = [];
+  const known = new Set(before.map(f => f.sym)), all = [...rows, ...extra.filter(r => !r.record)];
+  all.forEach(r => { if (r.sym !== 'BTC' && (r.pickable || known.has(r.sym)) && (isOpen(r) || ago(r.lastExit) <= 10)) follow.push({ sym: r.sym, name: r.name, px: rd(r.px, 6), seen: r.asOf }); });
+  before.forEach(f => { if (!all.some(r => r.sym === f.sym) && ago(f.seen) <= 60) follow.push(f); });
+  const watched = {}; ((live && live.log) || []).forEach(x => { const r = rows.find(z => z.sym === x.s) || extra.find(z => z.sym === x.s); const px = r ? rd(r.px, 6) : ((prev && prev.watched) || {})[x.s]; if (px) watched[x.s] = px; });
+  return { ranAt: new Date().toISOString(), rules: VERSION, engine: ENGINE, live, top: TOP, count: coins.length, skipped, failed, market, picks, watch, stats, exchange: bybit ? 'Bybit spot' : null, coins, followed, follow, watched };
 }
 
 module.exports = { scan, run, excluded };
