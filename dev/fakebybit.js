@@ -16,6 +16,7 @@ function fakeBybit({ bal, px, fail = null, partial = null, lost = null, earn = 0
     const u = new URL(url), p = u.pathname, body = opt.body ? JSON.parse(opt.body) : null; state.calls.push({ p, body, headers: opt.headers, signal: opt.signal });
     if (p === '/v5/market/tickers') { const s = u.searchParams.get('symbol').replace('USDT', ''); return px[s] ? ok({ list: [{ lastPrice: String(px[s]), turnover24h: String((state.turnover || {})[s] ?? 5e7) }] }) : ok({ list: [] }); }
     if (p === '/v5/market/instruments-info') { const s = u.searchParams.get('symbol').replace('USDT', ''); const i = INST[s] || (anyCoin ? { basePrecision: 1e-6, minQty: 1e-6, minAmt: 1 } : null); return ok({ list: i ? [{ status: 'Trading', lotSizeFilter: { basePrecision: String(i.basePrecision), minOrderQty: String(i.minQty), minOrderAmt: String(i.minAmt) }, priceFilter: { tickSize: anyCoin ? '0' : '0.01' } }] : [] }); }
+    if (p === '/v5/market/time') return ok({ timeSecond: String(Math.floor((Date.now() + (state.skew || 0)) / 1000)), timeNano: String(Math.floor((Date.now() + (state.skew || 0)) / 1000)) + String(Date.now() % 1000).padStart(3, '0') + '000000' });
     if (p === '/v5/user/query-api') return ok(state.key);
     if (p === '/v5/market/kline') { const c = state.klines || Array.from({ length: 200 }, (_, i) => 40000 + i * 50), t0 = Date.now() - (c.length + 1) * 864e5;
       return ok({ list: c.map((x, i) => [String(t0 + i * 864e5), '0', '0', '0', String(x)]).reverse() }); }
