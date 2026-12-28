@@ -121,11 +121,27 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(Math.abs(r.eq.at(-1) - want) < 0.5, `got ${r.eq.at(-1)}, expected about ${want.toFixed(2)}`);
     ok(r.cash.btc === 0 && Math.abs(r.cash.earn / (r.cash.earn + r.cash.usdt) - 0.9) < 0.06, 'Earn share: ' + JSON.stringify(r.cash));
   });
-  await test('bot engine: a big account buys the Bitcoin core in $5,000 orders, one a day', () => {
-    const r = botSim(simBase({ n: 6, start: 20000, coreUp: () => true }));
-    const buys = r.fills.filter(f => f.order === 'Buy BTC (core)');
-    ok(buys.length === 4, 'core buys: ' + buys.length);
-    ok(Math.abs(r.cash.btc - 20000 * 0.999) < 25, 'Bitcoin after 4 days: ' + r.cash.btc);
+  await test('bot engine: any account size gets fully out of Bitcoin on the morning after the sell signal, and back in', () => {
+    for (const start of [2000, 10000, 80000, 330000, 2000000]) {
+      const r = botSim(simBase({ n: 60, start, coreUp: i => i < 20 || i >= 40 })), core = r.fills.filter(f => /BTC/.test(f.order)).map(f => f.date + f.order.slice(0, 4));
+      ok(core.join() === 'd1Buy ,d21Sell,d41Buy ', `$${start}: ${core.join()}`);
+    }
+    const old = botSim(simBase({ n: 60, start: 80000, coreUp: i => i < 20, cfg: Object.assign({}, BOT, { dayCapUsd: 5000 }) }));
+    ok(old.fills.filter(f => /^Sell BTC/.test(f.order)).length === 16, 'the old bot, kept for comparison, took 16 days');
+  });
+  await test('bot engine and the real bot agree on every order, for accounts from $2,000 to $2 million', () => {
+    const { plan } = require('../autotrade/plan'), close = Date.UTC(2026, 11, 1), many = Array.from({ length: 60 }, (_, i) => ({ sym: 'F' + i, status: 'out' }));
+    for (const V of [2000, 10000, 80000, 330000, 2000000]) for (const to of [1e6, 5e6, 1e9]) for (const risk of [0.05, 0.2, 0.3]) {
+      const x = { sym: 'AAA', ep: 10, risk, xp: null, exitAt: i => i === 2, safetyNow: 7, open: () => 10, low: () => 10, close: () => 10, safety: () => 7, turnover: () => to };
+      const at = n => botSim(simBase({ n, start: V, cost: 0, cashYield: 0, picksOn: i => i === 1, coreUp: () => true, cands: i => i === 1 ? [{ x, size: 1 }] : [] }));
+      const h = at(2).cash, f = at(3), pick = f.open[0] ? f.fills.find(z => z.order === 'Buy AAA') : null, simPick = pick ? V - f.cash.btc - f.cash.usdt : 0; // day 1 core, day 2 pick
+      const p = plan({ scan: { rules: BOT.rules, ranAt: new Date(close + 6e5).toISOString(), market: { coreUp: true, btcUp: true, btcPx: 100 }, picks: [{ sym: 'AAA', type: 'buy', entry: 10, risk, safety: 7 }], coins: many },
+        bal: { BTC: h.btc / 100, USDT: h.usdt }, px: { BTC: 100, AAA: 10 }, turnover: { AAA: to }, now: close + 9e5 });
+      const buy = p.orders.find(o => o.symbol === 'AAA'), real = buy ? buy.usdt : 0;
+      ok(Math.abs(real - simPick) <= 0.02 + real * 0.0011, `$${V}, trading $${to}, risk ${risk}: bot buys $${real}, dry run $${simPick.toFixed(2)}`);
+      if (pick) { const out = at(4); ok(!out.open.length, 'dry run: exit not completed'); const q = plan({ scan: { rules: BOT.rules, ranAt: new Date(close + 6e5).toISOString(), market: { coreUp: true, btcUp: true, btcPx: 100 }, picks: [], coins: [{ sym: 'AAA', status: 'sell' }, ...many] },
+        bal: { AAA: real / 10, BTC: (V - real) / 100 }, px: { BTC: 100, AAA: 10 }, now: close + 9e5 }).orders.find(o => o.type === 'sell' && o.symbol === 'AAA'); ok(Math.abs(q.qty * 10 - real) < 0.01, 'real bot: exit not completed'); }
+    }
   });
   await test('bot engine: the Bybit safety stop sells at the stop, or at the open when the coin opens below it', () => {
     const mk = (openDay2) => { const x = { sym: 'AAA', ep: 10, risk: 0.2, xp: null, exitAt: () => false, safetyNow: 7,
@@ -169,9 +185,10 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(r.botHist[1].core.final === r.earn.runs[1].core2019 * 2 && r.botHist[2].core.final === r.earn.runs[1].core22 * 2 && r.botHist.every(x => x.start === 2000), 'the historic run\'s Bitcoin core should be the Earn-rule core at $2,000');
     ok(r.botHist.every(x => Math.abs(Object.values(x.bot.years).reduce((a, v) => a * (1 + v), x.start) / x.bot.final - 1) < 0.005), 'the yearly returns should multiply out to the final value');
     ok(r.botHist[0].bot.trades > 0 && r.botHist[0].bot.safety >= 0 && r.botHist[0].botCurve.length > 90, 'historic bot dry run from 2018 made no trades');
-    ok(Array.isArray(r.botGap) && r.botGap.length === 7 && Math.abs(r.botGap[0].s2019 * 2 - r.botHist[1].bot.final) <= 1 && r.botGap.every(x => isFinite(x.s2019) && isFinite(x.s2022)), 'bot rule-cost table missing, or its first row differs from the historic run');
-    ok(r.botGap[6].model && r.botGap[6].s2019 === r.earn.runs[1].s2019, 'the model row should be the Earn-rule run at next-open fills');
-    delete r.usdtDom; delete r.daxx; delete r.pizzino; delete r.botHist; delete r.botGap;
+    ok(Array.isArray(r.botGap) && r.botGap.length === 8 && Math.abs(r.botGap[0].s2019 * 2 - r.botHist[1].bot.final) <= 1 && r.botGap.every(x => isFinite(x.s2019) && isFinite(x.s2022)), 'bot rule-cost table missing, or its first row differs from the historic run');
+    ok(r.botGap[7].model && r.botGap[7].s2019 === r.earn.runs[1].s2019, 'the model row should be the Earn-rule run at next-open fills');
+    ok(r.botSizes.length === 4 && Math.abs(r.botSizes[1].now.final - r.botHist[1].bot.final) <= 1 && r.botSizes.every(x => [x.old, x.now, x.noVolumeLimit, x.model].every(y => y.final > 0)), 'account-size table missing, or it differs from the historic run');
+    delete r.usdtDom; delete r.daxx; delete r.pizzino; delete r.botHist; delete r.botGap; delete r.botSizes;
     delete r.ranAt; delete r.seconds; delete r.exec; delete r.tilt; delete r.breadth; delete r.earn; delete r.catchup;
     same('stress-test', r);
   });
