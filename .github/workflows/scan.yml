@@ -29,6 +29,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }} # the newest version, also when this run had to wait in the queue
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -48,10 +50,11 @@ jobs:
       - name: Save the results (the page updates from these files)
         id: save
         run: |
+          save() { for n in 1 2 3; do git pull --rebase -X theirs && git push && return 0; git rebase --abort 2>/dev/null; sleep 5; done; return 1; } # something else may have been saved meanwhile
           git config user.name "Pay Zone scan"
           git config user.email "payzone-scan@users.noreply.github.com"
           git add site/data
-          if git diff --cached --quiet; then echo "No changes"; else git commit -m "Scan $(date -u +%Y-%m-%d)" && git push && echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+          if git diff --cached --quiet; then echo "No changes"; else git commit -m "Scan $(date -u +%Y-%m-%d)" && save && echo "changed=true" >> "$GITHUB_OUTPUT"; fi
       # The auto-trader does NOT run here: it runs on your own server (autotrade/server/), which reads this scan from
       # GitHub. Bybit blocks GitHub's US servers, and this way no Bybit key is ever stored on GitHub.
 
