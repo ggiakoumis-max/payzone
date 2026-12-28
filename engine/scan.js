@@ -10,7 +10,7 @@ const { RULES: P, VERSION, DAY, indicators, walk, tierOf } = require('./rules');
 const { runAccount } = require('./account');
 const { earnNow, earnStages } = require('./earn');
 const { DEFAULTS: BOT } = require('../autotrade/plan');
-const { botSim, DRY_START } = require('./botsim'); // the auto-trader's own settings: the bot dry run follows them exactly
+const { botSim, DRY_START, BYBIT_SHARE } = require('./botsim'); // the auto-trader's own settings: the bot dry run follows them exactly
 const CASH_YIELD = 0.04; // interest on the cash side (USDT in Bybit Earn), a year
 
 const ENGINE = 19;
@@ -88,7 +88,7 @@ function run(d, btcMap, isBtc, noRS) {
     atrNow: atr[i], barsIn: open ? i - open.ei : null, tl,
     trs: trs.filter(x => x.et >= LIVE0 - DAY * 400 && (x.xt == null || x.xt >= LIVE0)),
     qv30: d.v ? d.v.slice(-30).reduce((a, b) => a + b, 0) / Math.min(30, d.v.length) : null,
-    rec: (() => { const o = { t: [], o: [], l: [], c: [], s150: [], s200: [], m90: [], v200: [] }; for (let k = 0; k < N; k++) if (d.t[k] >= LIVE0) { o.t.push(d.t[k]); o.o.push(d.o ? d.o[k] : (k ? C[k - 1] : C[k])); o.l.push(d.l ? d.l[k] : null); o.c.push(C[k]); o.s150.push(sma150[k]); o.s200.push(sma[k]); o.m90.push(k >= 90 ? C[k] / C[k - 90] - 1 : null); o.v200.push(C[k] / sma[k] - 1); } return o; })(),
+    rec: (() => { const o = { t: [], o: [], l: [], v: [], c: [], s150: [], s200: [], m90: [], v200: [] }; for (let k = 0; k < N; k++) if (d.t[k] >= LIVE0) { o.t.push(d.t[k]); o.o.push(d.o ? d.o[k] : (k ? C[k - 1] : C[k])); o.l.push(d.l ? d.l[k] : null); o.v.push(d.v ? d.v[k] : null); o.c.push(C[k]); o.s150.push(sma150[k]); o.s200.push(sma[k]); o.m90.push(k >= 90 ? C[k] / C[k - 90] - 1 : null); o.v200.push(C[k] / sma[k] - 1); } return o; })(),
     momT: C.map((x, k) => k >= 90 ? [d.t[k], x / C[k - 90] - 1] : null).filter(Boolean),
     bt: { from: day(d.t[S]), sys: eq, hold: px / C[S], dd: mdd, trades: closed.length, win: closed.length ? wins / closed.length : null }
   };
@@ -144,7 +144,8 @@ function liveRecord(rows, btcMap) {
     const at = (r, k, t) => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec[k][i] : null; };
     const stg = earnStages(btc._d.c), earnOf = {}; btc._d.t.forEach((t, k) => { if (t >= LIVE0 && stg[k]) earnOf[t] = stg[k].share; });
     const adapt = tr => tr.x || (tr.x = { sym: tr.sym, ep: tr.ep, risk: tr.risk, xp: tr.xp, exitAt: i => tr.xt === days[i],
-      open: i => at(tr.row, 'o', days[i]), low: i => at(tr.row, 'l', days[i]), close: i => pxOn(tr.row, days[i]), safety: i => tr.sf[days[i]], safetyNow: tr.row.safety });
+      open: i => at(tr.row, 'o', days[i]), low: i => at(tr.row, 'l', days[i]), close: i => pxOn(tr.row, days[i]), safety: i => tr.sf[days[i]], safetyNow: tr.row.safety,
+      turnover: i => { const v = i > 0 ? at(tr.row, 'v', days[i - 1]) : null; return v == null ? null : v * BYBIT_SHARE; } });
     const r = botSim({ n: days.length, cfg: BOT, cost, cashYield: CASH_YIELD, label: i => day(days[i]),
       btcOpen: i => btc.rec.o[i], btcClose: i => i >= 0 ? btc.rec.c[i] : null,
       coreUp: i => btc.rec.c[i] > btc.rec.s150[i], picksOn: i => btc.rec.c[i] > btc.rec.s200[i] && breadthOn(days[i]),
