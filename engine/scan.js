@@ -9,7 +9,8 @@
 const { RULES: P, VERSION, DAY, indicators, walk, tierOf } = require('./rules');
 const { runAccount } = require('./account');
 const { earnNow, earnStages } = require('./earn');
-const { DEFAULTS: BOT } = require('../autotrade/plan'); // the auto-trader's own settings: the bot dry run follows them exactly
+const { DEFAULTS: BOT } = require('../autotrade/plan');
+const { botSim, DRY_START } = require('./botsim'); // the auto-trader's own settings: the bot dry run follows them exactly
 const CASH_YIELD = 0.04; // interest on the cash side (USDT in Bybit Earn), a year
 
 const ENGINE = 19;
@@ -117,7 +118,7 @@ function liveRecord(rows, btcMap) {
   const breadthOn = t => { let n = 0, up = 0; top50.forEach(r => { const i = r.rec.t.indexOf(t); const v = i >= 0 ? r.rec.v200[i] : null; if (v != null && isFinite(v)) { n++; if (v > 0) up++; } }); return n < 10 || up / n >= P.breadthMin; };
   const pctArr = (arr, v) => arr.filter(x => x != null && x < v).length / Math.max(1, arr.filter(x => x != null).length - 1);
   // the model account (engine/account.js, shared with the stress test), on the live data
-  function sim(key, withPicks, o = {}) { // o: { risk, earn } to run the model at the bot's settings
+  function sim(key, withPicks, o = {}) { // o: { risk, earn, start } to run the model at the bot's settings and capital
     const T = []; if (withPicks) elig.forEach(r => (r[key] || []).forEach(tr => { if (tr.et >= LIVE0 && tr.risk <= P.maxRisk) T.push(Object.assign({ sym: r.sym, row: r }, tr)); }));
     const s = runAccount(days.length, {
       btcClose: di => btc.rec.c[di],
@@ -133,102 +134,31 @@ function liveRecord(rows, btcMap) {
           .sort((a, b) => b.sc - a.sc);
       },
       ...(o.earn ? { cashShare: di => di ? (o.earn[days[di - 1]] || 0) : 0 } : {})
-    }, { cost, cashYield: CASH_YIELD, risk: o.risk ?? risk, maxPicks: P.maxPicks, maxWeight: P.maxWeight });
+    }, { start: o.start ?? 1000, cost, cashYield: CASH_YIELD, risk: o.risk ?? risk, maxPicks: P.maxPicks, maxWeight: P.maxWeight });
     return { eq: s.eq.map(v => Math.round(v * 100) / 100), closed: s.closed, inBtc: s.parked,
       open: s.pos.map(p => ({ sym: p.tr.sym, in: day(p.tr.et), entry: rd(p.tr.ep, 6), now: rd(p.last, 6), ret: rd(p.last / p.tr.ep - 1, 3), usd: Math.round(p.q * p.last - p.cost) })) };
   }
-  // Bot dry run: the auto-trader's protocol (autotrade/plan.js and its settings), replayed on paper from 1 Oct. Each morning,
-  // with the orders decided after the previous daily close and filled at the day's open (the bot runs at 10:20 am Brisbane):
-  //   1. sell picks the model has exited
-  //   2. buy new picks: at most 3 a day, 1% risk each (times the strength multiplier), max 40% in one coin, skipped if the price
-  //      is more than 5% from the signal, or if it would take the picks past the managed value
-  //   3. Bitcoin core: target = everything not in picks while Bitcoin is above its 150-day, else nothing; traded only when it is
-  //      more than 5% (and $10) off target, so small leftovers stay in USDT
-  //   4. orders: sells first, then buys paid from free USDT (0.1% kept back), each order between $10 and $5,000
-  //   5. Earn: the Earn recall rule's share of the waiting USDT sits in Bybit Earn (moved only when 5% off target) and earns interest
-  //   6. during the day: each pick's Bybit safety stop-loss sells if the price trades down to it
-  // Not modelled (no history for them): Bybit's own prices (Binance candles are used), Bybit's $2m daily turnover check,
-  // lot-size rounding, and Earn's up-to-48-hour redemption (the recall rule brings the cash back early for that reason).
-  // No real orders. orders = what it would place at tomorrow's open; fills = what it did, with the slippage from the signal.
+  // Bot dry run: the auto-trader's exact protocol on paper from 1 Oct (engine/botsim.js, shared with the stress test).
   function bot(withPicks) {
-    const B = BOT, T = []; if (withPicks) elig.forEach(r => (r.trs || []).forEach(tr => { if (tr.et >= LIVE0) T.push(Object.assign({ sym: r.sym, row: r }, tr)); }));
+    const T = []; if (withPicks) elig.forEach(r => (r.trs || []).forEach(tr => { if (tr.et >= LIVE0) T.push(Object.assign({ sym: r.sym, row: r }, tr)); }));
     const at = (r, k, t) => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec[k][i] : null; };
-    const stg = earnStages(btc._d.c), earnOf = {}; btc._d.t.forEach((t, k) => { if (t >= LIVE0 && stg[k]) earnOf[t] = stg[k]; });
-    let usdt = 1000, earn = 0, btcQ = 0, pend = null; const pos = [], eq = [], closed = [], fills = [];
-    const fill = (t, order, ref, px) => fills.push({ date: day(t), order, ref: rd(ref, 6), fill: rd(px, 6), slip: rd(px / ref - 1, 4) });
-    const sellPick = (p, t, px, why, ref) => { const v = p.q * px * (1 - cost); usdt += v; pos.splice(pos.indexOf(p), 1);
-      closed.push({ sym: p.tr.sym, in: p.inDay, out: day(t), ret: rd(v / p.cost - 1, 3), usd: Math.round(v - p.cost), why });
-      fill(t, 'Sell ' + p.tr.sym + (why === 'safety' ? ' (Bybit safety stop)' : ''), ref, px); };
-    // the bot's morning plan, from the decisions made after the previous close (d), at today's opening prices
-    function morning(t, d, bo, prevC) {
-      const pxOf = p => at(p.tr.row, 'o', t) || p.last;
-      const V = usdt + earn + btcQ * bo + pos.reduce((a, p) => a + p.q * pxOf(p), 0);
-      const drift = Math.max(B.minUsd, B.driftPct * V);
-      const exits = pos.filter(p => d.sells.includes(p));
-      let used = pos.filter(p => !exits.includes(p)).reduce((a, p) => a + p.q * pxOf(p), 0);
-      const buys = [];
-      if (d.picksOn) d.buys.slice(0, Math.max(0, Math.min(B.maxPicks - (pos.length - exits.length), B.maxBuys))).forEach(tr => {
-        if (pos.some(p => p.tr.sym === tr.sym && !exits.includes(p))) return; const px = at(tr.row, 'o', t); if (!(px > 0)) return;
-        if (Math.abs(px / tr.ep - 1) > B.priceTol) return;
-        const safety = tr.sf[t]; if (!(tr.risk > 0 && tr.risk <= 0.35) || !(safety > 0 && safety < px)) return;
-        const amt = Math.min(B.maxWeight, (tr.size ?? 1) * B.risk / tr.risk) * V;
-        if (amt < B.minUsd || used + amt > V) return;
-        used += amt; buys.push({ tr, px, usd: amt });
-      });
-      const target = d.coreUp ? Math.max(0, V - used) : 0, diff = target - btcQ * bo;
-      // core sale: above target by more than the band, or (as the bot does) just enough to pay for today's picks
-      let coreQ = diff < -drift && btcQ > 0 ? Math.min(btcQ, -diff / bo) : 0;
-      const pickNeed = buys.reduce((a, b) => a + b.usd, 0), have = usdt + exits.reduce((a, p) => a + p.q * pxOf(p), 0) + coreQ * bo;
-      if (pickNeed > have && btcQ > 0 && !(diff > drift)) coreQ = Math.min(btcQ, coreQ + Math.max((pickNeed - have) * 1.005, B.minUsd * 1.01) / bo);
-      // sells first: exits, then the core
-      exits.forEach(p => sellPick(p, t, pxOf(p), 'exit', p.tr.xp));
-      if (coreQ > 0) { let q = coreQ; if (q * bo > B.maxOrderUsd) q = B.maxOrderUsd / bo;
-        if (q * bo >= B.minUsd) { btcQ -= q; usdt += q * bo * (1 - cost); fill(t, d.coreUp ? 'Sell BTC (core) to pay for picks' : 'Sell BTC to USDT (core)', prevC, bo); } }
-      // buys from free USDT (Earn is redeemed first when the buys need it)
-      const want = buys.map(b => b.usd).concat(diff > drift ? [diff] : []).reduce((a, x) => a + x, 0);
-      if (want > usdt && earn > 0) { const r = Math.min(earn, want - usdt); earn -= r; usdt += r; }
-      buys.forEach(b => { const u = Math.min(b.usd, B.maxOrderUsd, usdt * 0.999); if (u < B.minUsd) return; usdt -= u;
-        pos.push({ tr: b.tr, q: u * (1 - cost) / b.px, last: b.px, cost: u, inDay: day(t) }); fill(t, 'Buy ' + b.tr.sym, b.tr.ep, b.px); });
-      if (diff > drift) { const u = Math.min(diff, B.maxOrderUsd, usdt * 0.999); if (u >= B.minUsd) { usdt -= u; btcQ += u * (1 - cost) / bo; fill(t, 'Buy BTC (core)', prevC, bo); } }
-      // Earn: move waiting USDT in or out when it is more than 5% off the recall rule's share
-      const share = d.earn ? d.earn.share : 0, eTarget = share * (usdt + earn), eDiff = eTarget - earn;
-      if (eDiff > drift) { const u = Math.min(eDiff, usdt); usdt -= u; earn += u; } else if (eDiff < -drift) { const u = Math.min(-eDiff, earn); earn -= u; usdt += u; }
-    }
-    days.forEach((t, di) => {
-      const bc = btc.rec.c[di], bo = btc.rec.o[di] || bc;
-      earn *= 1 + CASH_YIELD / 365; // interest on the USDT in Bybit Earn
-      if (pend) morning(t, pend, bo, btc.rec.c[di - 1]);
-      // during the day: Bybit safety stop-losses
-      pos.slice().forEach(p => { const st = p.tr.sf[t], l = at(p.tr.row, 'l', t); if (st > 0 && l != null && l <= st) { const o = at(p.tr.row, 'o', t); sellPick(p, t, o != null ? Math.min(o, st) : st, 'safety', st); } });
-      // after the close: what the scan tells the bot for tomorrow
-      pos.forEach(p => { const c = pxOn(p.tr.row, t); if (c != null) p.last = c; });
-      const picksOn = bc > btc.rec.s200[di] && breadthOn(t);
-      let cands = [];
-      if (picksOn) {
-        cands = T.filter(tr => tr.et === t); const ms = rows.map(r => at(r, 'm90', t)), vs = rows.map(r => at(r, 'v200', t));
-        cands.forEach(tr => { const mp = pctArr(ms, at(tr.row, 'm90', t)); tr.sc = 0.6 * mp + 0.2 * pctArr(vs, at(tr.row, 'v200', t)); tr.size = P.tilt[tierOf(mp)]; });
-        cands.sort((a, b) => b.sc - a.sc);
-      }
-      pend = { coreUp: bc > btc.rec.s150[di], picksOn, buys: cands, sells: pos.filter(p => p.tr.xt === t), earn: earnOf[t] || null };
-      eq.push(Math.round((usdt + earn + btcQ * bc + pos.reduce((a, p) => a + p.q * p.last, 0)) * 100) / 100);
-    });
-    const total = eq[eq.length - 1] || 1000, btcNow = btcQ * btc.rec.c[days.length - 1];
-    const orders = [];
-    pend.sells.forEach(p => orders.push({ order: 'Sell all ' + p.tr.sym, share: rd(p.q * p.last / total, 3) }));
-    if (pend.picksOn) pend.buys.slice(0, Math.max(0, Math.min(B.maxPicks - pos.length + pend.sells.length, B.maxBuys))).forEach(tr => orders.push({ order: 'Buy ' + tr.sym + ' at market', share: rd(Math.min(B.maxWeight, (tr.size ?? 1) * B.risk / tr.risk), 3),
-      stop: rd(tr.row.safety != null ? tr.row.safety : tr.ep * (1 - tr.risk), 6) }));
-    const drift = Math.max(B.minUsd, B.driftPct * total), coreGap = (pend.coreUp ? total - pos.reduce((a, p) => a + p.q * p.last, 0) : 0) - btcNow;
-    if (coreGap < -drift) orders.push({ order: 'Sell the core BTC to USDT', share: rd(-coreGap / total, 3) });
-    else if (coreGap > drift) orders.push({ order: 'Buy BTC with the core cash (USDT)', share: rd(coreGap / total, 3) });
-    return { eq, closed, fills: fills.slice(-30), orders, inBtc: btcNow > drift, risk: B.risk, earn: pend.earn ? pend.earn.share : null,
-      cash: { usdt: Math.round(usdt * 100) / 100, earn: Math.round(earn * 100) / 100, btc: Math.round(btcNow * 100) / 100 },
-      open: pos.map(p => ({ sym: p.tr.sym, in: p.inDay, entry: rd(p.q ? p.cost / p.q : 0, 6), now: rd(p.last, 6), ret: rd(p.q * p.last / p.cost - 1, 3), stop: rd(p.tr.row.safety, 6) })),
-      avgSlip: fills.length ? rd(fills.reduce((a, f) => a + Math.abs(f.slip || 0), 0) / fills.length, 4) : null };
+    const stg = earnStages(btc._d.c), earnOf = {}; btc._d.t.forEach((t, k) => { if (t >= LIVE0 && stg[k]) earnOf[t] = stg[k].share; });
+    const adapt = tr => tr.x || (tr.x = { sym: tr.sym, ep: tr.ep, risk: tr.risk, xp: tr.xp, exitAt: i => tr.xt === days[i],
+      open: i => at(tr.row, 'o', days[i]), low: i => at(tr.row, 'l', days[i]), close: i => pxOn(tr.row, days[i]), safety: i => tr.sf[days[i]], safetyNow: tr.row.safety });
+    const r = botSim({ n: days.length, cfg: BOT, cost, cashYield: CASH_YIELD, label: i => day(days[i]),
+      btcOpen: i => btc.rec.o[i], btcClose: i => i >= 0 ? btc.rec.c[i] : null,
+      coreUp: i => btc.rec.c[i] > btc.rec.s150[i], picksOn: i => btc.rec.c[i] > btc.rec.s200[i] && breadthOn(days[i]),
+      earnShare: i => earnOf[days[i]] || 0,
+      cands: i => { const t = days[i], cand = T.filter(tr => tr.et === t); if (!cand.length) return [];
+        const ms = rows.map(r => at(r, 'm90', t)), vs = rows.map(r => at(r, 'v200', t));
+        return cand.map(tr => { const mp = pctArr(ms, at(tr.row, 'm90', t)); return { x: adapt(tr), size: P.tilt[tierOf(mp)], sc: 0.6 * mp + 0.2 * pctArr(vs, at(tr.row, 'v200', t)) }; }).sort((a, b) => b.sc - a.sc); } });
+    r.fills = r.fills.slice(-30);
+    return r;
   }
   const main = sim('trs', true), noRS = sim('trsNoRS', true), core = sim('trs', false);
   let dry = null; try { dry = bot(true); } catch (e) { dry = { error: String(e).slice(0, 120) }; }
   // the model at the bot's settings (1% risk, Earn stages): what the dry run is compared with, so the gap shows only the bot's timing
-  let botModel = null; try { const st = earnStages(btc._d.c), es = {}; btc._d.t.forEach((t, k) => { if (t >= LIVE0 && st[k]) es[t] = st[k].share; }); botModel = sim('trs', true, { risk: BOT.risk, earn: es }).eq; } catch { botModel = null; }
+  let botModel = null; try { const st = earnStages(btc._d.c), es = {}; btc._d.t.forEach((t, k) => { if (t >= LIVE0 && st[k]) es[t] = st[k].share; }); botModel = sim('trs', true, { risk: BOT.risk, earn: es, start: DRY_START }).eq; } catch { botModel = null; }
   return { start: day(LIVE0), rules: VERSION.replace('Pay Zone ', ''), days: days.map(day), eq: main.eq, btc: btc.rec.c.map(c => Math.round(1000 * c / btc.rec.c[0] * 100) / 100), core: core.eq, noRS: noRS.eq,
     closed: main.closed, open: main.open, inBtc: main.inBtc, bot: dry, botModel };
 }
