@@ -16,6 +16,7 @@ Daily crypto trend scanner. Runs on GitHub Actions every morning after the 10:00
 | `engine/cycle.js`, `engine/heat.js` | Context lines for the alert (halving cycle clock, market heat). Never signals |
 | `scan/sources.js` | Where the data comes from: CoinGecko / CoinMarketCap list, Binance (or OKX) candles, Bybit coin list, funding |
 | `scan/run.js` | The daily runner: runs the scan, saves `site/data/`, sends the alert |
+| `scan/check.js` | **The health check**: a second opinion on every scan, worked out from the raw prices with separate code, before anything is saved. A bad coin is set aside; a bad scan is blocked |
 | `scan/alert.js` | Builds the Telegram / email message, including your own trades |
 | `scan/backtest.js` | The monthly stress test (uses `rules.js` and `account.js`): every year, nearby settings, tune-then-test |
 | `scan/experiments.js` | The stress test's comparisons: the checks behind the rules in use, and ideas tested and rejected (for the record) |
@@ -23,13 +24,15 @@ Daily crypto trend scanner. Runs on GitHub Actions every morning after the 10:00
 | `autotrade/` | The Bybit auto-trader. Runs on your own server, never on GitHub; see `autotrade/README.md` |
 | `site/index.html`, `site/payzone.css`, `site/app.js` | The page (the same code runs on the claude.ai copy) |
 | `site/data-github.js` | GitHub page only: reads `site/data/` and keeps your trades in this browser |
-| `site/data/` | Written by the scans: `scan.json`, `history.json`, `robust.json` (stress test), `bybit.json`; `strategy.json` is the Oct 2026 backtest table |
+| `site/data/` | Written by the scans: `scan.json`, `history.json`, `robust.json` (stress test), `health.json` (health checks), `bybit.json`; `strategy.json` is the Oct 2026 backtest table |
 | `dev/test.js` | Automatic tests (no internet): `node dev/test.js`. The auto-trader's own: `node autotrade/test.js` |
-| `dev/fake.js` | A made-up market for the tests |
+| `dev/fake.js`, `dev/fakebybit.js` | A made-up market and a pretend Bybit for the tests |
+| `dev/deep.js` | **The weekly deep check**: all tests, random accounts, 200 rehearsed mornings, live data formats. `OFFLINE=1 node dev/deep.js` to run it anywhere |
 | `dev/build-claude.js` | Builds the claude.ai copy of the page from the same parts |
 | `dev/golden.json` | Reference results the tests compare against |
 | `.github/workflows/scan.yml` | Daily scan: checks every hour (GitHub often starts scheduled runs hours late); the first check after the 10:00 am Brisbane close scans, sends the alert and publishes the page, the rest stop in seconds |
 | `.github/workflows/backtest.yml` | Stress test: 1st of each month, or from the Actions tab |
+| `.github/workflows/deepcheck.yml` | Weekly deep check: Sundays, or from the Actions tab |
 | `.github/workflows/test.yml` | Runs both test suites after every upload |
 | `.github/workflows/pages.yml` | Publishes the page whenever files change |
 
