@@ -5,24 +5,24 @@
 'use strict';
 const usd = v => '$' + (Math.round(v * 100) / 100).toLocaleString('en-US');
 
-// before / after: { bal, stops } before and after trading · px: prices · open: every order still resting on Bybit
+// before / after: { bal, stops } before and after trading · px: prices · open: every order still resting on Binance
 // own: coins this bot bought · other: USDT in Earn or on its way back · value: managed value before trading (after any cap)
 function accountCheck({ scan, before, after, px, open = [], own = [], other = 0, value, cfg, buys = 0, maxBuys = 3 }) {
   const red = [], minor = [], coins = new Map([...(scan.followed || []), ...(scan.coins || [])].map(c => [c.sym, c])), mine = new Set(own);
   const worth = (bal, s) => (bal[s] || 0) * (px[s] || 0), all = (bal, extra) => (bal.USDT || 0) + extra + Object.keys(bal).filter(s => s !== 'USDT').reduce((a, s) => a + worth(bal, s), 0);
   const picksOn = /picks/.test(cfg.scope), held = c => c && (c.status === 'in' || c.status === 'buy');
-  Object.keys(after.bal).forEach(s => { if (after.bal[s] < -1e-9) red.push(`the ${s} balance is negative: something was borrowed. Send /stop and check Bybit`); });
+  Object.keys(after.bal).forEach(s => { if (after.bal[s] < -1e-9) red.push(`the ${s} balance is negative: something was borrowed. Send /stop and check Binance`); });
 
   // coin picks: each one has a full stop-loss at the right price, and exited ones are gone
   let picks = 0;
   if (picksOn) new Set([...Object.keys(after.bal), ...own]).forEach(s => {
     if (s === 'USDT' || s === 'BTC' || !(after.bal[s] > 0) || !(coins.has(s) || mine.has(s))) return;
-    if (!(px[s] > 0)) { if (mine.has(s)) red.push(`Bybit gave no price for ${s}, which the bot holds, so it couldn't be managed`); return; }
+    if (!(px[s] > 0)) { if (mine.has(s)) red.push(`Binance gave no price for ${s}, which the bot holds, so it couldn't be managed`); return; }
     const w = worth(after.bal, s), c = coins.get(s); if (w < 12) { picks += w; return; } // dust
     if (c && !held(c)) { red.push(`${s} should have been sold but ${usd(w)} is still held`); }
     else picks += w;
     const st = after.stops[s] || [], cover = st.reduce((a, x) => a + (+x.qty || 0), 0);
-    if (!st.length) red.push(`${s} (${usd(w)}) has NO stop-loss on Bybit`);
+    if (!st.length) red.push(`${s} (${usd(w)}) has NO stop-loss on Binance`);
     else if (cover < after.bal[s] * 0.97) red.push(`the stop-loss for ${s} covers only ${Math.round(cover / after.bal[s] * 100)}% of the coins`);
     else if (cover > after.bal[s] * 1.03) red.push(`${s} has more stop-loss orders than coins`);
     if (held(c) && c.safety > 0 && st.some(x => Math.abs(+x.triggerPrice / c.safety - 1) > 0.012)) red.push(`the stop-loss for ${s} is at $${st[0].triggerPrice}, but should be near $${c.safety}`);
@@ -42,7 +42,7 @@ function accountCheck({ scan, before, after, px, open = [], own = [], other = 0,
 
   // orders and money
   const stray = open.filter(o => !/tpsl/i.test(o.orderFilter || '') && !/stop/i.test(o.stopOrderType || '') && !(+o.triggerPrice > 0));
-  if (stray.length) red.push(`${stray.length} order${stray.length === 1 ? ' is' : 's are'} still open on Bybit that the bot doesn't use (${[...new Set(stray.map(o => o.symbol))].slice(0, 4).join(', ')})`);
+  if (stray.length) red.push(`${stray.length} order${stray.length === 1 ? ' is' : 's are'} still open on Binance that the bot doesn't use (${[...new Set(stray.map(o => o.symbol))].slice(0, 4).join(', ')})`);
   if (buys > maxBuys) red.push(`${buys} new coins were bought today, more than the limit of ${maxBuys}`);
   const was = all(before.bal, before.other || 0), is = all(after.bal, other);
   if (was > 0 && is < was * 0.97) red.push(`the account lost ${((1 - is / was) * 100).toFixed(1)}% during trading (${usd(was)} to ${usd(is)}): far more than fees`);

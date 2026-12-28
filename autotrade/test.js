@@ -1,4 +1,4 @@
-// Tests for the auto-trader, against a pretend Bybit (no internet, no keys, no real orders).
+// Tests for the auto-trader, against a pretend Bybit and a pretend Binance (no internet, no keys, no real orders).
 //   node autotrade/test.js
 'use strict';
 const assert = require('assert');
@@ -6,9 +6,16 @@ const crypto = require('crypto');
 const { client } = require('./bybit');
 const { plan } = require('./plan');
 const { main } = require('./run');
+const { asBinance } = require('../dev/fakebinance');
+const EX = process.env.EX || 'both', ON_BINANCE = EX === 'binance'; // the whole suite runs twice: on a pretend Bybit, then on a pretend Binance
 
+if (EX === 'both') { // one command, both exchanges
+  let bad = 0; for (const x of ['bybit', 'binance']) { console.log(`\n== On a pretend ${x === 'bybit' ? 'Bybit' : 'Binance'} ==`); bad += require('child_process').spawnSync(process.execPath, [__filename], { stdio: 'inherit', env: Object.assign({}, process.env, { EX: x }) }).status ? 1 : 0; }
+  process.exit(bad ? 1 : 0);
+}
 let pass = 0, fail = 0;
-const test = async (name, fn) => { try { await fn(); pass++; console.log('  ok  ', name); } catch (e) { fail++; console.log('  FAIL', name, '\n      ', e.message); } };
+const test = async (name, fn, only) => { if (only === 'bybit' && ON_BINANCE) return; // Earn is only built for Bybit
+  try { await fn(); pass++; console.log('  ok  ', name); } catch (e) { fail++; console.log('  FAIL', name, '\n      ', e.message); } };
 
 const NOW = Date.UTC(2026, 11, 23, 0, 20);              // 10:20 am Brisbane, 15 minutes after the daily close
 const scanOf = (o = {}) => Object.assign({ rules: 'Pay Zone v1.3', ranAt: new Date(NOW - 5 * 60000).toISOString(),
@@ -97,7 +104,7 @@ const { fakeBybit, TRADE_KEY, INST } = require('../dev/fakebybit'); // the prete
   const file = path.join(os.tmpdir(), 'pz-autotrade-scan.json');
   const run = async (scan, fx, env = {}, now = NOW, tgIn = []) => { fs.writeFileSync(file, JSON.stringify(scan)); const sent = [];
     if (env.AT_EARN === 'off' && fx.key === TRADE_KEY) fx.key = Object.assign({}, TRADE_KEY, { permissions: Object.assign({}, TRADE_KEY.permissions, { Earn: [] }) }); // Earn off needs a key without it
-    const r = await main({ env: Object.assign({ AUTOTRADE: 'testnet', BYBIT_KEY: 'k', BYBIT_SECRET: 's', TG_CHAT: '42' }, env), fetchFn: fx.fetch, send: async t => sent.push(t), wait: async () => {},
+    const r = await main({ env: Object.assign({ AUTOTRADE: 'testnet', AT_EXCHANGE: ON_BINANCE ? 'binance' : 'bybit', BYBIT_KEY: 'k', BYBIT_SECRET: 's', BINANCE_KEY: 'k', BINANCE_SECRET: 's', TG_CHAT: '42' }, env), fetchFn: ON_BINANCE ? asBinance(fx) : fx.fetch, send: async t => sent.push(t), wait: async () => {},
       updates: async off => tgIn.filter(u => u.update_id >= off), now, scanFile: file, stateFile: fx.stateFile }); return { r, sent }; };
   const msg = (id, text, chat = 42, from = chat) => ({ update_id: id, message: { chat: { id: chat }, from: { id: from }, text } });
 
@@ -147,11 +154,11 @@ const { fakeBybit, TRADE_KEY, INST } = require('../dev/fakebybit'); // the prete
   await test('each request is signed with the clock at that moment (Bybit refuses signatures older than 10 seconds)', async () => {
     const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
     await run(scanOf(), fx); // the plan's clock is fixed at NOW (a past date); the signatures must still use the real time
-    const ts = fx.calls.filter(c => c.headers['X-BAPI-TIMESTAMP']).map(c => +c.headers['X-BAPI-TIMESTAMP']);
+    const ts = ON_BINANCE ? fx.binance.filter(c => c.q.timestamp).map(c => +c.q.timestamp) : fx.calls.filter(c => c.headers['X-BAPI-TIMESTAMP']).map(c => +c.headers['X-BAPI-TIMESTAMP']);
     assert(ts.length > 1 && ts.every(t => Math.abs(t - Date.now()) < 60000), 'timestamps should be the real time, not the plan time');
   });
   await test('the bot is self-contained: it loads nothing from outside the autotrade folder (the server installs only these files)', () => {
-    const files = ['bybit.js', 'plan.js', 'run.js', 'guard.js', 'check.js', 'checkonly.js', 'telegram.js'];
+    const files = ['binance.js', 'bybit.js', 'plan.js', 'run.js', 'guard.js', 'check.js', 'checkonly.js', 'telegram.js'];
     for (const f of files) for (const [, m] of fs.readFileSync(path.join(__dirname, f), 'utf8').matchAll(/require\('([^']+)'\)/g))
       assert(['fs', 'path', 'crypto'].includes(m) || files.includes(m.replace('./', '') + '.js'), f + ' needs ' + m);
     const up = fs.readFileSync(path.join(__dirname, 'server', 'update.sh'), 'utf8');
@@ -167,14 +174,14 @@ const { fakeBybit, TRADE_KEY, INST } = require('../dev/fakebybit'); // the prete
   });
   await test('key guard (live): refuses a key not locked to an IP, or from the main account; Earn only when allowed', () => {
     assert(/isn't locked/.test(keyCheck(withPerm({}, { ips: ['*'] }), { mode: 'live', earn: true })));
-    assert(/main Bybit account/.test(keyCheck(withPerm({}, { isMaster: true }), { mode: 'live', earn: true })));
+    assert(/main Binance account/.test(keyCheck(withPerm({}, { isMaster: true }), { mode: 'live', earn: true })));
     assert.strictEqual(keyCheck(withPerm({}, { ips: ['*'] }), { mode: 'testnet', earn: true }), null, 'testnet may run unlocked');
     assert(/Earn: Earn/.test(keyCheck(TRADE_KEY, { mode: 'live', earn: false })), 'Earn permission must be off when the bot does not use Earn');
     assert(/read-only/.test(keyCheck(withPerm({}, { readOnly: 1 }), { mode: 'live', earn: true })));
   });
   await test('key guard end to end: a key with withdrawal permission places no orders at all', async () => {
-    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 }, key: withPerm({ Wallet: ['Withdraw'] }) });
-    const { r, sent } = await run(scanOf(), fx); assert(!r.done && /must never have/.test(r.reason)); assert(!fx.calls.some(c => c.p === '/v5/order/create')); assert(/Stopped/.test(sent[0]));
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 }, key: withPerm({ Wallet: ['Withdraw'] }, { ips: ['1.2.3.4'], isMaster: false }) });
+    const { r, sent } = await run(scanOf(), fx, { AUTOTRADE: 'live' }); assert(!r.done && /must never have/.test(r.reason)); assert(!fx.calls.some(c => c.p === '/v5/order/create')); assert(/Stopped/.test(sent[0]));
   });
   await test('Telegram /stop pauses the bot (only from your own chat), /resume restarts it', async () => {
     const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
@@ -311,7 +318,7 @@ const { fakeBybit, TRADE_KEY, INST } = require('../dev/fakebybit'); // the prete
     const b = await run(up, fx); assert(b.r.done, 'second run: ' + b.r.reason); assert.strictEqual(Math.round(b.r.plan.value), 2000);
     fx.bal.USDT += fx.redeeming; Object.keys(fx.redeems).forEach(k => fx.redeems[k] = 'Success');
     const c = await run(up, fx); assert(c.r.done, c.r.reason); assert(fx.bal.BTC * 50000 > 1980, 'in Bitcoin: $' + fx.bal.BTC * 50000);
-  });
+  }, 'bybit');
   await test('a pick followed outside the scan\'s list: its stop trails and its exit is sold', async () => {
     const fx = fakeBybit({ bal: { USDT: 0, BTC: 0.04, SOL: 10 }, px: { BTC: 50000, SOL: 100 } }); fx.stops.SOLUSDT = [{ triggerPrice: '80', qty: '10' }];
     const f = c => scanOf({ top: { followed: [Object.assign({ sym: 'SOL', top50: false }, c)] } });
@@ -383,17 +390,17 @@ const { fakeBybit, TRADE_KEY, INST } = require('../dev/fakebybit'); // the prete
     const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
     const a = await run(cash(bear), fx); assert(a.r.done); assert(/Moved \$1,800 into Bybit Earn/.test(a.sent[0]), a.sent[0]); assert.strictEqual(fx.earn, 1800);
     const b = await run(cash(bear), fx); assert.strictEqual(b.r.actions, 0);
-  });
+  }, 'bybit');
   await test('end to end: a redeem goes in before the buy', async () => {
     const fx = fakeBybit({ bal: { USDT: 500 }, px: { BTC: 50000 }, earn: 1500 });
     const { r } = await run(scanOf({ market: { earn: { stage: 'up', share: 0, why: 'up' } } }), fx); assert(r.done);
     const order = fx.calls.filter(c => /place-order|order\/create/.test(c.p)).map(c => c.body.side || c.body.orderType);
     assert.deepStrictEqual(order, ['Redeem', 'Buy']);
-  });
+  }, 'bybit');
   await test('end to end: key without Earn permission → still trades, warns once in Telegram', async () => {
     const fx = fakeBybit({ bal: { USDT: 100, BTC: 0.04 }, px: { BTC: 50000 }, earnOn: false });
     const { r, sent } = await run(cash(bear), fx); assert(r.done); assert(/Sold/.test(sent[0]) && /Earn not used today/.test(sent[0]), sent[0]);
-  });
+  }, 'bybit');
   await test('AT_EARN=off: the bot never touches Earn', async () => {
     const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
     const { r } = await run(cash(bear), fx, { AT_EARN: 'off' }); assert(r.done, r.reason); assert(!fx.calls.some(c => /earn/.test(c.p)));
@@ -468,8 +475,8 @@ const { fakeBybit, TRADE_KEY, INST } = require('../dev/fakebybit'); // the prete
     x = await see({}, {}, null, fx => { fx.skew = 9000; }); assert(!x.r.done && /❌ Clock/.test(x.sent[0]), x.sent[0]);
     x = await see({}, {}, Object.assign({}, CS, { market: Object.assign({}, CS.market, { coreUp: false }) })); assert(!x.r.done && /❌ Bitcoin's trend/.test(x.sent[0]), x.sent[0]);
     x = await see({}, {}, Object.assign({}, CS, { coins: [...CS.coins, real({ sym: 'GONE' })] })); assert(/could be read|skipped: GONE/.test(x.sent[0]), x.sent[0]);
-    x = await see({}, {}, Object.assign({}, CS, { coins: [real({ px: 50 }), ...CS.coins.slice(1)] })); assert(/SOL \(Bybit 100, scan 50\)/.test(x.sent[0]), x.sent[0]);
-    x = await see({ earnOn: false, key: TRADE_KEY }, { AT_EARN: 'on' }); assert(/Earn can't be used/.test(x.sent[0]), x.sent[0]);
+    x = await see({}, {}, Object.assign({}, CS, { coins: [real({ px: 50 }), ...CS.coins.slice(1)] })); assert(/SOL \((Bybit|Binance) 100, scan 50\)/.test(x.sent[0]), x.sent[0]);
+    if (!ON_BINANCE) { x = await see({ earnOn: false, key: TRADE_KEY }, { AT_EARN: 'on' }); assert(/Earn can't be used/.test(x.sent[0]), x.sent[0]); }
     x = await see({}, {}, Object.assign({}, CS, { ranAt: new Date(NOW - 864e5).toISOString() })); assert(/would stop here: today's scan hasn't run/.test(x.sent[0]), x.sent[0]);
   });
   await test('check-only: says so when Telegram is not set up', async () => {
@@ -485,6 +492,66 @@ const { fakeBybit, TRADE_KEY, INST } = require('../dev/fakebybit'); // the prete
     const fx = mk(), E = { AUTOTRADE: 'check', AT_EARN: 'off' }, log = console.log, lines = []; console.log = (...a) => lines.push(a.join(' ')); let a, b, c;
     try { a = await run(CS, fx, E); b = await run(CS, fx, E); c = await run(CS, fx, E, NOW, [msg(1, '/stop')]); } finally { console.log = log; }
     assert(a.sent.length === 1 && b.sent.length === 0 && c.sent.some(t => /Paused by your/.test(t))); assert(!/\$|100|2,6/.test(lines.join('\n').replace(/\d\d:\d\d:\d\d/g, '')), lines.join('\n'));
+  });
+
+  // ---- Binance only (autotrade/binance.js) ----
+  const BN = require('./binance').client;
+  const speak = (body, status = 200) => { const seen = []; return { seen, f: async (url, o) => { seen.push({ url, o }); return { ok: status < 400, status, json: async () => typeof body === 'function' ? body(url, o) : body }; } }; };
+  await test('Binance: signing matches the example in Binance\'s own documentation; the key travels in the header, never the address', async () => {
+    const secret = 'NhqPtmdSJYdKjVHjA7PZj4Mge3R5YNiP1e3UZjInClVN65XAbvqqM6A7H5fATj0j', q = 'symbol=LTCBTC&side=BUY&type=LIMIT&timeInForce=GTC&quantity=1&price=0.1&recvWindow=5000&timestamp=1499827319559';
+    assert.strictEqual(BN({ mode: 'live', key: 'K', secret }).sign(q), 'c8db56825ae71d6d79447849e617115f4a920fa2acdcab2b053c4b2838bd6b71');
+    const x = speak({}); await BN({ mode: 'live', key: 'KEY1', secret, fetchFn: x.f, now: () => 1700000000000 }).buyUsdt('BTCUSDT', 50, 'id1');
+    const [body, sig] = new URL(x.seen[0].url).search.slice(1).split('&signature='); assert.strictEqual(sig, crypto.createHmac('sha256', secret).update(body).digest('hex'));
+    assert(!x.seen[0].url.includes('KEY1') && x.seen[0].o.headers['X-MBX-APIKEY'] === 'KEY1' && x.seen[0].o.signal);
+    assert(/side=BUY&type=MARKET/.test(body) && /quoteOrderQty=50&/.test(body) && /newClientOrderId=id1/.test(body), body);
+  });
+  await test('Binance: practice and live go to different addresses; check-only reads live; amounts are never written as 3e-7', async () => {
+    for (const [mode, host] of [['testnet', 'testnet.binance.vision'], ['live', 'api.binance.com'], ['check', 'api.binance.com']]) { const x = speak({ price: '1' }); await BN({ mode, fetchFn: x.f }).ticker('BTCUSDT'); assert.strictEqual(new URL(x.seen[0].url).host, host); }
+    const x = speak({}); await BN({ mode: 'live', key: 'k', secret: 's', fetchFn: x.f }).stopLoss('PEPEUSDT', 123456789, 0.00000032, 'a'); const q = new URL(x.seen[0].url).searchParams;
+    assert.deepStrictEqual([q.get('quantity'), q.get('stopPrice'), q.get('type'), q.get('side')], ['123456789', '0.00000032', 'STOP_LOSS', 'SELL']);
+  });
+  await test('Binance check-only: every order, stop and cancel is refused before it leaves; only Binance\'s own "would you accept this?" test goes out', async () => {
+    const x = speak([]), c = BN({ mode: 'check', key: 'k', secret: 's', fetchFn: x.f });
+    for (const f of [() => c.buyUsdt('BTCUSDT', 50, 'a'), () => c.sellQty('BTCUSDT', 1, 'a'), () => c.stopLoss('BTCUSDT', 1, 1, 'a')]) await assert.rejects(async () => f(), /check-only/);
+    const y = speak(u => /openOrders/.test(u) ? [{ symbol: 'BTCUSDT', orderId: 7, type: 'STOP_LOSS', side: 'SELL', stopPrice: '1', origQty: '1', executedQty: '0' }] : {}); await assert.rejects(BN({ mode: 'check', key: 'k', secret: 's', fetchFn: y.f }).cancelStops('BTCUSDT'), /check-only/);
+    assert.strictEqual(x.seen.length, 0); assert(y.seen.every(s => s.o.method === 'GET')); await c.testStop('BTCUSDT', 1, 1); assert(/\/order\/test\?/.test(x.seen[0].url));
+  });
+  await test('Binance errors: "busy" is retried, "nobody knows" is looked up and never sent twice, a plain no is a no', async () => {
+    const code = async (body, status) => { try { await BN({ mode: 'live', key: 'k', secret: 's', fetchFn: speak(body, status).f }).buyUsdt('BTCUSDT', 50, 'a'); return 'ok'; } catch (e) { return e.code; } };
+    assert.strictEqual(await code({ code: -1003, msg: '' }, 429), 10006); assert.strictEqual(await code(null, 429), 10006); assert.strictEqual(await code({ code: -1015, msg: '' }, 400), 10006);
+    for (const c of [-1000, -1001, -1006, -1007]) assert.strictEqual(await code({ code: c, msg: '' }, 400), undefined);
+    assert.strictEqual(await code(null, 502), undefined); assert.strictEqual(await code({ code: -2010, msg: '' }, 503), undefined); assert.strictEqual(await code(null, 200), undefined);
+    assert.strictEqual(await code({ code: -2010, msg: '' }, 400), -2010); assert.strictEqual(await code(null, 403), 403);
+  });
+  await test('Binance orders: every status is read correctly, a part-filled one keeps its fill, a lost one is "not found"', async () => {
+    const st = async (status, qty = '0') => (await BN({ mode: 'live', key: 'k', secret: 's', fetchFn: speak({ status, executedQty: qty, cummulativeQuoteQty: String(qty * 10) }).f }).order('BTCUSDT', 'a')).status;
+    assert.deepStrictEqual([await st('FILLED', '1'), await st('EXPIRED'), await st('EXPIRED', '0.4'), await st('CANCELED', '0.4'), await st('REJECTED'), await st('NEW'), await st('PARTIALLY_FILLED', '0.2')], ['Filled', 'Cancelled', 'PartiallyFilledCanceled', 'PartiallyFilledCanceled', 'Rejected', 'NEW', 'PARTIALLY_FILLED']);
+    assert.strictEqual(await BN({ mode: 'live', key: 'k', secret: 's', fetchFn: speak({ code: -2013, msg: '' }, 400).f }).order('BTCUSDT', 'a'), null);
+  });
+  await test('Binance: only our own stop-losses are cancelled, one by one; an order you placed yourself is left alone', async () => {
+    const O = (orderId, type, side) => ({ symbol: 'SOLUSDT', orderId, type, side, stopPrice: '90', origQty: '2', executedQty: '0' });
+    const x = speak((u, o) => o.method === 'DELETE' ? {} : [O(1, 'STOP_LOSS', 'SELL'), O(2, 'LIMIT', 'SELL'), O(3, 'STOP_LOSS', 'BUY'), O(4, 'STOP_LOSS_LIMIT', 'SELL')]), c = BN({ mode: 'live', key: 'k', secret: 's', fetchFn: x.f });
+    await c.cancelStops('SOLUSDT'); assert.deepStrictEqual(x.seen.filter(s => s.o.method === 'DELETE').map(s => new URL(s.url).searchParams.get('orderId')), ['1', '4']);
+    assert.deepStrictEqual((await c.openStops('SOLUSDT')).map(o => [+o.triggerPrice, +o.qty]), [[90, 2], [90, 2]]);
+  });
+  await test('Binance key guard: refuses withdrawals, transfers, margin, futures, no IP lock, or any switch it doesn\'t know', () => {
+    const ok = { exchange: 'binance', ipRestrict: true, createTime: 1, enableReading: true, enableSpotAndMarginTrading: true, enableWithdrawals: false, enableInternalTransfer: false, permitsUniversalTransfer: false, enableMargin: false, enableFutures: false, enableVanillaOptions: false, enablePortfolioMarginTrading: false }, L = { mode: 'live', earn: false };
+    assert.strictEqual(keyCheck(ok, L), null);
+    for (const k of ['enableWithdrawals', 'enableInternalTransfer', 'permitsUniversalTransfer', 'enableMargin', 'enableFutures', 'enableVanillaOptions', 'enablePortfolioMarginTrading', 'somethingNew']) assert(new RegExp('must never have.*' + k).test(keyCheck(Object.assign({}, ok, { [k]: true }), L)), k);
+    assert(/IP address/.test(keyCheck(Object.assign({}, ok, { ipRestrict: false }), L))); assert(/read-only/.test(keyCheck(Object.assign({}, ok, { enableSpotAndMarginTrading: false }), L)));
+    assert(/couldn't read/.test(keyCheck({ exchange: 'binance' }, L))); assert(/couldn't read/.test(keyCheck({ exchange: 'binance', testnet: true }, L)), 'the practice shortcut must never work in live mode');
+  });
+  await test('Binance check-only: reports if Binance would refuse a far-away stop-loss', async () => {
+    if (!ON_BINANCE) return; const fx = mk({ key: LIVEKEY }); fx.farStops = false; const x = await run(CS, fx, CHECK); assert(!x.r.done && /❌ Test orders: .*PERCENT_PRICE_BY_SIDE/.test(x.sent[0]), x.sent[0]); assert.strictEqual(posts(fx), 0);
+  });
+  await test('Binance: a coin closed to this account is not bought, and the other buys still go ahead', async () => {
+    if (!ON_BINANCE) return; const P = sym => ({ sym, type: 'buy', entry: sym === 'SOL' ? 100 : 3000, risk: 0.2, safety: sym === 'SOL' ? 70 : 2100 }), C = sym => ({ sym, status: 'buy', top50: true, listed: true });
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 100, ETH: 3000 } }); fx.closed = ['SOLUSDT']; const { r } = await run(scanOf({ picks: [P('SOL'), P('ETH')], coins: [C('SOL'), C('ETH')] }), fx);
+    assert(r.done, r.reason); assert(!(fx.bal.SOL > 0) && fx.bal.ETH > 0, JSON.stringify(fx.bal));
+  });
+  await test('the exchange setting: Binance unless told otherwise; a typo stops the bot; messages name the right exchange', async () => {
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } }), code = process.exitCode, a = await run(scanOf(), fx, { AT_EXCHANGE: 'binence' }); process.exitCode = code; assert(!a.r.done && a.r.reason === 'unknown exchange' && !fx.calls.length);
+    assert.strictEqual(require('./run').settings({}).earn, false); const b = await run(scanOf({ top: { ranAt: new Date(NOW - 864e5).toISOString() } }), fx); assert(b.sent[0].includes(ON_BINANCE ? 'Check Binance.' : 'Check Bybit.'), b.sent[0]);
   });
 
   console.log(`\n${pass} passed, ${fail} failed`); process.exitCode = fail ? 1 : 0;

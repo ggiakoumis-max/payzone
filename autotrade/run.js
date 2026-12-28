@@ -1,46 +1,50 @@
-// Pay Zone auto-trader: places the plan's orders on Bybit (spot). Switched OFF: it does nothing unless AUTOTRADE is
-// 'testnet' or 'live'. It runs on your own server (autotrade/server/), never on GitHub: Bybit blocks GitHub's US servers,
-// and this way your Bybit key is never stored on GitHub. The settings live in the server's env file:
-//   AUTOTRADE         off (default) · check (live Bybit, reading only: checkonly.js) · testnet (Bybit's practice exchange, fake
+// Pay Zone auto-trader: places the plan's orders on Binance (spot). Switched OFF: it does nothing unless AUTOTRADE is
+// 'testnet' or 'live'. It runs on your own server (autotrade/server/), never on GitHub: Binance and Bybit block GitHub's US
+// servers, and this way your exchange key is never stored on GitHub. The settings live in the server's env file:
+//   AUTOTRADE         off (default) · check (live Binance, reading only: checkonly.js) · testnet (Binance's practice exchange, fake
 //                     money) · live
-//   BYBIT_KEY         API key: Spot trading only (plus Earn). The bot REFUSES to trade with a key that can withdraw or
-//   BYBIT_SECRET      transfer, and in live mode with a key not locked to the server's IP or from your main account.
+//   AT_EXCHANGE       binance (default) · bybit (its terms exclude Australia since Sept 2026)
+//   BINANCE_KEY       API key: Spot trading only. The bot REFUSES to trade with a key that can withdraw or transfer, and in
+//   BINANCE_SECRET    live mode with a key not locked to the server's IP. (BYBIT_KEY and BYBIT_SECRET when on Bybit)
 //   TG_TOKEN, TG_CHAT Telegram: reports, and your commands /stop, /resume, /status (only from your own chat)
 //   TG_OWNER          your own Telegram user id: only needed if TG_CHAT is a group (then only you can /resume)
 //   AT_SCOPE          core+picks (default: Bitcoin core and coin picks) · core (Bitcoin core only)
 //   AT_CAP_USD        most money the bot may manage (default: no cap) · AT_MAX_ORDER_USD largest single
 //                     order (default 5000); a bigger trade is split into several orders, never cut short
 //   AT_RISK           risk per pick (default 0.01) · AT_MAX_BUYS most new picks in one day (default 3)
-//   AT_MIN_TURNOVER   new picks need at least this much traded on Bybit in 24 hours, in USDT (default 2,000,000)
+//   AT_MIN_TURNOVER   new picks need at least this much traded on Binance in 24 hours, in USDT (default 2,000,000)
 //   AT_MAX_DROP       circuit breaker: pause if the managed value fell more than this since the last run (default 0.3)
-//   AT_EARN           on (default): park waiting USDT in Bybit Earn by the recall rule (key needs Earn permission) · off
+//   AT_EARN           Bybit only. on (default): park waiting USDT in Bybit Earn by the recall rule (key needs Earn permission) · off
 //   AT_SCAN_FILE      today's scan (the server downloads it from GitHub) · AT_STATE where the bot keeps its state
 'use strict';
 const fs = require('fs'), path = require('path');
-const { client } = require('./bybit');
+const EXCHANGES = { binance: { name: 'Binance', client: require('./binance').client, key: 'BINANCE' }, bybit: { name: 'Bybit', client: require('./bybit').client, key: 'BYBIT' } };
 const { plan, DEFAULTS } = require('./plan');
 const { telegram } = require('./telegram');
 const { keyCheck, tripCheck, coreCheck, commands } = require('./guard');
 const { accountCheck, dryRunCheck } = require('./check');
 const { checkOnly } = require('./checkonly');
 
-const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+let onName = 'Binance'; // the exchange in use. The bot's texts say Binance; on Bybit they are put right here, on their way out, in one place
+const named = t => String(t).replace(/Binance/g, onName);
+const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a.map(named));
 const usd = v => '$' + (Math.round(v * 100) / 100).toLocaleString('en-US');
 const pair = s => s + 'USDT';
 
+const exchangeOf = env => (env.AT_EXCHANGE || 'binance').toLowerCase();
 function settings(env) {
   const cfg = { scope: env.AT_SCOPE || 'core+picks' };
   if (env.AT_CAP_USD) cfg.capUsd = +env.AT_CAP_USD;
   if (env.AT_MAX_ORDER_USD) cfg.maxOrderUsd = +env.AT_MAX_ORDER_USD;
   if (env.AT_RISK) cfg.risk = +env.AT_RISK;
-  if (/^off$/i.test(env.AT_EARN || '')) cfg.earn = false;
+  if (/^off$/i.test(env.AT_EARN || '') || exchangeOf(env) === 'binance') cfg.earn = false; // Earn is only built for Bybit
   if (env.AT_MAX_BUYS) cfg.maxBuys = +env.AT_MAX_BUYS;
   if (env.AT_MAX_DROP) cfg.maxDrop = +env.AT_MAX_DROP;
   if (env.AT_MIN_TURNOVER) cfg.minTurnover = +env.AT_MIN_TURNOVER;
   return cfg;
 }
 
-// Everything the plan needs from Bybit: balances, prices, lot rules and resting stop-losses.
+// Everything the plan needs from Binance: balances, prices, lot rules and resting stop-losses.
 async function gather(bx, scan, cfg) {
   const bal = await bx.balances();
   const syms = new Set(['BTC']);
@@ -49,21 +53,21 @@ async function gather(bx, scan, cfg) {
   for (const s of syms) {
     try {
       px[s] = await bx.ticker(pair(s)); inst[s] = await bx.instrument(pair(s));
-      if (s !== 'BTC' && !(bal[s] > 0)) turnover[s] = await bx.turnover(pair(s)); // for new buys: Bybit's own volume check
+      if (s !== 'BTC' && !(bal[s] > 0)) turnover[s] = await bx.turnover(pair(s)); // for new buys: Binance's own volume check
       if (s !== 'BTC' && bal[s] > 0) stops[s] = await bx.openStops(pair(s));
-    } catch { /* not tradable on Bybit: left out of the plan */ }
+    } catch { /* not tradable on Binance: left out of the plan */ }
   }
   return { bal, px, inst, stops, turnover, earn: cfg.earn === false ? null : await earnInfo(bx) };
 }
 
-// USDT in Bybit Flexible Savings. If the key has no Earn permission (or Earn is down) the bot trades without it.
+// USDT in Binance Flexible Savings. If the key has no Earn permission (or Earn is down) the bot trades without it.
 async function earnInfo(bx) {
   try { const product = await bx.earnProduct('USDT'); return product ? { product, bal: await bx.earnBalance('USDT') } : { error: 'no USDT Flexible Savings product' }; }
   catch (e) { return { error: e.message }; }
 }
 
 // Every order gets an id that is never used twice, so a later run can always finish what an earlier one couldn't. Double trades
-// are prevented by checking: each order's result is read back from Bybit, and each run plans from what the account holds.
+// are prevented by checking: each order's result is read back from Binance, and each run plans from what the account holds.
 let idSeq = 0;
 const newId = (day, what) => `pz${day}${Date.now().toString(36)}${(idSeq = (idSeq + 1) % 46656).toString(36).padStart(3, '0')}${what}`.slice(0, 36);
 const pause = ms => new Promise(r => setTimeout(r, ms));
@@ -76,9 +80,9 @@ async function moveEarn(bx, moves, product, day, st) {
     try {
       if (m.type === 'redeem') st.redeems = [...(st.redeems || []), { id, usdt: m.usdt, at: Date.now() }]; // remembered first, in case the reply is lost
       await bx.earnOrder(m.type === 'stake' ? 'Stake' : 'Redeem', 'USDT', m.usdt, product.productId, id);
-      done.push(m.type === 'stake' ? `💰 Moved ${usd(m.usdt)} into Bybit Earn · ${m.why}` : `💵 Redeeming ${usd(m.usdt)} from Bybit Earn (can take up to 48 hours) · ${m.why}`);
+      done.push(m.type === 'stake' ? `💰 Moved ${usd(m.usdt)} into Binance Earn · ${m.why}` : `💵 Redeeming ${usd(m.usdt)} from Binance Earn (can take up to 48 hours) · ${m.why}`);
     } catch (e) {
-      if (e.code != null && st.redeems) st.redeems = st.redeems.filter(x => x.id !== id); // Bybit said no
+      if (e.code != null && st.redeems) st.redeems = st.redeems.filter(x => x.id !== id); // Binance said no
       done.push(`❌ Earn ${m.type} of ${usd(m.usdt)} failed (${e.message}). The next run tries again.`);
     }
   }
@@ -86,11 +90,11 @@ async function moveEarn(bx, moves, product, day, st) {
 }
 
 // USDT redeemed from Earn that hasn't arrived. It has left Earn and isn't in the wallet, so without this it looks like a loss
-// and could trip the circuit breaker just as the core is about to buy. sure = false: Bybit couldn't say.
+// and could trip the circuit breaker just as the core is about to buy. sure = false: Binance couldn't say.
 async function inTransit(bx, st) {
   let usdt = 0, sure = true; const still = [];
   for (const r of st.redeems || []) {
-    if (Date.now() - r.at > 72 * 36e5) continue; // far past Bybit's 48 hours: forget it
+    if (Date.now() - r.at > 72 * 36e5) continue; // far past Binance's 48 hours: forget it
     let s; try { s = await bx.earnStatus(r.id); } catch { s = undefined; }
     if (/^pending$/i.test(s || '')) { usdt += r.usdt; still.push(r); }
     else if (!s) { sure = false; still.push(r); }
@@ -100,8 +104,8 @@ async function inTransit(bx, st) {
 }
 
 const FINAL = /^(Filled|Cancelled|PartiallyFilledCanceled|Rejected|Deactivated)$/;
-const UNSURE = new Set([10000, 10016, 170007]); // Bybit's own timeouts and server errors: the order may still have gone through
-// Sends one order and waits for Bybit to confirm what was filled. refused = Bybit said no (nothing traded).
+const UNSURE = new Set([10000, 10016, 170007]); // Binance's own timeouts and server errors: the order may still have gone through
+// Sends one order and waits for Binance to confirm what was filled. refused = Binance said no (nothing traded).
 // unknown = no answer: the order may or may not have gone through, so the caller must not send another.
 async function sendOne(bx, symbol, id, send, wait) {
   for (let busy = 0; ; busy++) {
@@ -118,18 +122,18 @@ async function sendOne(bx, symbol, id, send, wait) {
   return { unknown: true };
 }
 
-// One trade, start to finish: split into orders of at most o.slice, each confirmed before the next, and anything Bybit left
+// One trade, start to finish: split into orders of at most o.slice, each confirmed before the next, and anything Binance left
 // unfilled is sent again. Returns what was really traded, and what went wrong if it couldn't be completed.
 async function trade(bx, o, total, day, wait) {
   const sell = o.type === 'sell', sym = pair(o.symbol), tidy = v => +(Math.floor(v / o.step + 1e-6) * o.step).toFixed(10);
   const most = Math.ceil(total / o.slice) + 6;
   let left = total, qty = 0, spent = 0, orders = 0, fails = 0, problem = null;
   while (left >= o.least - 1e-9) {
-    if (orders + fails >= most) { problem = 'Bybit kept filling only part of the orders'; break; }
+    if (orders + fails >= most) { problem = 'Binance kept filling only part of the orders'; break; }
     const amt = tidy(left - o.slice < o.least ? Math.min(left, o.slice + o.least) : o.slice); // no crumb left over for the last order
     const r = await sendOne(bx, sym, newId(day, (sell ? 'S' : 'B') + o.symbol), id => sell ? bx.sellQty(sym, amt, id) : bx.buyUsdt(sym, amt, id), wait);
-    if (r.unknown) { problem = "Bybit didn't confirm an order. Check it on Bybit; the next run continues from what the account really holds"; break; }
-    if (r.refused || !(r.qty > 0)) { problem = r.refused || 'Bybit cancelled the order unfilled'; if (++fails >= 3) break; await wait(700); continue; } // e.g. coins still locked for a moment after their stop-loss is cancelled
+    if (r.unknown) { problem = "Binance didn't confirm an order. Check it on Binance; the next run continues from what the account really holds"; break; }
+    if (r.refused || !(r.qty > 0)) { problem = r.refused || 'Binance cancelled the order unfilled'; if (++fails >= 3) break; await wait(700); continue; } // e.g. coins still locked for a moment after their stop-loss is cancelled
     problem = null; orders++; qty += r.qty; spent += r.usd;
     left -= r.status === 'Filled' ? amt : Math.min(amt, sell ? r.qty : r.usd);
   }
@@ -168,7 +172,7 @@ async function placeStops(bx, wanted, inst, day, px, wait = pause) {
   for (const w of wanted) {
     const i = inst[w.symbol] || {}, step = i.basePrecision > 0 ? i.basePrecision : 1e-8;
     const qty = +(Math.floor((bal[w.symbol] || 0) / step + 1e-9) * step).toFixed(10);
-    if (!(qty > 0) || qty < (i.minQty || 0) || qty * (px[w.symbol] || 0) < (i.minAmt || 0)) continue; // nothing bought, or dust Bybit won't take
+    if (!(qty > 0) || qty < (i.minQty || 0) || qty * (px[w.symbol] || 0) < (i.minAmt || 0)) continue; // nothing bought, or dust Binance won't take
     let err = null;
     for (let k = 0; k < 3; k++) { // the coins can stay locked for a moment after the old stop is cancelled
       try { await bx.cancelStops(pair(w.symbol)).catch(() => {}); await bx.stopLoss(pair(w.symbol), qty, w.trigger, newId(day, 's' + w.symbol)); err = null; break; }
@@ -179,7 +183,7 @@ async function placeStops(bx, wanted, inst, day, px, wait = pause) {
   return done;
 }
 
-// The check after trading (check.js): reads the account again and compares it with what it should be. Bybit can need a moment to
+// The check after trading (check.js): reads the account again and compares it with what it should be. Binance can need a moment to
 // show a trade everywhere, so a fault only counts if it is still there on the third look.
 async function recheck(bx, x, wait) {
   let r = { red: [], minor: [] };
@@ -190,7 +194,7 @@ async function recheck(bx, x, wait) {
       for (const s of Object.keys(bal)) if (s !== 'USDT' && s !== 'BTC' && bal[s] * (x.px[s] || 0) >= 12) stops[s] = await bx.openStops(pair(s));
       let other = x.moved(); if (x.earnOn) other += await bx.earnBalance('USDT');
       r = accountCheck(Object.assign({}, x, { after: { bal, stops }, open: await bx.openOrders(), other }));
-    } catch (e) { r = { red: [`the account couldn't be read again after trading (${e.message}), so today's result isn't confirmed. Check Bybit`], minor: [] }; }
+    } catch (e) { r = { red: [`the account couldn't be read again after trading (${e.message}), so today's result isn't confirmed. Check Binance`], minor: [] }; }
     if (!r.red.length) break;
   }
   return r;
@@ -205,7 +209,9 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
   stateFile = env.AT_STATE || path.join(__dirname, 'state.json') } = {}) {
   const mode = (env.AUTOTRADE || 'off').toLowerCase();
   if (!['testnet', 'live', 'check'].includes(mode)) { log('Auto-trade is off.'); return { done: false, reason: 'off' }; }
-  const tg = telegram(env); send = send || tg.send; updates = updates || tg.updates;
+  const X = EXCHANGES[exchangeOf(env)]; if (!X) { log(`AT_EXCHANGE must be binance or bybit, not "${env.AT_EXCHANGE}".`); process.exitCode = 1; return { done: false, reason: 'unknown exchange' }; }
+  onName = X.name;
+  const tg = telegram(env), raw = send || tg.send; send = t => raw(named(t)); updates = updates || tg.updates;
   const tag = mode === 'live' ? '🤖 AUTO-TRADE (LIVE)' : mode === 'check' ? '🔎 CHECK ONLY (no trading)' : '🧪 AUTO-TRADE (TESTNET, fake money)';
   const day = new Date(now).toISOString().slice(0, 10).replace(/-/g, '');
   const st = readState(stateFile); st.notified = st.notified && st.notified.day === day ? st.notified : { day, said: [] };
@@ -213,7 +219,7 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
   // stops for today; the same notice goes to Telegram at most once a day (the server checks several times each morning)
   const halt = async (reason, failed) => {
     log('Auto-trade stopped:', failed ? 'an error (details in Telegram)' : reason);
-    if (failed || !st.notified.said.includes(reason)) { st.notified.said.push(reason); await send(`${tag}\n⚠️ Stopped: ${reason}\nNo orders placed. Check Bybit.`).catch(() => {}); }
+    if (failed || !st.notified.said.includes(reason)) { st.notified.said.push(reason); await send(`${tag}\n⚠️ Stopped: ${reason}\nNo orders placed. Check Binance.`).catch(() => {}); }
     save(); if (failed) process.exitCode = 1;
     return { done: false, reason };
   };
@@ -222,7 +228,7 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
   try {
     const cmds = commands(await updates(st.offset || 0).then(u => { if (u.length) st.offset = u[u.length - 1].update_id + 1; return u; }), env.TG_CHAT, env.TG_OWNER);
     for (const c of cmds) {
-      if (c === 'stop') { st.paused = 'you sent /stop'; await send(`${tag}\n⏸️ Paused by your /stop. No trades until you send /resume. Stop-losses already on Bybit stay in place.`).catch(() => {}); }
+      if (c === 'stop') { st.paused = 'you sent /stop'; await send(`${tag}\n⏸️ Paused by your /stop. No trades until you send /resume. Stop-losses already on Binance stay in place.`).catch(() => {}); }
       if (c === 'resume') { st.paused = null; st.lastValue = null; await send(`${tag}\n▶️ Resumed. Trading restarts on the next run.`).catch(() => {}); }
       if (c === 'status') await send(`${tag}\n${st.paused ? `⏸️ Paused (${st.paused}). Send /resume to restart.` : '▶️ Running.'}${st.lastValue ? ` Last managed value ≈ ${usd(st.lastValue)}.` : ''}${st.check ? `\nLast check (${st.check.day}): ${st.check.red.length ? '🔴 ' + st.check.red.join('\n🔴 ') : '🟢 the account matches the plan'}${st.check.minor.length ? '\n🟡 ' + st.check.minor.join('\n🟡 ') : ''}` : ''}`).catch(() => {});
     }
@@ -232,7 +238,7 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
   let scan;
   try { scan = JSON.parse(fs.readFileSync(scanFile, 'utf8')); } catch { return halt("couldn't read today's scan"); }
   const cfg = settings(env);
-  const bx = client({ mode, key: env.BYBIT_KEY, secret: env.BYBIT_SECRET, fetchFn }); // signs with the real clock on every call
+  const bx = X.client({ mode, key: env[X.key + '_KEY'], secret: env[X.key + '_SECRET'], fetchFn }); // signs with the real clock on every call
   if (mode === 'check') { // one report a day, or one each time you ask with `payzone-check`
     if (!env.AT_CHECK_NOW && st.checkedOn === day) { log('Check-only run: already done today.'); save(); return { done: true, reason: 'already checked today' }; }
     if (!env.AT_CHECK_NOW && !(Date.parse(scan.ranAt) >= Date.UTC(+day.slice(0, 4), day.slice(4, 6) - 1, +day.slice(6), 0, 5))) return halt("today's scan hasn't run yet"); // the next run this morning looks again
@@ -245,7 +251,7 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
     // 2. the key itself: refuse a key that could withdraw, transfer or trade anything but spot (autotrade/guard.js)
     const bad = keyCheck(await bx.apiKeyInfo(), { mode, earn: cfg.earn !== false });
     if (bad) return halt(bad);
-    // 3. the core's direction, recomputed from Bybit's own prices: a faked scan can't flip Bitcoin in or out (live only:
+    // 3. the core's direction, recomputed from Binance's own prices: a faked scan can't flip Bitcoin in or out (live only:
     // testnet prices often wander far from the real market)
     if (mode === 'live') { const off = coreCheck(await bx.dailyCloses('BTCUSDT'), scan.market && scan.market.coreUp); if (off) return halt(off); }
     st.buys = st.buys && st.buys.day === day ? st.buys : { day, n: 0 };
@@ -260,7 +266,7 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
     // 4. circuit breaker: a sudden fall in the account's value pauses the bot until you check and send /resume
     // (the whole account, not just the capped amount the bot manages, so a loss above the cap can't hide; and coins the
     // scan doesn't cover still count, so one dropping out of the top 100 isn't mistaken for a loss)
-    const known = moving.sure && !(earn && earn.error && cfg.earn !== false && st.hadEarn); // with money in Earn that Bybit can't report right now, the value isn't known
+    const known = moving.sure && !(earn && earn.error && cfg.earn !== false && st.hadEarn); // with money in Earn that Binance can't report right now, the value isn't known
     const trip = known ? tripCheck(st, p.account, cfg.maxDrop ?? DEFAULTS.maxDrop) : null;
     if (trip) { st.paused = 'circuit breaker'; return halt(trip); }
     if (known) { st.lastValue = p.account; st.hadEarn = !!(earnOk && earnOk.bal > 0); }
@@ -280,17 +286,17 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
     st.check = { day: date, red: chk.red, minor: chk.minor }; log(`Check after trading: ${chk.red.length ? chk.red.length + ' problem(s), details in Telegram' : 'the account matches the plan'}.`);
     const alarms = chk.red.filter(x => !(ex.failed.length && /should/.test(x) && !/stop-loss/.test(x))).map(x => `🔴 CHECK: ${x}`).filter(x => !st.notified.said.includes(x)); st.notified.said.push(...alarms); done.push(...alarms); // a failed order already has its own line
     const fresh = p.notes.filter(n => !st.notified.said.includes(n)); st.notified.said.push(...fresh); done.push(...fresh); // each notice once a day, not every run
-    if (ex.failed.length) { await send(`${tag}\n${[...done, ...ex.failed.map(f => `❌ Order failed: ${f.text}`)].join('\n')}\nThe bot tries again on its next run this morning. If this is the last message today, check Bybit.`).catch(() => {}); save();
+    if (ex.failed.length) { await send(`${tag}\n${[...done, ...ex.failed.map(f => `❌ Order failed: ${f.text}`)].join('\n')}\nThe bot tries again on its next run this morning. If this is the last message today, check Binance.`).catch(() => {}); save();
       log('Auto-trade: an order failed (details in Telegram).'); process.exitCode = 1; return { done: false, reason: 'an order failed', plan: p }; }
-    if (earn && earn.error && cfg.earn !== false && !scan.market.coreUp) done.push(`⚠️ Bybit Earn not used today (${earn.error}). Check the key has Earn permission, or set AT_EARN to off.`);
+    if (earn && earn.error && cfg.earn !== false && !scan.market.coreUp) done.push(`⚠️ Binance Earn not used today (${earn.error}). Check the key has Earn permission, or set AT_EARN to off.`);
     const inEarn = earnOk ? `${moving.usdt ? ` · ${usd(moving.usdt)} on its way back from Earn` : ''} · in Earn ≈ ${usd(earnOk.bal)}` : '';
     if (done.length) await send(`${tag}\n${done.join('\n')}\nManaged value ≈ ${usd(p.value)} · core ${p.coreUp ? 'in Bitcoin' : 'in USDT'}${inEarn}\nSend /stop to pause the bot.`).catch(() => {});
     save();
     log(done.length ? `Auto-trade done: ${done.length} action(s).` : 'Auto-trade: already in line with the model.');
     return { done: true, actions: done.length, plan: p };
-  } catch (e) { return halt(`Bybit error: ${e.message}`, true); }
+  } catch (e) { return halt(`Binance error: ${e.message}`, true); }
 }
 
 module.exports = { main, settings };
 if (require.main === module) main().catch(async e => { console.error(e); process.exitCode = 1; // a crash must never be silent
-  await telegram(process.env).send(`🤖 PAY ZONE BOT CRASHED\n${String(e && e.message || e).slice(0, 200)}\nStop-losses already on Bybit stay in place. It tries again on its next run. If this message keeps coming, check Bybit and ask Claude to look.`).catch(() => {}); });
+  await telegram(process.env).send(`🤖 PAY ZONE BOT CRASHED\n${String(e && e.message || e).slice(0, 200)}\nStop-losses already on Binance stay in place. It tries again on its next run. If this message keeps coming, check Binance and ask Claude to look.`).catch(() => {}); });
