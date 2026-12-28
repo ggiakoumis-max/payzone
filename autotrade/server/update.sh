@@ -7,7 +7,7 @@ set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "Run this as root."; exit 1; }
 commit="${1:-}"
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "Usage: payzone-update <the full 40-character commit id>"; exit 1; }
-files="autotrade/bybit.js autotrade/plan.js autotrade/run.js autotrade/guard.js autotrade/telegram.js autotrade/server/daily.sh"
+files="autotrade/bybit.js autotrade/plan.js autotrade/run.js autotrade/guard.js autotrade/check.js autotrade/telegram.js autotrade/server/daily.sh"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 for f in $files; do
   mkdir -p "$tmp/$(dirname "$f")"
@@ -18,7 +18,7 @@ echo
 echo "Version ${commit:0:7}   fingerprint: $fp"
 read -r -p "Type YES if that fingerprint matches the one Claude gave you: " ok
 [ "$ok" = "YES" ] || { echo "Not installed."; exit 1; }
-for f in autotrade/bybit.js autotrade/plan.js autotrade/run.js autotrade/guard.js autotrade/telegram.js; do install -m 644 -o root -g root "$tmp/$f" "/opt/payzone/$f"; done
+for f in autotrade/bybit.js autotrade/plan.js autotrade/run.js autotrade/guard.js autotrade/check.js autotrade/telegram.js; do install -m 644 -o root -g root "$tmp/$f" "/opt/payzone/$f"; done
 install -m 755 -o root -g root "$tmp/autotrade/server/daily.sh" /opt/payzone/daily.sh
 echo "$commit $fp $(date -u +%FT%TZ)" >> /opt/payzone/installed.log
 echo "Installed. The bot's code is owned by root: the bot itself can't change it."
