@@ -1,7 +1,7 @@
 name: Pay Zone deep check
 
 # Every Sunday: all the tests, thousands of random accounts, 200 rehearsed mornings, and a look at the live public data
-# (dev/deep.js). Nothing is traded and no Bybit key is used. The result shows on the page's health line; Telegram only if
+# (dev/deep.js). Nothing is traded and no exchange key is used. The result shows on the page's health line; Telegram only if
 # something serious is wrong.
 on:
   workflow_dispatch:          # "Run workflow" button in the Actions tab
