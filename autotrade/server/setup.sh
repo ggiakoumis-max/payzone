@@ -3,7 +3,7 @@
 #   bash setup.sh
 # What it does: security updates (now and automatic from then on), a firewall that lets nothing in except SSH,
 # SSH by key only (no passwords), a locked-down user that runs the bot, and the daily schedule.
-# It never asks for, or touches, your Bybit or Telegram keys: you put those in /etc/payzone/env yourself afterwards.
+# It never asks for, or touches, your Binance or Telegram keys: you put those in /etc/payzone/env yourself afterwards.
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "Run this as root."; exit 1; }
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -15,7 +15,7 @@ fi
 
 echo "== Clock on UTC, system up to date =="
 timedatectl set-timezone UTC
-timedatectl set-ntp true        # an accurate clock: Bybit refuses requests signed with the wrong time
+timedatectl set-ntp true        # an accurate clock: Binance refuses requests signed with the wrong time
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q && apt-get -y -q upgrade
 apt-get install -y -q nodejs curl ufw fail2ban unattended-upgrades
@@ -53,7 +53,7 @@ install -d -m 700 -o payzone -g payzone /var/lib/payzone
 install -m 755 -o root -g root "$here/update.sh" /usr/local/bin/payzone-update
 cat > /usr/local/bin/payzone-check <<'CMD'
 #!/usr/bin/env bash
-# Check-only run on live Bybit: tests the key, prices, rules and today's plan. It can't place an order.
+# Check-only run on live Binance: tests the key, prices, rules and today's plan. It can't place an order.
 sudo -u payzone /opt/payzone/daily.sh check; tail -n 3 /var/lib/payzone/bot.log
 CMD
 chmod 755 /usr/local/bin/payzone-check
@@ -68,5 +68,5 @@ echo
 echo "Done. Next:"
 echo "  1. Install the bot at the version Claude gives you:   payzone-update <commit>"
 echo "  2. Put your keys in the settings file:                 nano /etc/payzone/env"
-echo "  3. This server's IP address (lock your Bybit key to it): $(curl -fsS --max-time 10 https://api.ipify.org || echo 'see your server provider')"
+echo "  3. This server's IP address (lock your Binance key to it): $(curl -fsS --max-time 10 https://api.ipify.org || echo 'see your server provider')"
 echo "  4. Test it all without trading:                        payzone-check"
