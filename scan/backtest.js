@@ -16,7 +16,7 @@ const { RULES, VERSION, DAY, indicators, walk, tierOf } = require('../engine/rul
 const { earnStages } = require('../engine/earn');
 const { runAccount } = require('../engine/account');
 const { runExperiments } = require('./experiments');
-const { botSim, DRY_START, BYBIT_SHARE } = require('../engine/botsim');
+const { botSim, DRY_START } = require('../engine/botsim');
 const { DEFAULTS: BOT } = require('../autotrade/plan'); // the auto-trader's own settings
 const src = require('./sources');
 const { usdtDomData, fakeUsdtDom, domSeries } = require('./usdtdom');
@@ -229,9 +229,9 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
   return summary(s.eq, s.closed, g0);
 }
 // ---------- the bot dry run over history (engine/botsim.js: the same code as the daily scan's dry run) ----------
-// Each coin's raw signals (signal-day close, as the scan reports them) with the Bybit safety stop resting each day; the bot
+// Each coin's raw signals (signal-day close, as the scan reports them) with the Binance safety stop resting each day; the bot
 // itself then fills at the next open, skips what the bot would skip, and sells at the safety stop when the day's low reaches it.
-// Not modelled: which coins Bybit listed in the past (Binance's list is used) and Bybit's own prices; its trading volume is estimated. Breadth needs at
+// Binance's own prices, volumes and coin list, delisted coins included. Its USDT earns no interest, as in the real bot. Breadth needs at
 // least 10 coins with 200 days of history; before that (early 2018) no new picks are bought.
 let BOT_TR = null;
 function botTrades(M) {
@@ -248,7 +248,7 @@ function botTrades(M) {
   });
   return BOT_TR;
 }
-function botRun(M, from, to, over = {}) { // over: { start: capital, noTurnover: ignore Bybit's trading volume, cfg: bot settings to change, noSafety: ignore the Bybit safety stop, cost: fee and slippage per trade, share: the exchange's volume next to Binance's, noYield: no interest on cash } (to measure what each bot rule costs)
+function botRun(M, from, to, over = {}) { // over: { start: capital, noTurnover: ignore Binance's trading volume, cfg: bot settings to change, noSafety: ignore the Binance safety stop, cost: fee and slippage per trade, share: the exchange's volume next to Binance's } (to measure what each bot rule costs)
   const { coins, btc, top50, top100 } = M;
   const g0 = Math.max(gOf(from), G0) - G0, g1 = Math.min(gOf(to), M.lastG) - G0, n = g1 - g0 + 1, bmin = RULES.breadthMin;
   const byDay = new Map();
@@ -261,15 +261,15 @@ function botRun(M, from, to, over = {}) { // over: { start: capital, noTurnover:
       open: i => { const k = j(i); return k < 0 ? null : c.d.o ? c.d.o[k] : k > 0 ? c.d.c[k - 1] : null; },
       low: i => { const k = j(i); return k < 0 ? null : c.d.l[k]; }, close: i => { const k = j(i); return k < 0 ? null : c.d.c[k]; },
       safety: i => over.noSafety ? (tr.sf.get(G0 + g0 + i) > 0 ? 1e-12 : undefined) : tr.sf.get(G0 + g0 + i),
-      turnover: i => { const k = over.noTurnover ? -1 : j(i - 1); return k < 0 ? null : c.d.v[k] * (over.share || BYBIT_SHARE); } };
+      turnover: i => { const k = over.noTurnover ? -1 : j(i - 1); return k < 0 ? null : c.d.v[k] * (over.share || 1); } };
     xs.set(tr, x); return x; };
   const start = over.start || DRY_START;
-  const r = botSim({ n, start, cfg: Object.assign({}, BOT, over.cfg || {}), cost: over.cost || FIX.cost, cashYield: over.noYield ? 0 : FIX.cashYield, label: i => iso(G0 + g0 + i),
+  const r = botSim({ n, start, cfg: Object.assign({}, BOT, over.cfg || {}), cost: over.cost || FIX.cost, cashYield: 0, label: i => iso(G0 + g0 + i),
     btcOpen: i => { const k = btc.idx[g0 + i]; return k >= 0 && btc.d.o ? btc.d.o[k] : null; },
     btcClose: i => { const k = bi(i); return k >= 0 ? btc.d.c[k] : null; },
     coreUp: i => { const k = bi(i); return k >= 0 && isFinite(btc.sma150[k]) && btc.d.c[k] > btc.sma150[k]; },
     picksOn: i => { const k = bi(i), g = g0 + i; return k >= 0 && isFinite(btc.sma[k]) && btc.d.c[k] > btc.sma[k] && M.breadth[g] != null && M.breadth[g] >= bmin; },
-    earnShare: i => { if (over.noYield) return 0; const k = bi(i), e = k >= 0 && M.btcEarn[k]; return e ? e.share : 0; },
+    earnShare: () => 0,
     cands: i => { const g = g0 + i, cand = byDay.get(g); if (!cand) return [];
       const ms = [], vs = [];
       top100[g].forEach(ci => { const c = coins[ci], j = c.idx[g]; if (j >= 90) ms.push(c.d.c[j] / c.d.c[j - 90] - 1); if (j >= 0 && isFinite(c.sma[j])) vs.push(c.d.c[j] / c.sma[j] - 1); });
@@ -348,7 +348,7 @@ function summary(eq, closed, g0, start = 1000) { // start: the capital the run b
 
   // the bot dry run over history: the exact bot protocol from four start dates, against Bitcoin and the Bitcoin core
   const BOTSTARTS = [['2018-02-01', 'Feb 2018 (just after the 2017 top)'], [S19, 'Jan 2019 (near a bottom)'], [S22, 'Jan 2022 (into a crash)'], [B0, 'Jan 2023 (in a recovery)']];
-  const coreE = Object.assign({}, BASE, { earn: 'recall' });
+  const coreE = Object.assign({}, BASE, { earn: 'none' }); // no interest here either, so the comparison is fair
   const k = DRY_START / 1000, scale = x => Object.assign({}, x, { final: Math.round(x.final * k), monthly: x.monthly.map(([d, v]) => [d, Math.round(v * k)]) }); // core and Bitcoin scale exactly
   const botHist = BOTSTARTS.map(([from, label]) => { const b = botRun(M, from, end), c = scale(run(coreE, from, end, false)), h = scale(btcHold(M, from, end));
     return { from, label, start: DRY_START, bot: Object.assign(slim(b), { safety: b.safety, years: b.years }), core: slim(c), btc: slim(h), botCurve: b.monthly, coreCurve: c.monthly, btcCurve: h.monthly }; });
@@ -356,18 +356,18 @@ function summary(eq, closed, g0, start = 1000) { // start: the capital the run b
   // what each bot rule costs: the bot with its rules switched off one at a time, then all together (which should come close to
   // the model at the bot's settings: if it doesn't, something is wrong). Per $1,000, like the rest of the stress test.
   const half = x => Math.round(x / (DRY_START / 1000));
-  const botModel = Object.assign({}, BASE, { risk: BOT.risk, exec: 'nextOpen', earn: 'recall' });
-  const GAP = [['The bot, as it trades', {}], ['Without the 3-buys-a-day cap', { cfg: { maxBuys: BOT.maxPicks } }], ['Without the Bybit safety stop', { noSafety: true }],
-    ['Bybit safety stop never lowered', { cfg: { ratchetStop: true } }],
+  const botModel = Object.assign({}, BASE, { risk: BOT.risk, exec: 'nextOpen', earn: 'none' });
+  const GAP = [['The bot, as it trades', {}], ['Without the 3-buys-a-day cap', { cfg: { maxBuys: BOT.maxPicks } }], ['Without the Binance safety stop', { noSafety: true }],
+    ['Binance safety stop never lowered', { cfg: { ratchetStop: true } }],
     ['Without the 5% core band', { cfg: { driftPct: 0, minUsd: 0.01 } }], ['Without the 5% price check', { cfg: { priceTol: 1 } }],
-    ['Without the Bybit volume limits ($2m a day, 1% of it)', { noTurnover: true }],
+    ['Without the Binance volume limits ($2m a day, 1% of it)', { noTurnover: true }],
     ['All of these off', { noTurnover: true, cfg: { maxBuys: BOT.maxPicks, driftPct: 0, minUsd: 0.01, priceTol: 1 }, noSafety: true }]];
   const botGap = GAP.map(([label, over]) => { const a = botRun(M, S19, end, over), b = botRun(M, S22, end, over);
     return { stops2019: a.safety, stops2022: b.safety, label, s2019: half(a.final), dd2019: a.dd, s2022: half(b.final), dd2022: b.dd, trades: a.trades }; });
   // the same bot on other exchanges (Dec 2026: Bybit's terms exclude Australia): their entry-level fee plus 0.1% slippage, their
   // trading volume, and no interest on cash. Every coin is assumed to be listed, which flatters the smaller exchanges.
   const botFees = [['0.1% fee, Binance volume', 0.002, 1], ['0.4% fee, Kraken volume', 0.005, KRAKEN_SHARE], ['0.7% fee, Kraken volume', 0.008, KRAKEN_SHARE], ['0.8% fee, Kraken volume', 0.009, KRAKEN_SHARE]].map(([label, cost, share]) => {
-    const o = { cost, share, noYield: true }, a = botRun(M, S19, end, o), b = botRun(M, S22, end, o), core = Object.assign({}, coreE, { cost, earn: 'none' }), c = run(core, S19, end, false), d = run(core, S22, end, false);
+    const o = { cost, share }, a = botRun(M, S19, end, o), b = botRun(M, S22, end, o), core = Object.assign({}, coreE, { cost }), c = run(core, S19, end, false), d = run(core, S22, end, false);
     return { label, cost, s2019: half(a.final), dd2019: a.dd, s2022: half(b.final), dd2022: b.dd, trades: a.trades, core2019: c.final, core2022: d.final }; });
   // the bot before 28 Dec 2026 traded at most $5,000 per coin per day, sells included: what that cost, at two account sizes
   const OLD = { noTurnover: true, cfg: { dayCapUsd: 5000 } };

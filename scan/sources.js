@@ -66,27 +66,10 @@ async function klines(sym) {
   try { return await okxKlines(sym); } catch { return null; }
 }
 
-// ---- every Binance USDT pair ever listed, delisted ones included (for the stress test) ----
+// ---- every Binance USDT pair ever listed: live ones are what the bot can buy, delisted ones are for the stress test ----
 async function binancePairs() {
   const j = await getJSON(BINANCE + '/api/v3/exchangeInfo', { tries: 5 });
-  return j.symbols.filter(s => s.quoteAsset === 'USDT').map(s => ({ base: s.baseAsset, pair: s.symbol, live: s.status === 'TRADING' }));
-}
-
-// ---- Bybit spot USDT pairs. Bybit blocks US servers (GitHub's), so CoinGecko's list of Bybit's pairs is the backup ----
-async function bybitCoins() {
-  try {
-    const j = await getJSON('https://api.bybit.com/v5/market/instruments-info?category=spot&limit=1000', { tries: 1 });
-    return j.result.list.filter(x => x.quoteCoin === 'USDT' && x.status === 'Trading').map(x => x.baseCoin);
-  } catch { /* blocked: use CoinGecko below */ }
-  const out = new Set();
-  for (let page = 1; page <= 15; page++) { // 100 pairs a page; CoinGecko's free API allows a few requests a minute
-    const j = await getJSON(`https://api.coingecko.com/api/v3/exchanges/bybit_spot/tickers?page=${page}&depth=false`, { tries: 3 });
-    const t = j.tickers || [];
-    t.filter(x => x.target === 'USDT' && !x.is_stale && !x.is_anomaly && /^[A-Z0-9]{1,15}$/.test(x.base)).forEach(x => out.add(x.base));
-    if (t.length < 100) break;
-    await sleep(6500);
-  }
-  return [...out];
+  return j.symbols.filter(s => s.quoteAsset === 'USDT').map(s => ({ base: s.baseAsset, pair: s.symbol, live: s.status === 'TRADING' && s.isSpotTradingAllowed !== false }));
 }
 
 // Bitcoin funding rate, 7-day average as a yearly rate (market heat). OKX first (reachable from GitHub), Bybit as backup.
@@ -102,4 +85,4 @@ async function funding() {
   return { fund7: r.reduce((a, x) => a + x, 0) / r.length * 3 * 365, src: 'Bybit', asOf: new Date(+L[0].fundingRateTimestamp).toISOString() };
 }
 
-module.exports = { getJSON, coinList, klines, binanceKlines, binancePairs, bybitCoins, funding, state, sleep };
+module.exports = { getJSON, coinList, klines, binanceKlines, binancePairs, funding, state, sleep };

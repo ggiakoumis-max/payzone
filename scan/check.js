@@ -4,7 +4,7 @@
 //   checkScan(scan, prev, raw, now) -> { block, aside, items: [{ level, text }] }     raw: symbol -> candles as downloaded
 //   block   the whole scan can't be trusted (Bitcoin wrong, or many coins): it isn't saved, so the bot won't trade on it
 //   aside   coins that can't be trusted: setAside() takes them out, so nothing is bought or sold on bad data and the bot
-//           keeps any it holds, with its stop-loss on Bybit, and warns
+//           keeps any it holds, with its stop-loss on Binance, and warns
 //   level   'red' = Telegram · 'yellow' = shown on the page only
 'use strict';
 const DAY = 864e5;
@@ -95,7 +95,7 @@ function checkScan(scan, prev, raw, now = Date.now()) {
   if (picks.length > 8 || new Set(picks.map(p => p.sym)).size !== picks.length) stopAll('the picks list is too long or repeats a coin');
   picks.forEach(p => { const c = all.find(x => x.sym === p.sym);
     if (!c) return drop({ sym: p.sym }, 'picked, but not among the scanned coins');
-    if (!(p.stop < p.entry && p.safety < p.stop && p.safety > 0 && p.risk > 0 && p.risk <= 0.35) || p.type === 'buy' && (c.status !== 'buy' || !near(p.stop, c.stop) || !near(p.safety, c.safety)) || !c.top50 || c.bybit === false) drop(c, "its pick details don't add up"); });
+    if (!(p.stop < p.entry && p.safety < p.stop && p.safety > 0 && p.risk > 0 && p.risk <= 0.35) || p.type === 'buy' && (c.status !== 'buy' || !near(p.stop, c.stop) || !near(p.safety, c.safety)) || !c.top50 || c.listed === false) drop(c, "its pick details don't add up"); });
 
   // 4. against the previous scan: nothing may vanish, and an exit stop only ever rises
   if (prev && Array.isArray(prev.coins) && prev.rules === scan.rules) {
@@ -115,7 +115,7 @@ function checkScan(scan, prev, raw, now = Date.now()) {
   else { if (!scan.live.bot || scan.live.bot.error) say('yellow', "the bot dry run couldn't be worked out");
     if (['eq', 'core', 'btc'].some(k => (scan.live[k] || []).some(v => !(v > 0)))) say('yellow', 'the live record holds impossible values'); }
   if (!M.earn || ![0, 0.45, 0.9].includes(M.earn.share)) say('yellow', 'no valid Earn reading: the bot keeps its cash ready');
-  if (scan.exchange == null) say('yellow', "the list of Bybit's coins is missing. The bot still checks every coin on Bybit itself");
+  if (scan.exchange == null) say('yellow', "the list of Binance's coins is missing. The bot still checks every coin on Binance itself");
   if (scan.source && scan.source.candles !== 'Binance') say('yellow', `prices came from ${scan.source.candles} (backup), not Binance`);
 
   if (block) items.unshift({ level: 'red', text: block });

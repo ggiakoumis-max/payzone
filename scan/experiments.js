@@ -8,7 +8,7 @@
 //   usdtDom  USDT dominance (USDT's share of the crypto market) as a liquidity signal for the core and the picks (Dec 2026 test)
 //   pizzino  Jason & Michael Pizzino (TIA): 50-week average, weekly Gann swing, Fear & Greed for the core and the picks
 //   daxx     Kyle Stagoll ("Daxx", Market Mastery): anchored VWAP for the core, weekly-style order-block retest entries for picks
-//   earn     the Earn recall rule: interest given up vs cash ready for the 150-day buy (Bybit can take 48 hours to redeem)
+//   earn     the Earn recall rule: interest given up vs cash ready for the 150-day buy (an Earn product can take 48 hours to redeem)
 // Ideas tested and rejected (Krown, Weinstein, funding, take-profit, early entries, pyramiding, ETH/BTC, reclaim,
 // liquidity, volatility core, DCA) are recorded with their results in the rulebook; their code was removed in Dec 2026.
 'use strict';
