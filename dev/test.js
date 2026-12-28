@@ -169,7 +169,9 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(r.botHist[1].core.final === r.earn.runs[1].core2019 * 2 && r.botHist[2].core.final === r.earn.runs[1].core22 * 2 && r.botHist.every(x => x.start === 2000), 'the historic run\'s Bitcoin core should be the Earn-rule core at $2,000');
     ok(r.botHist.every(x => Math.abs(Object.values(x.bot.years).reduce((a, v) => a * (1 + v), x.start) / x.bot.final - 1) < 0.005), 'the yearly returns should multiply out to the final value');
     ok(r.botHist[0].bot.trades > 0 && r.botHist[0].bot.safety >= 0 && r.botHist[0].botCurve.length > 90, 'historic bot dry run from 2018 made no trades');
-    delete r.usdtDom; delete r.daxx; delete r.pizzino; delete r.botHist;
+    ok(Array.isArray(r.botGap) && r.botGap.length === 7 && Math.abs(r.botGap[0].s2019 * 2 - r.botHist[1].bot.final) <= 1 && r.botGap.every(x => isFinite(x.s2019) && isFinite(x.s2022)), 'bot rule-cost table missing, or its first row differs from the historic run');
+    ok(r.botGap[6].model && r.botGap[6].s2019 === r.earn.runs[1].s2019, 'the model row should be the Earn-rule run at next-open fills');
+    delete r.usdtDom; delete r.daxx; delete r.pizzino; delete r.botHist; delete r.botGap;
     delete r.ranAt; delete r.seconds; delete r.exec; delete r.tilt; delete r.breadth; delete r.earn; delete r.catchup;
     same('stress-test', r);
   });
