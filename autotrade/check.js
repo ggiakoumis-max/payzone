@@ -18,7 +18,7 @@ function accountCheck({ scan, before, after, px, open = [], own = [], other = 0,
   if (picksOn) new Set([...Object.keys(after.bal), ...own]).forEach(s => {
     if (s === 'USDT' || s === 'BTC' || !(after.bal[s] > 0) || !(coins.has(s) || mine.has(s))) return;
     if (!(px[s] > 0)) { if (mine.has(s)) red.push(`Bybit gave no price for ${s}, which the bot holds, so it couldn't be managed`); return; }
-    const w = worth(after.bal, s), c = coins.get(s); if (w < 12) return; // dust
+    const w = worth(after.bal, s), c = coins.get(s); if (w < 12) { picks += w; return; } // dust
     if (c && !held(c)) { red.push(`${s} should have been sold but ${usd(w)} is still held`); }
     else picks += w;
     const st = after.stops[s] || [], cover = st.reduce((a, x) => a + (+x.qty || 0), 0);
@@ -32,7 +32,7 @@ function accountCheck({ scan, before, after, px, open = [], own = [], other = 0,
     if (s !== 'USDT' && s !== 'BTC' && held(c) && worth(before.bal, s) >= 12 && (after.bal[s] || 0) < before.bal[s] * 0.9) red.push(`${s} went from ${before.bal[s]} to ${after.bal[s] || 0} coins although it should be kept (its stop-loss may have just been hit)`); });
 
   // Bitcoin core
-  const btc = worth(after.bal, 'BTC'), total = Math.min(value, all(after.bal, other)), band = Math.max(cfg.minUsd || 10, (cfg.driftPct || 0.05) * total) + total * 0.015;
+  const btc = worth(after.bal, 'BTC'), total = Math.min(value, all(after.bal, other)), band = Math.max(cfg.minUsd || 10, (cfg.driftPct || 0.05) * total) + total * 0.015 + 10; // + 10: a leftover under the $10 minimum order can't be traded
   if (!scan.market.coreUp) { if (btc > 12) red.push(`Bitcoin should all be sold, but ${usd(btc)} is still held`); }
   else {
     const want = Math.max(0, total - picks);
