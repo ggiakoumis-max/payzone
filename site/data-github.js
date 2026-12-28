@@ -19,7 +19,7 @@ window.PZ_ENV = 'github';
     const run = () => get(f).then(j => cb({ exists: true, data: () => j })).catch(e => (String(e).includes('404') ? cb({ exists: false }) : err && err(e)));
     run(); const t = setInterval(run, 30 * 60 * 1000); return () => clearInterval(t); } });
   const db = {
-    doc: p => p === 'scan/latest' ? fileDoc('scan.json') : p === 'backtest/strategy' ? fileDoc('strategy.json') : p === 'robust/latest' ? fileDoc('robust.json')
+    doc: p => p === 'scan/latest' ? fileDoc('scan.json') : p === 'backtest/strategy' ? fileDoc('strategy.json') : p === 'robust/latest' ? fileDoc('robust.json') : p === 'health/latest' ? fileDoc('health.json')
       : p.startsWith('data/users/') ? { collection: () => ({ onSnapshot: cb => { subs.add(cb); setTimeout(emit, 0); return () => subs.delete(cb); }, doc: tradeDoc }) }
       : { onSnapshot: (cb) => { cb({ exists: false }); return () => {}; } },
     collection: () => ({ orderBy: () => ({ limit: n => ({ onSnapshot: cb => { get('history.json').then(a => cb({ docs: a.slice().reverse().slice(0, n).map(h => ({ data: () => h })) })).catch(() => cb({ docs: [] })); return () => {}; } }) }) })

@@ -340,6 +340,9 @@ a.btn{text-decoration:none;display:inline-flex;align-items:center}
 .stale b{font-family:var(--display);font-size:18px;color:var(--sell);display:block;margin-bottom:2px}
 .stale.amber{background:var(--g3s);border-color:var(--g3)}
 .stale.amber b{color:var(--g3)}
+.health{font-size:13px;color:var(--ink-2);border:1px solid var(--rule);border-left:6px solid var(--buy);border-radius:8px;padding:8px 14px}
+.health.y{border-left-color:var(--g3)}.health.r{border-left-color:var(--sell)}
+.health summary{cursor:pointer}.health ul{margin:8px 0 4px;padding-left:18px}
 .lv-check{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--rule);border:1px solid var(--rule);border-radius:8px;overflow:hidden}
 .lv-check>div{background:var(--surface);padding:10px 14px;display:flex;flex-direction:column;gap:3px}
 .lv-check .k{font-size:12.5px;color:var(--ink-2)}

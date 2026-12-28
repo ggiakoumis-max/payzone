@@ -104,6 +104,17 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     $('toonew').textContent = [tooNewL.length ? 'Too new or no data this scan: ' + tooNewL.map(f => f.sym).join(', ') + '.' : '', offBn.length ? `Not on Binance, so never a pick: ${offBn.length} coins (${offBn.slice(0, 8).map(f => f.sym).join(', ')}${offBn.length > 8 ? '…' : ''}).` : ''].filter(Boolean).join(' ');
   }
 
+  // health check line (scan/check.js after every scan, dev/deep.js every Sunday). GitHub page: data/health.json. claude.ai copy: what the scan carries.
+  let healthDoc = null;
+  function renderHealth() {
+    const H = healthDoc || {}, s = H.scan || (scan && scan.health), w = H.weekly, el = $('health'); if (!s && !w) { el.hidden = true; return; }
+    const items = [...((s && s.items) || []), ...((w && w.items) || []).map(i => ({ level: i.level, text: 'Weekly check: ' + i.text }))].slice().sort((a, b) => (a.level === 'red' ? 0 : 1) - (b.level === 'red' ? 0 : 1));
+    const lv = items.some(i => i.level === 'red') ? 'r' : items.length ? 'y' : 'g';
+    el.className = 'health ' + lv; el.hidden = false; if (lv === 'r' && s && s.blocked) el.open = true;
+    el.innerHTML = `<summary>${lv === 'g' ? '🟢 <b>Health check: all fine</b>' : lv === 'y' ? `🟡 <b>Health check: ${items.length} small thing${items.length === 1 ? '' : 's'} to know</b>` : `🔴 <b>Health check: ${s && s.blocked ? "today's scan was blocked" : 'needs a look'}</b>`}${s ? ` · ${+s.checked || 0} coins calculated twice, ${esc(date(String(s.day || '')))}` : ''}${w ? ` · weekly check ${w.level === 'red' ? '🔴' : w.level === 'yellow' ? '🟡' : '🟢'} ${esc(date(String(w.day || '')))}` : ''}</summary>
+      ${items.length ? `<ul>${items.map(i => `<li>${i.level === 'red' ? '🔴' : '🟡'} ${esc(i.text)}</li>`).join('')}</ul>` : '<p class="fine">Every coin’s signal and stop was worked out twice, by separate code, from the raw prices. Both agree.</p>'}`;
+  }
+
   let acct = 1000, riskP = 1, mode = 'full';
   try { const v = JSON.parse(localStorage.getItem('tr-size3') || 'null'); if (v) { acct = +v.acct || 1000; riskP = +v.riskP || 1; mode = v.mode || 'full'; } } catch {}
   $('acct').value = acct; $('riskp').value = riskP; $('mode').value = mode;
@@ -498,8 +509,9 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     if (!db) { $('picks').innerHTML = '<div class="empty">The scan data can\'t load in this view. Open the page on claude.ai while signed in.</div>'; return; }
     db.doc('scan/latest').onSnapshot(s => {
       if (!s.exists) { $('picks').innerHTML = '<div class="empty">No scan yet. The first daily scan will fill this page.</div>'; return; }
-      scan = s.data(); renderSummary(); renderPicks(); render(); renderTrades(); renderLive(scan.live);
+      scan = s.data(); renderHealth(); renderSummary(); renderPicks(); render(); renderTrades(); renderLive(scan.live);
     }, () => { $('picks').innerHTML = '<div class="empty">The scan data couldn\'t load. Reload the page to try again.</div>'; });
+    if (window.PZ_ENV === 'github') db.doc('health/latest').onSnapshot(s => { if (s.exists) { healthDoc = s.data(); renderHealth(); } }, () => {});
     db.doc('backtest/strategy').onSnapshot(s => { if (s.exists) renderST(s.data()); else $('stBody').innerHTML = '<div class="empty">No backtest yet.</div>'; }, () => {});
     db.collection('history').orderBy('date', 'desc').limit(30).onSnapshot(s => renderLog(s.docs.map(d => d.data())), () => {});
     const user = await claude.use('user');
