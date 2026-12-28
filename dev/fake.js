@@ -34,7 +34,7 @@ function scanInputs(coins) {
   const bySym = new Map(live.map((c, i) => [c.sym, i % 7 === 6 ? null : c]));
   const klines = async sym => { const c = bySym.get(sym); if (!c) return null;
     return c.d.t.map((g, i) => [g * DAY, c.d.c[i], c.d.h[i], c.d.l[i], c.d.c[i], 1, g * DAY + DAY - 1, c.d.v[i]]); };
-  return { list: async () => list, klines, bybit: live.map(c => c.sym).filter((s, i) => i % 11 !== 10) };
+  return { list: async () => list, klines, listed: live.map(c => c.sym).filter((s, i) => i % 11 !== 10) };
 }
 
 module.exports = { fakeMarket, scanInputs, DAY, G0 };

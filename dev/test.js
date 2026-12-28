@@ -92,16 +92,16 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     const r = JSON.parse(JSON.stringify(result)); delete r.ranAt; plain(r); if (r.live) { delete r.live.bot; delete r.live.botModel; } if (r.market) delete r.market.earn; // the bot dry run has its own test below
     same('scan', r);
   });
-  await test('bot dry run: with no picks it matches the model at the bot settings, and earns interest only on the cash in Earn', () => {
+  await test('bot dry run: with no picks it matches the model at the bot settings, and earns no interest (the bot leaves its USDT in the account)', () => {
     const L = result.live, B = L.bot;
     ok(B && !B.error && B.eq.length === L.eq.length, 'no dry run');
     ok(B.risk === BOT.risk, 'dry run is not at the bot risk');
     ok(B.eq.length && B.eq[0] > 1900 && B.eq[0] < 2100 && L.botModel[0] > 1900, 'dry run and its comparison should start with $2,000');
     ok(Math.abs(B.eq.at(-1) / L.botModel.at(-1) - 1) < 0.001, `dry run ${B.eq.at(-1)} vs model at bot settings ${L.botModel.at(-1)}`); // within 0.1%: the bot moves cash only when 5% off target
     ok(B.cash && B.cash.usdt + B.cash.earn + B.cash.btc > 0, 'dry run should report where its cash sits');
-    ok(L.botModel.at(-1) / L.botModel[0] < L.eq.at(-1) / L.eq[0], 'part of the cash should be out of Earn, so less interest than the plan model');
+    ok(B.cash.earn === 0 && L.botModel.at(-1) / L.botModel[0] < L.eq.at(-1) / L.eq[0], 'the dry run should earn no interest, unlike the plan model');
   });
-  await test('bot dry run: follows the bot protocol in a rising market (3 buys a day, 5% price check, Bybit safety stop)', async () => {
+  await test('bot dry run: follows the bot protocol in a rising market (3 buys a day, 5% price check, Binance safety stop)', async () => {
     const LIVE0 = Date.UTC(2026, 9, 1) / DAY, G1 = LIVE0 - 260, m = fakeMarket({ last: Date.UTC(2026, 11, 20) / DAY });
     m.forEach((c, n) => { if (!c.live) return; const k = c.sym === 'BTC' ? 0.003 : 0.004, extra = n % 5 === 1 ? 0.012 : 0; // a broad rise, every 5th coin breaking out
       c.d.t.forEach((g, i) => { if (g < G1) return; let f = Math.exp(k * (g - G1)); if (g >= LIVE0 + 3) f *= Math.exp(extra * (g - LIVE0 - 3)); c.d.c[i] *= f; c.d.h[i] *= f; c.d.l[i] *= f; }); });
@@ -112,7 +112,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(Object.values(per).every(n => n <= BOT.maxBuys), 'more than ' + BOT.maxBuys + ' buys in a day: ' + JSON.stringify(per));
     ok(buys.every(x => Math.abs(x.slip) <= BOT.priceTol + 1e-9), 'bought after the price moved too far from the signal');
     const safe = f.filter(x => /safety/.test(x.order));
-    ok(safe.length >= 1, 'expected a Bybit safety stop to fire');
+    ok(safe.length >= 1, 'expected a Binance safety stop to fire');
     ok(safe.every(x => x.fill <= x.ref + 1e-9), 'a safety stop filled above its stop price');
   });
   await test('followed coins: an open position that leaves the list keeps its trailing stop, then its exit, and the past record stays', async () => {
@@ -123,7 +123,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     const day = async (g, gone, prev, dead) => { const inp = scanInputs(upTo(g)), list = await inp.list(), k0 = inp.klines;
       return JSON.parse(JSON.stringify(await scan(100, Object.assign({}, inp, { pause: 0, prev, list: async () => list.filter(c => !gone.has(c.symbol.toUpperCase())), klines: async s => dead && gone.has(s) ? null : k0(s) })))); };
     let g = LIVE0 + 50, prev = await day(g, new Set(), null), held = [];
-    for (; g < LIVE0 + 78 && !held.length; g++) { prev = await day(g, new Set(), prev); held = prev.coins.filter(c => c.top50 && c.bybit && c.status === 'in' && prev.live.open.some(o => o.sym === c.sym)).map(c => c.sym); }
+    for (; g < LIVE0 + 78 && !held.length; g++) { prev = await day(g, new Set(), prev); held = prev.coins.filter(c => c.top50 && c.listed && c.status === 'in' && prev.live.open.some(o => o.sym === c.sym)).map(c => c.sym); }
     ok(held.length, 'no open position to test with'); const gone = new Set(held); let sold = 0, last = {}; prev.coins.forEach(c => last[c.sym] = c.stop);
     const dead = await day(g, gone, prev, true); held.forEach(s => ok(dead.follow.some(f => f.sym === s) && dead.failed.some(f => f.sym === s && f.following), s + ' forgotten on a day without prices'));
     for (; g <= LIVE0 + 80; g++) { const full = await day(g, new Set(), prev), r = await day(g, gone, prev);
@@ -164,7 +164,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
         bal: { AAA: real / 10, BTC: (V - real) / 100 }, px: { BTC: 100, AAA: 10 }, now: close + 9e5 }).orders.find(o => o.type === 'sell' && o.symbol === 'AAA'); ok(Math.abs(q.qty * 10 - real) < 0.01, 'real bot: exit not completed'); }
     }
   });
-  await test('bot engine: the Bybit safety stop sells at the stop, or at the open when the coin opens below it', () => {
+  await test('bot engine: the Binance safety stop sells at the stop, or at the open when the coin opens below it', () => {
     const mk = (openDay2) => { const x = { sym: 'AAA', ep: 10, risk: 0.2, xp: null, exitAt: () => false, safetyNow: 7,
       open: i => i === 1 ? 10 : i === 2 ? openDay2 : 6, low: i => i === 2 ? 5 : 9.5, close: i => i >= 2 ? 6 : 10, safety: () => 7 };
       return botSim(simBase({ n: 4, picksOn: () => true, cands: i => i === 0 ? [{ x, size: 1 }] : [] })); };
@@ -203,11 +203,11 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(r.daxx && r.daxx.rows.length === 9 && r.daxx.rows[0].s2019 === r.tilt[3].s2019 && r.daxx.rows.every(x => isFinite(x.s2019)) && r.daxx.rows.slice(6).every(x => x.filled > 0 && x.filled < 1), 'Daxx test missing, or its "now" row differs');
     ok(r.pizzino && r.pizzino.rows.length === 8 && r.pizzino.rows[0].s2019 === r.tilt[3].s2019 && r.pizzino.rows.every(x => isFinite(x.s2019)) && r.pizzino.fngDays > 0, 'Pizzino test missing, or its "now" row differs');
     ok(Array.isArray(r.botHist) && r.botHist.length === 4 && r.botHist.every(x => isFinite(x.bot.final) && x.bot.final > 0 && x.bot.dd <= 0 && isFinite(x.core.final) && isFinite(x.btc.final)), 'historic bot dry run missing');
-    ok(r.botHist[1].core.final === r.earn.runs[1].core2019 * 2 && r.botHist[2].core.final === r.earn.runs[1].core22 * 2 && r.botHist.every(x => x.start === 2000), 'the historic run\'s Bitcoin core should be the Earn-rule core at $2,000');
+    ok(r.botHist[1].core.final === r.earn.runs[2].core2019 * 2 && r.botHist[2].core.final === r.earn.runs[2].core22 * 2 && r.botHist.every(x => x.start === 2000), 'the historic run\'s Bitcoin core should be the core without interest at $2,000');
     ok(r.botHist.every(x => Math.abs(Object.values(x.bot.years).reduce((a, v) => a * (1 + v), x.start) / x.bot.final - 1) < 0.005), 'the yearly returns should multiply out to the final value');
     ok(r.botHist[0].bot.trades > 0 && r.botHist[0].bot.safety >= 0 && r.botHist[0].botCurve.length > 90, 'historic bot dry run from 2018 made no trades');
     ok(Array.isArray(r.botGap) && r.botGap.length === 9 && Math.abs(r.botGap[0].s2019 * 2 - r.botHist[1].bot.final) <= 1 && r.botGap.every(x => isFinite(x.s2019) && isFinite(x.s2022)), 'bot rule-cost table missing, or its first row differs from the historic run');
-    ok(r.botGap[8].model && r.botGap[8].s2019 === r.earn.runs[1].s2019, 'the model row should be the Earn-rule run at next-open fills');
+    ok(r.botGap[8].model && r.botGap[8].s2019 === r.earn.runs[2].s2019, 'the model row should be the no-interest run at next-open fills');
     ok(r.botSizes.length === 4 && Math.abs(r.botSizes[1].now.final - r.botHist[1].bot.final) <= 1 && r.botSizes.every(x => [x.old, x.now, x.noVolumeLimit, x.model].every(y => y.final > 0)), 'account-size table missing, or it differs from the historic run');
     ok(r.botFees.length === 4 && r.botFees.every((x, i) => isFinite(x.s2019) && x.core2019 > 0 && (!i || x.core2019 <= r.botFees[i - 1].core2019)), 'exchange-fee table missing, or a higher fee gave a better result');
     delete r.usdtDom; delete r.daxx; delete r.pizzino; delete r.botHist; delete r.botGap; delete r.botFees; delete r.botSizes;
@@ -300,7 +300,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
   await test('daily run: writes the scan and history, sends one message, keeps trades out of the public log', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'payzone-run-'));
     const sent = [];
-    const sources = { coinList: inputs.list, klines: inputs.klines, bybitCoins: async () => inputs.bybit, state: { binanceOK: true } };
+    const sources = { coinList: inputs.list, klines: inputs.klines, binancePairs: async () => inputs.listed.map(base => ({ base, live: true })), state: { binanceOK: true } };
     const send = { sendTelegram: async t => { sent.push(t); return 'sent'; }, sendEmail: async () => 'skipped' };
     const env = { FORCE: '1', MY_TRADES: JSON.stringify([{ s: 'C3', d: '2026-11-01', p: 9 }]), ACCOUNT: '2000', SITE_URL: 'https://example.test/' };
     const log = await quietLog(() => main({ env, sources, send, dataDir: dir, pause: 0, clock: () => (LAST + 1) * DAY + 12e5 }));
@@ -335,7 +335,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ['the same pick twice', x => { x.s.picks[1] = x.s.picks[0]; }, h => h.block],
     ['ten coins with wrong stops', x => x.s.coins.filter(c => c.stop).slice(0, 10).forEach(c => { c.stop *= 0.9; }), h => h.block],
     ['one stop 2% off', x => { x.c.stop *= 0.98; }, h => h.aside.length === 1],
-    ['one Bybit safety stop 2% off', x => { x.c.safety *= 1.02; }, h => h.aside.length === 1],
+    ['one Binance safety stop 2% off', x => { x.c.safety *= 1.02; }, h => h.aside.length === 1],
     ['an exit that was missed', x => { x.c.status = 'out'; x.c.stop = x.c.safety = x.c.entryDate = null; }, h => h.aside.length === 1],
     ['a price of zero in the feed', x => { x.raw.get(x.c.sym).at(-3)[3] = 0; }, h => h.aside.length === 1],
     ['a wrong price in the feed after the scan read it', x => { x.raw.get(x.c.sym).at(-1)[4] *= 0.7; x.raw.get(x.c.sym).at(-1)[3] *= 0.7; }, h => h.aside.length === 1],
@@ -360,7 +360,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
   await test('health check: a bad scan is not saved, one message a day goes out, and the next good scan is saved', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'payzone-health-')), sent = [], clock = () => (LAST + 1) * DAY + 12e5; let broken = true;
     const klines = async s => { const k = await inputs.klines(s); return broken && s === 'BTC' ? k.slice(0, -2) : k; };
-    const go = () => quietLog(() => main({ env: { FORCE: '1' }, sources: { coinList: async () => (await inputs.list()).map(c => broken && c.symbol === 'btc' ? Object.assign({}, c, { current_price: market[0].d.c.at(-3) }) : c), klines, bybitCoins: async () => inputs.bybit, state: { binanceOK: true } }, send: { sendTelegram: async t => sent.push(t), sendEmail: async () => '' }, dataDir: dir, pause: 0, clock }));
+    const go = () => quietLog(() => main({ env: { FORCE: '1' }, sources: { coinList: async () => (await inputs.list()).map(c => broken && c.symbol === 'btc' ? Object.assign({}, c, { current_price: market[0].d.c.at(-3) }) : c), klines, binancePairs: async () => inputs.listed.map(base => ({ base, live: true })), state: { binanceOK: true } }, send: { sendTelegram: async t => sent.push(t), sendEmail: async () => '' }, dataDir: dir, pause: 0, clock }));
     const file = f => path.join(dir, f), health = () => JSON.parse(fs.readFileSync(file('health.json'), 'utf8')).scan;
     await go(); await go(); ok(!fs.existsSync(file('scan.json')), 'the bad scan was saved'); ok(health().blocked && health().level === 'red', 'the page is not told'); ok(sent.length === 1 && /NOT saved/.test(sent[0]), 'expected one message, got ' + sent.length);
     broken = false; await go(); ok(JSON.parse(fs.readFileSync(file('scan.json'), 'utf8')).health.blocked === false && !health().blocked, 'the good scan was not saved'); ok(sent.length === 2 && /PAY ZONE ·/.test(sent[1]), 'the daily message should follow');

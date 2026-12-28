@@ -3,27 +3,27 @@
 //   HEALTH=1 node dev/deep.js   also writes the result to site/data/health.json (the page's health line) and, if something
 //                               serious is wrong, sends one Telegram message (TG_TOKEN, TG_CHAT)
 //   OFFLINE=1                   skips part 4 (live data)
-// 1. both test suites, planted faults included      2. thousands of random accounts, with orders that fail, part-fill or vanish
+// 1. both test suites, planted faults included      2. thousands of random accounts on a pretend Binance, with orders that fail, part-fill or vanish
 // 3. 200 mornings of scan + bot on a made-up market where coins keep dropping out of the list, every stop recalculated
 // 4. the live public data still has the shape Pay Zone expects, and two exchanges agree on the prices
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path'), { execFileSync } = require('child_process');
 const { main } = require('../autotrade/run'), { scan } = require('../engine/scan'), { checkScan } = require('../scan/check');
-const { fakeBybit, TRADE_KEY } = require('./fakebybit'), { fakeMarket, scanInputs, DAY } = require('./fake'), src = require('../scan/sources');
+const { fakeBybit, TRADE_KEY } = require('./fakebybit'), { asBinance } = require('./fakebinance'), { fakeMarket, scanInputs, DAY } = require('./fake'), src = require('../scan/sources');
 const ROOT = path.join(__dirname, '..'), items = [], bad = (level, text) => { items.push({ level, text }); console.log(level === 'red' ? '🔴' : '🟡', text); };
 const NO_EARN = Object.assign({}, TRADE_KEY, { permissions: Object.assign({}, TRADE_KEY.permissions, { Earn: [] }) });
 const quiet = async fn => { const log = console.log; console.log = () => {}; try { return await fn(); } finally { console.log = log; process.exitCode = 0; } };
 const scanFile = path.join(os.tmpdir(), `pz-deep-${process.pid}.json`);
 const bot = async (s, fx, now) => { fs.writeFileSync(scanFile, JSON.stringify(s)); const sent = [];
-  const r = await main({ env: { AUTOTRADE: 'testnet', BYBIT_KEY: 'k', BYBIT_SECRET: 's', TG_CHAT: '42', AT_EARN: 'off' }, fetchFn: fx.fetch, send: async t => sent.push(t), wait: async () => {}, updates: async () => [], now, scanFile, stateFile: fx.stateFile });
+  const r = await main({ env: { AUTOTRADE: 'testnet', BINANCE_KEY: 'k', BINANCE_SECRET: 's', TG_CHAT: '42' }, fetchFn: asBinance(fx), send: async t => sent.push(t), wait: async () => {}, updates: async () => [], now, scanFile, stateFile: fx.stateFile });
   return { r, alarms: sent.join('\n').split('\n').filter(x => /🔴 CHECK/.test(x)) }; };
 const faults = (name, F) => { const n = Object.keys(F).length; Object.entries(F).forEach(([k, v]) => bad('red', `${name}: ${k} (${v.length} time${v.length === 1 ? '' : 's'}, first: ${JSON.stringify(v[0])})`)); return n ? 'FAULTS' : 'no faults'; };
 
 function part1() {
   for (const f of ['dev/test.js', 'autotrade/test.js']) {
     let out, failed = false; try { out = execFileSync(process.execPath, [path.join(ROOT, f)], { stdio: 'pipe', encoding: 'utf8' }); } catch (e) { out = String(e.stdout || e.message); failed = true; }
-    const n = (out.match(/(\d+) passed, (\d+) failed/) || [])[0] || 'did not finish'; console.log(f + ':', n);
-    if (failed || !/ 0 failed/.test(n)) bad('red', `automatic tests in ${f}: ${n}`);
+    const n = (out.match(/(\d+) passed, (\d+) failed/g) || ['did not finish']).join(' · '); console.log(f + ':', n);
+    if (failed || !/ 0 failed/.test(n) || / [1-9]\d* failed/.test(n)) bad('red', `automatic tests in ${f}: ${n}`);
   }
 }
 
@@ -32,7 +32,7 @@ async function part2(count = 4000) {
   await quiet(async () => { for (let t = 0; t < count; t++) {
     const V = 10 ** (2 + R() * 4.5), up = R() < 0.5, w = R(), mode = R(), px = { BTC: 50000, SOL: 100, ETH: 3000 }, solHeld = R() < 0.5, solOut = R() < 0.5; let k = 0;
     const bal = { USDT: V * w, BTC: V * (1 - w) * 0.6 / 50000, SOL: solHeld ? V * (1 - w) * 0.25 / 100 : 0, ETH: R() < 0.4 ? V * (1 - w) * 0.15 / 3000 : 0 };
-    const trouble = () => k < 3; // Bybit misbehaves for the first three runs of the morning, then works again: the bot must recover by itself
+    const trouble = () => k < 3; // Binance misbehaves for the first three runs of the morning, then works again: the bot must recover by itself
     const fx = fakeBybit({ bal, px, key: NO_EARN, partial: () => trouble() && mode < 0.3 && R() < 0.4 ? R() : 1, lost: () => trouble() && mode > 0.7 && R() < 0.1 && (R() < 0.5 ? 'silent' : true), fail: b => trouble() && mode > 0.3 && mode < 0.5 && !b.orderFilter && R() < 0.2 });
     if (solHeld) fx.stops.SOLUSDT = [{ triggerPrice: '80', qty: String(Math.floor(bal.SOL * 1000) / 1000) }];
     const s = { rules: 'Pay Zone v1.3', ranAt: new Date(NOW - 3e5).toISOString(), market: { coreUp: up, btcUp: up, btcPx: 50000 }, coins: [{ sym: 'SOL', status: !solHeld ? 'buy' : solOut ? 'sell' : 'in', safety: solHeld ? 82 : 60 }, { sym: 'ETH', status: 'sell' }, ...Array.from({ length: 60 }, (_, i) => ({ sym: 'F' + i, status: 'out' }))],
@@ -61,7 +61,7 @@ async function part3(N = 200) {
     const drift = s => Math.sin(+s.slice(1) * 9 + g / 25); cut.sort((a, b) => a.sym === 'BTC' ? -1 : b.sym === 'BTC' ? 1 : drift(a.sym) - drift(b.sym)); // market-cap order changes, so held coins leave the list
     const now = (g + 1) * DAY + 12e5, inp = scanInputs(cut), raw = new Map(), all = new Map(cut.map(c => [c.sym, c]));
     const klines = async s => { const c = all.get(s); if (!c || s !== 'BTC' && +s.slice(1) % 7 === 6) return null; const k = c.d.t.map((t, i) => [t * DAY, c.d.c[i], c.d.h[i], c.d.l[i], c.d.c[i], 1, t * DAY + DAY - 1, c.d.v[i]]); raw.set(s, k); return k; };
-    const r = JSON.parse(JSON.stringify(await scan(75, Object.assign({}, inp, { klines, bybit: cut.map(c => c.sym), pause: 0, prev }))));
+    const r = JSON.parse(JSON.stringify(await scan(75, Object.assign({}, inp, { klines, listed: cut.map(c => c.sym), pause: 0, prev }))));
     const h = checkScan(r, prev, raw, now); h.items.filter(i => i.level === 'red' && !/moved .* in one day/.test(i.text)).forEach(i => flag('false alarm from the scan check', i.text)); prev = r; T.followed = Math.max(T.followed, r.followed.length);
     cut.forEach(c => px[c.sym] = c.d.c.at(-1)); r.ranAt = new Date(now - 6e5).toISOString();
     const x = await bot(r, fx, now); T.days++; if (!x.r.done) flag('the bot stopped', x.r.reason); x.alarms.forEach(a => flag("false alarm from the bot's own check", a));
@@ -85,8 +85,8 @@ async function part4() {
     const same = (j.data || []).filter(x => m.has(+x[0]) && +x[8] === 1); must(same.length >= 20, 'the format changed'); const worst = Math.max(...same.map(x => Math.abs(+x[4] / m.get(+x[0]) - 1))); must(worst < 0.01, `the two exchanges differ by ${(worst * 100).toFixed(1)}%`); return `differ by at most ${(worst * 100).toFixed(2)}%`; });
   await look('coin list by market cap', 'red', async () => { const c = await src.coinList(100, process.env.CG_KEY); must(c.length >= 100 && c.slice(0, 50).every(x => x.symbol && x.name && x.current_price > 0 && x.market_cap > 0), 'the format changed'); must(c.some(x => String(x.symbol).toUpperCase() === 'BTC'), 'Bitcoin is missing'); return c.length + ' coins'; });
   await look('Bitcoin funding rate', 'yellow', async () => { const f = await src.funding(); must(Math.abs(f.fund7) < 5, 'impossible value'); });
-  try { const j = await src.getJSON('https://api.bybit.com/v5/market/instruments-info?category=spot&symbol=BTCUSDT', { tries: 1 }), i = j.result.list[0]; // usually blocked from GitHub's US servers; the bot reads these itself every morning
-    if (!(+i.lotSizeFilter.basePrecision > 0 && +i.lotSizeFilter.minOrderAmt > 0 && +i.priceFilter.tickSize > 0)) bad('red', "Bybit's trading rules changed format"); else console.log('live data: Bybit ok'); } catch { console.log('live data: Bybit can\'t be reached from here (normal on GitHub)'); }
+  await look("Binance's trading rules", 'red', async () => { const j = await src.getJSON('https://data-api.binance.vision/api/v3/exchangeInfo?symbol=BTCUSDT'), i = j.symbols[0], f = t => i.filters.find(x => x.filterType === t) || {}; // the same fields autotrade/binance.js reads
+    must(+f('LOT_SIZE').stepSize > 0 && +f('PRICE_FILTER').tickSize > 0 && +f('NOTIONAL').minNotional > 0 && i.orderTypes.includes('STOP_LOSS') && i.orderTypes.includes('MARKET') && Array.isArray(i.permissionSets), 'the format changed'); });
 }
 
 (async () => {
@@ -97,7 +97,7 @@ async function part4() {
   if (process.env.HEALTH) {
     const f = path.join(ROOT, 'site', 'data', 'health.json'); let h = {}; try { h = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { /* first time */ }
     h.weekly = { day: now.slice(0, 10), at: now, level, items: items.slice(0, 20) }; fs.writeFileSync(f, JSON.stringify(h));
-    if (level === 'red') await require('../scan/alert').sendTelegram(`🔴 PAY ZONE WEEKLY CHECK\n${items.filter(i => i.level === 'red').slice(0, 8).map(i => '• ' + i.text).join('\n')}\n\nNothing was traded or changed. Stop-losses already on Bybit stay in place. Ask Claude to look before the next morning run; to pause the bot until then, send /stop.`).catch(e => console.log('Telegram:', String(e)));
+    if (level === 'red') await require('../scan/alert').sendTelegram(`🔴 PAY ZONE WEEKLY CHECK\n${items.filter(i => i.level === 'red').slice(0, 8).map(i => '• ' + i.text).join('\n')}\n\nNothing was traded or changed. Stop-losses already on Binance stay in place. Ask Claude to look before the next morning run; to pause the bot until then, send /stop.`).catch(e => console.log('Telegram:', String(e)));
   }
   fs.rmSync(scanFile, { force: true }); process.exitCode = level === 'red' && !process.env.HEALTH ? 1 : 0;
 })();
