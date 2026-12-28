@@ -6,6 +6,7 @@ cd /var/lib/payzone || exit 1
 exec 9>/var/lib/payzone/.lock; flock -n 9 || exit 0              # never two runs at once
 if curl -fsS --max-time 30 -o scan.new "https://raw.githubusercontent.com/ggiakoumis-max/payzone/main/site/data/scan.json?t=$(date +%s)"; then mv scan.new scan.json; fi
 set -a; . /etc/payzone/env; set +a
+[ "${1:-}" = check ] && export AUTOTRADE=check AT_CHECK_NOW=1      # payzone-check: reads everything, can't trade, whatever the settings say
 export AT_SCAN_FILE=/var/lib/payzone/scan.json AT_STATE=/var/lib/payzone/state.json
 timeout 600 node /opt/payzone/autotrade/run.js >> /var/lib/payzone/bot.log 2>&1   # never more than 10 minutes
 tail -n 2000 bot.log > bot.log.tmp && mv bot.log.tmp bot.log      # keep the log small

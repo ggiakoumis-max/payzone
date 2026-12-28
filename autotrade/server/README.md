@@ -37,12 +37,15 @@ The scan, the page and the alerts stay on GitHub. Each morning the server downlo
 3. **Bybit** (you): create a sub-account and move only the money to automate into it. In the sub-account, create an
    API key with **Spot trading only** (plus Earn if you'll use it). Leave withdrawal and transfers off. Lock it to the
    IP address `setup.sh` printed.
-4. **Settings**: `nano /etc/payzone/env` and fill in the key, its secret and your Telegram token and chat id. Start on
-   `AUTOTRADE=testnet` with a testnet key.
-5. **Check it**: `sudo -u payzone /opt/payzone/daily.sh; tail /var/lib/payzone/bot.log`
+4. **Settings**: `nano /etc/payzone/env` and fill in the key, its secret and your Telegram token and chat id. Leave
+   `AUTOTRADE=check`: it reads live Bybit and reports, but can't place an order.
+5. **Check it**: run `payzone-check`. One report arrives in Telegram: the key, the clock, every coin's trading rules and
+   what a live run would do now. It works at any time of day, once the day's scan is done.
+6. **Go live**: after several clean mornings on `check`, set `AUTOTRADE=live` with a small `AT_CAP_USD`.
 
 ## Everyday use
 
+- `payzone-check` on the server: a full test without trading, whatever `AUTOTRADE` is set to.
 - Telegram: `/status` for the state, `/stop` to pause, `/resume` to restart.
 - Updates: `payzone-update <commit>` with the commit and fingerprint Claude gives you.
 - Emergency: delete the API key on Bybit. The bot can do nothing without it.

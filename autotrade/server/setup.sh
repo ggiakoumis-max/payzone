@@ -51,6 +51,12 @@ install -d -m 750 -o root -g payzone /etc/payzone
 install -d -m 700 -o payzone -g payzone /var/lib/payzone
 [ -f /etc/payzone/env ] || install -m 640 -o root -g payzone "$here/env.example" /etc/payzone/env
 install -m 755 -o root -g root "$here/update.sh" /usr/local/bin/payzone-update
+cat > /usr/local/bin/payzone-check <<'CMD'
+#!/usr/bin/env bash
+# Check-only run on live Bybit: tests the key, prices, rules and today's plan. It can't place an order.
+sudo -u payzone /opt/payzone/daily.sh check; tail -n 3 /var/lib/payzone/bot.log
+CMD
+chmod 755 /usr/local/bin/payzone-check
 
 echo "== Daily schedule: checks at 00:20, 00:40 ... 02:40 UTC (10:20 am to 12:40 pm Brisbane) =="
 cat > /etc/cron.d/payzone <<'CRON'
@@ -63,3 +69,4 @@ echo "Done. Next:"
 echo "  1. Install the bot at the version Claude gives you:   payzone-update <commit>"
 echo "  2. Put your keys in the settings file:                 nano /etc/payzone/env"
 echo "  3. This server's IP address (lock your Bybit key to it): $(curl -fsS --max-time 10 https://api.ipify.org || echo 'see your server provider')"
+echo "  4. Test it all without trading:                        payzone-check"
