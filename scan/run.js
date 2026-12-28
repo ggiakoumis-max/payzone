@@ -16,6 +16,7 @@ const fs = require('fs'), path = require('path');
 const { scan } = require('../engine/scan');
 const src = require('./sources');
 const { buildAlert, sendTelegram, sendEmail } = require('./alert');
+const { checkScan, setAside, levelOf } = require('./check');
 
 const ROOT = path.join(__dirname, '..');
 const readJSON = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
@@ -31,8 +32,8 @@ async function bybitList(sources, BYBIT) {
 }
 
 // deps let the tests run this end to end on a made-up market, without internet or Telegram
-async function main({ env = process.env, sources = src, send = { sendTelegram, sendEmail }, dataDir = path.join(ROOT, 'site', 'data'), pause } = {}) {
-  const DATA = dataDir, SCAN = path.join(DATA, 'scan.json'), HIST = path.join(DATA, 'history.json'), BYBIT = path.join(DATA, 'bybit.json');
+async function main({ env = process.env, sources = src, send = { sendTelegram, sendEmail }, dataDir = path.join(ROOT, 'site', 'data'), pause, clock = Date.now } = {}) {
+  const DATA = dataDir, SCAN = path.join(DATA, 'scan.json'), HIST = path.join(DATA, 'history.json'), BYBIT = path.join(DATA, 'bybit.json'), HEALTH = path.join(DATA, 'health.json');
   const UNIVERSE = +(env.UNIVERSE || 100);
   fs.mkdirSync(DATA, { recursive: true });
   const prev = readJSON(SCAN, null);
@@ -42,7 +43,8 @@ async function main({ env = process.env, sources = src, send = { sendTelegram, s
   const t0 = Date.now();
   const bybit = await bybitList(sources, BYBIT);
   log('Scanning', UNIVERSE, 'coins…');
-  const result = await scan(UNIVERSE, { list: top => sources.coinList(top, env.CG_KEY), bybit, klines: sources.klines, pause, prev });
+  const raw = new Map(), klines = async s => { const k = await sources.klines(s); if (Array.isArray(k)) raw.set(s, k); return k; }; // kept for the health check
+  const result = await scan(UNIVERSE, { list: top => sources.coinList(top, env.CG_KEY), bybit, klines, pause, prev });
   if (result.followed.length) log('Also following (open positions outside the list):', result.followed.length);
   result.plan = env.PLAN === 'picks' ? 'picks' : 'core';
   if (sources.funding) { try { result.heat = await sources.funding(); log(`Market heat: Bitcoin funding ${(result.heat.fund7 * 100).toFixed(1)}% a year (${result.heat.src})`); } catch (e) { log('Funding rate not reachable:', e.message); } }
@@ -54,6 +56,20 @@ async function main({ env = process.env, sources = src, send = { sendTelegram, s
     const msg = `Pay Zone scan FAILED: only ${result.coins.length} coins${btc ? '' : ', no Bitcoin'}. The page still shows the previous scan.`;
     log(msg); await send.sendTelegram(msg).catch(() => {}); process.exitCode = 1; return;
   }
+  // the health check (scan/check.js): a second opinion on the whole scan before anything is saved
+  const health = readJSON(HEALTH, {}), today = now.toISOString().slice(0, 10), before = health.scan || {}; let h;
+  try { h = checkScan(JSON.parse(JSON.stringify(result)), prev, raw, clock()); } // a fault in the check itself must not stop the bot from selling, so it warns and carries on
+  catch (e) { h = { block: null, aside: [], checked: 0, items: [{ level: 'red', text: 'the health check itself failed, so this scan was not double-checked: ' + String(e).slice(0, 120) }] }; }
+  const level = levelOf(h.items), seen = new Set((before.items || []).map(i => i.text));
+  const fresh = h.items.filter(i => i.level === 'red' && !(seen.has(i.text) && (before.day === today || !h.block))); // the same fault is sent once, a blocked scan once a day
+  log(`Health check: ${level}, ${h.checked} coins calculated twice${h.aside.length ? `, set aside: ${h.aside.join(', ')}` : ''}`); h.items.forEach(i => log(' ', i.level, i.text));
+  const report = { day: today, at: now.toISOString(), level, checked: h.checked, blocked: !!h.block, items: h.items.slice(0, 20) };
+  if (fresh.length) await send.sendTelegram(`🔴 PAY ZONE HEALTH CHECK\n${fresh.slice(0, 8).map(i => '• ' + i.text).join('\n')}${fresh.length > 8 ? `\n• and ${fresh.length - 8} more on the page` : ''}\n\n${h.block
+    ? "This scan was NOT saved, so the bot won't trade on it. Stop-losses already on Bybit stay in place. It tries again every hour. If this message comes again tomorrow, ask Claude to look."
+    : "The rest of the scan is fine and was saved. Stop-losses already on Bybit stay in place. If you hold one of these coins, compare it with its chart."}`).catch(e => log('Health message not sent:', String(e)));
+  fs.writeFileSync(HEALTH, JSON.stringify(Object.assign(health, { scan: report })));
+  if (h.block) { log('Scan blocked: the page still shows the previous scan.'); return; } // exit normally, so the health report itself is published
+  setAside(result, h.aside); result.health = report;
   fs.writeFileSync(SCAN, JSON.stringify(result));
   const hist = readJSON(HIST, []).filter(h => h.date !== btc.asOf);
   hist.push({ date: btc.asOf, buys: result.coins.filter(c => c.status === 'buy').map(c => c.sym), sells: result.coins.filter(c => c.status === 'sell').map(c => c.sym),
@@ -70,6 +86,8 @@ async function main({ env = process.env, sources = src, send = { sendTelegram, s
   if (mine || account) log(`Alert built (${quiet ? 'quiet day' : 'full summary'}, ${text.split('\n').length} lines). Not printed here because it includes your trades or account size.`);
   else console.log('\n' + text + '\n');
   const sent = await Promise.allSettled([send.sendTelegram(text), send.sendEmail(subject, text, html)]);
+  if (sent[0].status === 'rejected') { report.items.push({ level: 'yellow', text: "today's Telegram message couldn't be sent" }); report.level = levelOf(report.items); // the page is then the only place to see it
+    fs.writeFileSync(HEALTH, JSON.stringify(health)); fs.writeFileSync(SCAN, JSON.stringify(result)); }
   sent.forEach((r, i) => log(['Telegram', 'Email'][i] + ':', r.status === 'fulfilled' ? r.value : 'FAILED ' + r.reason));
 }
 
