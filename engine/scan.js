@@ -176,10 +176,14 @@ function liveRecord(rows, btcMap) {
         used += amt; buys.push({ tr, px, usd: amt });
       });
       const target = d.coreUp ? Math.max(0, V - used) : 0, diff = target - btcQ * bo;
-      // sells first: exits, then the core if it is above target
+      // core sale: above target by more than the band, or (as the bot does) just enough to pay for today's picks
+      let coreQ = diff < -drift && btcQ > 0 ? Math.min(btcQ, -diff / bo) : 0;
+      const pickNeed = buys.reduce((a, b) => a + b.usd, 0), have = usdt + exits.reduce((a, p) => a + p.q * pxOf(p), 0) + coreQ * bo;
+      if (pickNeed > have && btcQ > 0 && !(diff > drift)) coreQ = Math.min(btcQ, coreQ + Math.max((pickNeed - have) * 1.005, B.minUsd * 1.01) / bo);
+      // sells first: exits, then the core
       exits.forEach(p => sellPick(p, t, pxOf(p), 'exit', p.tr.xp));
-      if (diff < -drift && btcQ > 0) { let q = Math.min(btcQ, -diff / bo); if (q * bo > B.maxOrderUsd) q = B.maxOrderUsd / bo;
-        if (q * bo >= B.minUsd) { btcQ -= q; usdt += q * bo * (1 - cost); fill(t, 'Sell BTC to USDT (core)', prevC, bo); } }
+      if (coreQ > 0) { let q = coreQ; if (q * bo > B.maxOrderUsd) q = B.maxOrderUsd / bo;
+        if (q * bo >= B.minUsd) { btcQ -= q; usdt += q * bo * (1 - cost); fill(t, d.coreUp ? 'Sell BTC (core) to pay for picks' : 'Sell BTC to USDT (core)', prevC, bo); } }
       // buys from free USDT (Earn is redeemed first when the buys need it)
       const want = buys.map(b => b.usd).concat(diff > drift ? [diff] : []).reduce((a, x) => a + x, 0);
       if (want > usdt && earn > 0) { const r = Math.min(earn, want - usdt); earn -= r; usdt += r; }
