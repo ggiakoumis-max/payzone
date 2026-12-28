@@ -272,7 +272,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
   const FEE = 0.001; // Bybit spot fee per side
   const qtyOf = t => t.qty > 0 ? t.qty : t.cost * (1 - FEE) / t.entryPx; // exact coins if entered, else estimated after the buy fee
   let trades = [], tradesRef = null, mtReady = false, closing = null, confirmDel = null;
-  const coinOf = sym => (scan && scan.coins || []).find(c => c.sym === sym);
+  const coinOf = sym => (scan && scan.coins || []).find(c => c.sym === sym) || (scan && scan.followed || []).find(c => c.sym === sym); // followed: open positions outside the scan's list
   const gPL = v => v >= 0.2 ? 1 : v >= 0 ? 2 : v >= -0.1 ? 3 : 4;
   const todayISO = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); }; // local date, not UTC
   const ACT_ORDER = { SELL: 0, 'NEAR STOP': 1, 'SET STOP': 2, 'RAISE STOP': 2, WAITING: 3, CHECK: 4, HOLD: 5 };
