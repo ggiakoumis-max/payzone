@@ -28,10 +28,14 @@ Places the model's orders on Bybit spot after the daily scan. It runs on a small
 - **Never trades late.** Refuses more than 3 hours after the 10:00 am Brisbane close (a day late cost about 30% in testing).
 - **Never trades on odd data.** Refuses if today's scan hasn't run, Bitcoin data is missing, or Bybit's price is more than 5% from the scan's.
 - **Model version lock.** Refuses if the scan's rules aren't the version it was tested for (`Pay Zone v1.3`).
-- **No double orders.** Compares holdings with the target, and every order has a daily id that Bybit refuses to repeat.
-- **Limits.** `AT_CAP_USD` (most money managed), `AT_MAX_ORDER_USD` (largest order), lot sizes and prices rounded down.
+- **No double orders.** Compares holdings with the target, and reads every order's result back from Bybit. If Bybit gives no
+  answer it stops sending, and the next run continues from what the account really holds.
+- **Trades are always completed.** A trade bigger than `AT_MAX_ORDER_USD` is split into several orders in the same run, and
+  anything part-filled is sent again. A sale is never cut short. To limit the money at risk use `AT_CAP_USD`.
+- **New picks fit the coin's market.** At most 1% of the coin's own 24-hour trading on Bybit.
 - **Leaves other coins alone.** Anything in the account that the scan doesn't cover is not sold and not counted.
-- **One failure stops everything** for the day and alerts you. A repeated notice goes to Telegram once a day at most.
+- **A failed order** stops further buying and alerts you; the other sells and all stop-losses still go through, and the next
+  run that morning tries again. A repeated notice goes to Telegram once a day at most.
 - **Earn.** `AT_EARN` on: waiting USDT goes into Bybit Flexible Savings by the Earn recall rule (the key needs Earn permission). Off on testnet.
 
 ## Switching on

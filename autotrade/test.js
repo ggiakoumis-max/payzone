@@ -19,8 +19,8 @@ const INST = { BTC: { basePrecision: 0.000001, minQty: 0.000048, minAmt: 1 }, SO
 
 // A pretend Bybit: keeps balances, fills market orders at the ticker price, refuses repeated order ids, and (like the real
 // one) locks a coin as soon as a spot stop-loss is placed on it, so locked coins can't be sold or stopped twice.
-function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true, key = TRADE_KEY }) {
-  const state = { bal: Object.assign({}, bal), earn, ids: new Set(), stops: {}, calls: [], stateFile: require('path').join(require('os').tmpdir(), 'pz-state-' + Math.random().toString(36).slice(2) + '.json') };
+function fakeBybit({ bal, px, fail = null, partial = null, lost = null, earn = 0, earnOn = true, key = TRADE_KEY }) {
+  const state = { bal: Object.assign({}, bal), earn, ids: new Set(), orders: {}, redeems: {}, stops: {}, key, calls: [], stateFile: require('path').join(require('os').tmpdir(), 'pz-state-' + Math.random().toString(36).slice(2) + '.json') };
   const lockedOf = coin => (state.stops[coin + 'USDT'] || []).reduce((a, x) => a + +x.qty, 0);
   const ok = result => ({ ok: true, json: async () => ({ retCode: 0, retMsg: 'OK', result }) });
   const err = msg => ({ ok: true, json: async () => ({ retCode: 10001, retMsg: msg, result: {} }) });
@@ -28,10 +28,12 @@ function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true, key = TRADE_
     const u = new URL(url), p = u.pathname, body = opt.body ? JSON.parse(opt.body) : null; state.calls.push({ p, body, headers: opt.headers, signal: opt.signal });
     if (p === '/v5/market/tickers') { const s = u.searchParams.get('symbol').replace('USDT', ''); return px[s] ? ok({ list: [{ lastPrice: String(px[s]), turnover24h: String((state.turnover || {})[s] ?? 5e7) }] }) : ok({ list: [] }); }
     if (p === '/v5/market/instruments-info') { const s = u.searchParams.get('symbol').replace('USDT', ''); const i = INST[s]; return ok({ list: i ? [{ status: 'Trading', lotSizeFilter: { basePrecision: String(i.basePrecision), minOrderQty: String(i.minQty), minOrderAmt: String(i.minAmt) }, priceFilter: { tickSize: '0.01' } }] : [] }); }
-    if (p === '/v5/user/query-api') return ok(key);
+    if (p === '/v5/user/query-api') return ok(state.key);
     if (p === '/v5/market/kline') { const c = state.klines || Array.from({ length: 200 }, (_, i) => 40000 + i * 50), t0 = Date.now() - (c.length + 1) * 864e5;
       return ok({ list: c.map((x, i) => [String(t0 + i * 864e5), '0', '0', '0', String(x)]).reverse() }); }
     if (p === '/v5/account/wallet-balance') return ok({ list: [{ coin: Object.entries(state.bal).map(([coin, v]) => ({ coin, walletBalance: String(v), locked: String(lockedOf(coin)) })) }] });
+    if (p === '/v5/order/realtime' && u.searchParams.get('orderLinkId')) { const o = state.orders[u.searchParams.get('orderLinkId')]; return ok({ list: o && !o.hidden ? [o] : [] }); }
+    if (p === '/v5/earn/order') { const o = state.redeems[u.searchParams.get('orderLinkId')]; return ok({ list: o ? [{ status: o }] : [] }); }
     if (p === '/v5/order/realtime') return ok({ list: state.stops[u.searchParams.get('symbol')] || [] });
     if (p === '/v5/order/cancel-all') { state.stops[body.symbol] = []; return ok({}); }
     if (p === '/v5/earn/product') return earnOn ? ok({ list: [{ productId: '428', coin: 'USDT', status: 'Available', minStakeAmount: '1', maxStakeAmount: '1000000', precision: '4', estimateApr: '4%' }] }) : err('earn unavailable');
@@ -39,7 +41,7 @@ function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true, key = TRADE_
     if (p === '/v5/earn/place-order') {
       if (state.ids.has(body.orderLinkId)) return err('Duplicate orderLinkId'); state.ids.add(body.orderLinkId); const a = +body.amount;
       if (body.orderType === 'Stake') { assert(a <= state.bal.USDT + 1e-6, 'staked more USDT than held'); state.bal.USDT -= a; state.earn = (state.earn || 0) + a; }
-      else { assert(a <= (state.earn || 0) + 1e-6, 'redeemed more than in Earn'); state.earn -= a; state.redeeming = (state.redeeming || 0) + a; } // arrives later, like Bybit
+      else { assert(a <= (state.earn || 0) + 1e-6, 'redeemed more than in Earn'); state.earn -= a; state.redeeming = (state.redeeming || 0) + a; state.redeems[body.orderLinkId] = 'Pending'; } // arrives later, like Bybit
       return ok({ orderId: 'e' });
     }
     if (p === '/v5/order/create') {
@@ -48,8 +50,13 @@ function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true, key = TRADE_
       const s = body.symbol.replace('USDT', '');
       if (body.orderFilter === 'tpslOrder') { if (+body.qty > (state.bal[s] || 0) - lockedOf(s) + 1e-9) return err('Insufficient balance (coins locked)');
         (state.stops[body.symbol] = state.stops[body.symbol] || []).push({ triggerPrice: body.triggerPrice, qty: body.qty }); return ok({ orderId: 'x' }); }
-      if (body.side === 'Buy') { const u2 = +body.qty; if (u2 > state.bal.USDT + 1e-6) return err('Insufficient balance'); state.bal.USDT -= u2; state.bal[s] = (state.bal[s] || 0) + u2 * 0.999 / px[s]; }
-      else { const q = +body.qty; if (q > (state.bal[s] || 0) - lockedOf(s) + 1e-9) return err('Insufficient balance (coins locked)'); state.bal[s] -= q; state.bal.USDT = (state.bal.USDT || 0) + q * px[s] * 0.999; }
+      assert(body.orderLinkId.length <= 36, 'order id too long for Bybit');
+      const share = partial ? partial(body, Object.keys(state.orders).length) : 1; let qty, val; // partial: Bybit fills only this share and cancels the rest
+      if (body.side === 'Buy') { val = +body.qty * share; if (+body.qty > state.bal.USDT + 1e-6) return err('Insufficient balance'); qty = val / px[s]; state.bal.USDT -= val; state.bal[s] = (state.bal[s] || 0) + qty * 0.999; }
+      else { if (+body.qty > (state.bal[s] || 0) - lockedOf(s) + 1e-9) return err('Insufficient balance (coins locked)'); qty = +body.qty * share; val = qty * px[s]; state.bal[s] -= qty; state.bal.USDT = (state.bal.USDT || 0) + val * 0.999; }
+      const gone = lost && lost(body, Object.keys(state.orders).length);
+      state.orders[body.orderLinkId] = { side: body.side, symbol: s, orderStatus: share === 1 ? 'Filled' : share > 0 ? 'PartiallyFilledCanceled' : 'Cancelled', cumExecQty: String(qty), cumExecValue: String(val), hidden: gone === 'silent' };
+      if (gone) throw new Error('network timeout'); // the order went through but the reply never arrived
       return ok({ orderId: 'x' });
     }
     return err('unknown endpoint ' + p);
@@ -104,7 +111,7 @@ function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true, key = TRADE_
   });
   await test('limits: cap on managed money and on each order', () => {
     const p = plan({ scan: scanOf(), bal: { USDT: 20000 }, px: { BTC: 50000 }, inst: INST, now: NOW, cfg: { capUsd: 3000, maxOrderUsd: 1000 } });
-    assert.strictEqual(p.orders[0].usdt, 1000); assert(p.orders[0].capped);
+    assert.strictEqual(p.orders[0].usdt, 3000, 'the whole trade, not one order of it'); assert.strictEqual(p.orders[0].slice, 1000);
   });
   await test('picks: buy a fresh pick sized to 1% risk, with a stop-loss, and the rest into the core', () => {
     const scan = scanOf({ picks: [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.1, safety: 85 }] });
@@ -137,7 +144,8 @@ function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true, key = TRADE_
   const fs = require('fs'), os = require('os'), path = require('path');
   const file = path.join(os.tmpdir(), 'pz-autotrade-scan.json');
   const run = async (scan, fx, env = {}, now = NOW, tgIn = []) => { fs.writeFileSync(file, JSON.stringify(scan)); const sent = [];
-    const r = await main({ env: Object.assign({ AUTOTRADE: 'testnet', BYBIT_KEY: 'k', BYBIT_SECRET: 's', TG_CHAT: '42' }, env), fetchFn: fx.fetch, send: async t => sent.push(t),
+    if (env.AT_EARN === 'off' && fx.key === TRADE_KEY) fx.key = Object.assign({}, TRADE_KEY, { permissions: Object.assign({}, TRADE_KEY.permissions, { Earn: [] }) }); // Earn off needs a key without it
+    const r = await main({ env: Object.assign({ AUTOTRADE: 'testnet', BYBIT_KEY: 'k', BYBIT_SECRET: 's', TG_CHAT: '42' }, env), fetchFn: fx.fetch, send: async t => sent.push(t), wait: async () => {},
       updates: async off => tgIn.filter(u => u.update_id >= off), now, scanFile: file, stateFile: fx.stateFile }); return { r, sent }; };
   const msg = (id, text, chat = 42, from = chat) => ({ update_id: id, message: { chat: { id: chat }, from: { id: from }, text } });
 
@@ -291,7 +299,68 @@ function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true, key = TRADE_
     const old = scanOf({ top: { ranAt: new Date(NOW - 86400000).toISOString() } });
     const a = await run(old, fx), b = await run(old, fx); assert.strictEqual(a.sent.length + b.sent.length, 1);
   });
-  await test('a failed order stops everything and alerts', async () => {
+  // ---- large accounts, and orders that go wrong ----
+  for (const size of [10000, 80000, 330000, 2000000]) await test(`large account ($${size.toLocaleString('en-US')}): out of Bitcoin, and back in, within one run`, async () => {
+    const fx = fakeBybit({ bal: { USDT: 0, BTC: size / 50000 }, px: { BTC: 50000 } });
+    const a = await run(scanOf({ market: { coreUp: false } }), fx, { AT_EARN: 'off' });
+    assert(a.r.done, a.r.reason); assert(fx.bal.BTC * 50000 < 10, `still holds $${Math.round(fx.bal.BTC * 50000)} of Bitcoin after the sell signal`);
+    const sold = Object.values(fx.orders); assert(sold.length <= 47 && sold.every(o => +o.cumExecValue <= Math.max(5000, size / 40) + 20), 'order sizes');
+    const b = await run(scanOf(), fx, { AT_EARN: 'off' }); assert(b.r.done, b.r.reason); assert(fx.bal.BTC * 50000 > size * 0.99, `only $${Math.round(fx.bal.BTC * 50000)} back in Bitcoin`);
+    assert(a.sent[0].split('\n').length < 8, 'one line per trade in Telegram, not one per order');
+  });
+  await test('large account: an exited pick worth $12,000 is sold completely in one run, and no stop-loss is left behind', async () => {
+    const fx = fakeBybit({ bal: { USDT: 0, SOL: 120, BTC: 1 }, px: { BTC: 50000, SOL: 100 } }); fx.stops.SOLUSDT = [{ triggerPrice: '80', qty: '120' }];
+    const { r } = await run(scanOf({ coins: [{ sym: 'SOL', status: 'sell' }] }), fx, { AT_EARN: 'off' });
+    assert(r.done, r.reason); assert(fx.bal.SOL < 1e-6, 'SOL left: ' + fx.bal.SOL); assert.strictEqual(fx.stops.SOLUSDT.length, 0);
+  });
+  await test('a small largest-order setting ($250) splits the trade, it does not slow it down', async () => {
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } }); await run(scanOf(), fx, { AT_MAX_ORDER_USD: '250', AT_EARN: 'off' });
+    assert(fx.bal.BTC * 50000 > 1980, 'only $' + Math.round(fx.bal.BTC * 50000)); assert.strictEqual(Object.keys(fx.orders).length, 8);
+  });
+  await test('a new pick is at most 1% of the coin\'s own trading on Bybit; its exit is never limited', async () => {
+    const fx = fakeBybit({ bal: { USDT: 200000 }, px: { BTC: 50000, SOL: 100 } }); fx.turnover = { SOL: 3e6 };
+    await run(scanOf({ picks: [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.02, safety: 85 }] }), fx, { AT_EARN: 'off' });
+    assert(Math.abs(fx.bal.SOL * 100 - 30000 * 0.999) < 5, 'bought $' + fx.bal.SOL * 100); assert(fx.bal.BTC * 50000 > 168000, 'the rest should be in the core');
+    assert.strictEqual(+fx.stops.SOLUSDT[0].qty, Math.floor(fx.bal.SOL * 1000 + 1e-6) / 1000, 'one stop-loss covering every slice');
+  });
+  await test('part-filled orders: the rest is sent again until the trade is complete', async () => {
+    const fx = fakeBybit({ bal: { BTC: 0.4 }, px: { BTC: 50000 }, partial: (b, n) => n % 2 ? 1 : 0.5 });
+    const { r } = await run(scanOf({ market: { coreUp: false } }), fx, { AT_EARN: 'off' }); assert(r.done, r.reason); assert(fx.bal.BTC * 50000 < 10, 'left $' + fx.bal.BTC * 50000);
+  });
+  await test('a lost reply: the order is looked up on Bybit and not sent twice', async () => {
+    const fx = fakeBybit({ bal: { USDT: 100000, BTC: 0 }, px: { BTC: 50000 }, lost: (b, n) => n === 1 });
+    const { r } = await run(scanOf(), fx, { AT_EARN: 'off', AT_CAP_USD: '20000' }); assert(r.done, r.reason); const spent = 100000 - fx.bal.USDT; assert(Math.abs(spent - 20000) < 1, 'spent $' + spent);
+  });
+  await test('no confirmation at all: stops sending, alerts, and the next run finishes from the real balance', async () => {
+    const fx = fakeBybit({ bal: { BTC: 0.4 }, px: { BTC: 50000 }, lost: (b, n) => n === 1 && 'silent' });
+    const a = await run(scanOf({ market: { coreUp: false } }), fx, { AT_EARN: 'off' }); process.exitCode = 0;
+    assert(!a.r.done && Object.keys(fx.orders).length === 2, 'should stop after the unconfirmed order'); assert(/didn't confirm/.test(a.sent[0]));
+    const b = await run(scanOf({ market: { coreUp: false } }), fx, { AT_EARN: 'off' }); assert(b.r.done, b.r.reason); assert(fx.bal.BTC * 50000 < 10);
+  });
+  await test('one coin that can\'t be sold does not stop the others, and it gets its stop-loss back', async () => {
+    const fx = fakeBybit({ bal: { BTC: 0.4, SOL: 50, ETH: 1 }, px: { BTC: 50000, SOL: 100, ETH: 3000 }, fail: b => b.symbol === 'SOLUSDT' && b.side === 'Sell' && !b.orderFilter }); fx.stops.SOLUSDT = [{ triggerPrice: '80', qty: '50' }];
+    const { r, sent } = await run(scanOf({ market: { coreUp: false, btcUp: false }, coins: [{ sym: 'SOL', status: 'sell' }, { sym: 'ETH', status: 'sell' }] }), fx, { AT_EARN: 'off' }); process.exitCode = 0;
+    assert(!r.done && /Order failed: sell SOL/.test(sent[0]), sent[0]); assert(fx.bal.BTC < 1e-3 && fx.bal.ETH < 1e-3, 'the other sells should go through');
+    assert.deepStrictEqual(fx.stops.SOLUSDT.map(x => [x.triggerPrice, x.qty]), [['80', '50']]);
+  });
+  await test('a failed core buy still leaves the new pick with its stop-loss', async () => {
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 100 }, fail: b => b.symbol === 'BTCUSDT' });
+    const { r } = await run(scanOf({ picks: [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.1, safety: 85 }] }), fx, { AT_EARN: 'off' }); process.exitCode = 0;
+    assert(!r.done && fx.bal.SOL > 0); assert.strictEqual((fx.stops.SOLUSDT || []).length, 1, 'SOL was bought but has no stop-loss');
+  });
+  await test('a stop-loss moved twice in one day is replaced, never lost; one covering too few coins is replaced too', async () => {
+    const fx = fakeBybit({ bal: { USDT: 0, BTC: 0.04, SOL: 10 }, px: { BTC: 50000, SOL: 100 } }); const held = safety => scanOf({ coins: [{ sym: 'SOL', status: 'in', safety }] });
+    await run(held(80), fx, { AT_EARN: 'off' }); await run(held(85), fx, { AT_EARN: 'off' }); assert.deepStrictEqual((fx.stops.SOLUSDT || []).map(x => x.triggerPrice), ['85'], 'second stop of the day');
+    fx.stops.SOLUSDT = [{ triggerPrice: '85', qty: '4' }]; await run(held(85), fx, { AT_EARN: 'off' }); assert.deepStrictEqual(fx.stops.SOLUSDT.map(x => +x.qty), [10]);
+  });
+  await test('money on its way back from Earn is not mistaken for a loss, and is spent once it arrives', async () => {
+    const fx = fakeBybit({ bal: { USDT: 200 }, px: { BTC: 50000 }, earn: 1800 }), up = scanOf({ market: { earn: { stage: 'up', share: 0, why: 'up' } } });
+    const a = await run(up, fx); assert(a.r.done, a.r.reason); assert.strictEqual(fx.earn, 0);
+    const b = await run(up, fx); assert(b.r.done, 'second run: ' + b.r.reason); assert.strictEqual(Math.round(b.r.plan.value), 2000);
+    fx.bal.USDT += fx.redeeming; Object.keys(fx.redeems).forEach(k => fx.redeems[k] = 'Success');
+    const c = await run(up, fx); assert(c.r.done, c.r.reason); assert(fx.bal.BTC * 50000 > 1980, 'in Bitcoin: $' + fx.bal.BTC * 50000);
+  });
+  await test('a failed order stops the buying and alerts', async () => {
     const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 }, fail: b => b.side === 'Buy' });
     const { r, sent } = await run(scanOf(), fx); process.exitCode = 0;
     assert(!r.done && /order failed/.test(r.reason)); assert(sent.some(t => /Order failed/.test(t)));
@@ -361,7 +430,7 @@ function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true, key = TRADE_
   });
   await test('AT_EARN=off: the bot never touches Earn', async () => {
     const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
-    await run(cash(bear), fx, { AT_EARN: 'off' }); assert(!fx.calls.some(c => /earn/.test(c.p)));
+    const { r } = await run(cash(bear), fx, { AT_EARN: 'off' }); assert(r.done, r.reason); assert(!fx.calls.some(c => /earn/.test(c.p)));
   });
 
   console.log(`\n${pass} passed, ${fail} failed`); process.exitCode = fail ? 1 : 0;

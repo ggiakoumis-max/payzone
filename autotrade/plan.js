@@ -11,7 +11,9 @@ const DEFAULTS = {
   maxDrop: 0.3,         // circuit breaker: pause if the managed value fell more than this since the last run (guard.js)
   minTurnover: 2e6,     // a new pick needs at least $2m traded on Bybit in 24 hours (checked on Bybit, not taken from the scan)
   minCoins: 50,         // a scan with fewer coins than this is treated as broken
-  maxOrderUsd: 5000,    // largest single order
+  maxOrderUsd: 5000,    // largest single order: a bigger trade is SPLIT into several orders in the same run, never cut short
+  maxSlices: 40,        // most orders one trade is split into (above that the orders get bigger instead)
+  maxTurnoverPct: 0.01, // a new pick is at most 1% of the coin's own 24-hour trading on Bybit, so the order can't move its price much
   capUsd: Infinity,     // most money the bot may manage
   maxLateMin: 180,      // refuse to trade later than this after the 00:05 UTC close (late trades cost ~30% in testing)
   minUsd: 10,           // ignore anything smaller (dust)
@@ -61,7 +63,8 @@ function planPicks(scan, bal, px, value, V, cfg, coins, turnover) {
       const c = coins.get(k.sym); if (c && (c.top50 === false || c.bybit === false)) return; // only the most-traded coins on Bybit
       if (!(k.risk > 0 && k.risk <= 0.35) || !(k.safety > 0 && k.safety < px[k.sym])) return; // a real stop-loss below today's price
       if (turnover && !(turnover[k.sym] >= cfg.minTurnover)) return; // too thinly traded on Bybit itself: could be a pump-and-dump
-      const usd = Math.min(cfg.maxWeight, (k.size >= 0 ? k.size : 1) * cfg.risk / k.risk) * V; // size: strength multiplier from the scan (tilt rule)
+      let usd = Math.min(cfg.maxWeight, (k.size >= 0 ? k.size : 1) * cfg.risk / k.risk) * V; // size: strength multiplier from the scan (tilt rule)
+      if (turnover) usd = Math.min(usd, cfg.maxTurnoverPct * turnover[k.sym]); // buys only: an exit is never limited
       if (usd < cfg.minUsd || used + usd > V) return;
       used += usd;
       buys.push({ type: 'buy', symbol: k.sym, usdt: usd, why: `new Pay Zone pick ${k.sym}` });
@@ -74,7 +77,8 @@ function planPicks(scan, bal, px, value, V, cfg, coins, turnover) {
 // 3. Bitcoin core: Bitcoin while it is above its 150-day average, USDT below. Returns a sell or buy, or null.
 function planCore(coreUp, btcNow, target, V, cfg, px, bal) {
   const want = coreUp ? target : 0, diff = want - btcNow, drift = Math.max(cfg.minUsd, cfg.driftPct * V);
-  if (diff < -drift) return { type: 'sell', symbol: 'BTC', qty: Math.min(bal.BTC || 0, -diff / px.BTC), why: coreUp ? 'free cash for picks' : 'Bitcoin closed below its 150-day average: core to USDT' };
+  if (!coreUp) return btcNow >= cfg.minUsd ? { type: 'sell', symbol: 'BTC', qty: bal.BTC, why: 'Bitcoin closed below its 150-day average: core to USDT' } : null; // out means all of it: the 5% band never leaves Bitcoin behind
+  if (diff < -drift) return { type: 'sell', symbol: 'BTC', qty: Math.min(bal.BTC || 0, -diff / px.BTC), why: 'free cash for picks' };
   if (diff > drift) return { type: 'buy', symbol: 'BTC', usdt: diff, why: 'Bitcoin is above its 150-day average: core into Bitcoin' };
   return null;
 }
@@ -94,25 +98,29 @@ function planEarn(stage, earn, usdtLeft, short, V, cfg) {
   return [];
 }
 
-// 5. Exchange limits: round quantities down to the coin's step, cap each order, drop dust.
+// 5. Exchange limits: round quantities down to the coin's step, drop dust, and set the size of each single order (`slice`).
+// The whole trade always goes through: run.js sends it as as many orders as it takes. An earlier version cut the trade to one
+// order a day instead, so a large account needed weeks to get out of Bitcoin.
 function applyLimits(o, inst, px, cfg) {
   const i = inst[o.symbol] || {}, step = i.basePrecision > 0 ? i.basePrecision : 1e-8;
   const down = q => +(Math.floor(q / step + 1e-9) * step).toFixed(10);
   if (o.type === 'sell') {
-    let q = down(o.qty);
-    if (q * px[o.symbol] > cfg.maxOrderUsd) { q = down(cfg.maxOrderUsd / px[o.symbol]); o.capped = true; }
-    return q > 0 && q >= (i.minQty || 0) && q * px[o.symbol] >= Math.max(cfg.minUsd, i.minAmt || 0) ? Object.assign(o, { qty: q }) : null;
+    const q = down(o.qty), least = Math.max(i.minQty || 0, Math.max(cfg.minUsd, i.minAmt || 0) / px[o.symbol]); // smallest order Bybit (or the bot) accepts
+    if (!(q > 0 && q >= least - 1e-12)) return null;
+    const slice = Math.min(Math.max(cfg.maxOrderUsd / px[o.symbol], q / cfg.maxSlices, 2 * least), i.maxQty > 0 ? i.maxQty : Infinity);
+    return Object.assign(o, { qty: q, slice: Math.max(step, down(slice + step * 0.999)), least, step });
   }
-  let u = Math.floor(o.usdt * 100 + 1e-6) / 100; // whole cents, never rounded up
-  if (u > cfg.maxOrderUsd) { u = cfg.maxOrderUsd; o.capped = true; }
-  return u >= Math.max(cfg.minUsd, i.minAmt || 0) ? Object.assign(o, { usdt: u }) : null;
+  const u = Math.floor(o.usdt * 100 + 1e-6) / 100, least = Math.max(cfg.minUsd, i.minAmt || 0); // whole cents, never rounded up
+  const slice = Math.min(Math.max(cfg.maxOrderUsd, u / cfg.maxSlices, 2 * least), i.maxQty > 0 ? i.maxQty * px[o.symbol] * 0.95 : Infinity);
+  return u >= least ? Object.assign(o, { usdt: u, slice: Math.ceil(slice * 100) / 100, least, step: 0.01 }) : null;
 }
 
 // scan: site/data/scan.json · bal: { USDT, BTC, ... } · px: live Bybit prices by coin · inst: Bybit lot rules by coin
 // stops: resting stop-losses by coin [{ triggerPrice }] · earn: { bal, product } of USDT Flexible Savings (optional)
 // cfg: overrides of DEFAULTS · now: time in ms
 // turnover: Bybit's 24-hour traded value by coin, for the new-pick check (optional; without it the check is skipped)
-function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, earn = null, cfg: overrides = {}, now = Date.now() }) {
+// transit: USDT redeemed from Earn that hasn't arrived yet: still your money, but it can't be spent today
+function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, earn = null, transit = 0, cfg: overrides = {}, now = Date.now() }) {
   const cfg = Object.assign({}, DEFAULTS, overrides);
   const refuse = reason => ({ ok: false, reason, orders: [], stops: [] });
   const bad = safetyCheck(scan, px, cfg, now); if (bad) return refuse(bad);
@@ -123,10 +131,10 @@ function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, earn = nu
   const others = Object.keys(bal).filter(s => s !== 'USDT' && s !== 'BTC' && value(s) >= cfg.minUsd);
   const pickCoins = picksOn ? others.filter(s => coins.has(s) && px[s] > 0) : [];
   const notes = picksOn ? others.filter(s => !coins.has(s)).map(s => `${s} is in the account but not in today's scan: left alone (not sold, not counted)`) : [];
-  const total = (bal.USDT || 0) + (earn && earn.bal || 0) + value('BTC') + pickCoins.reduce((a, s) => a + value(s), 0);
+  const total = (bal.USDT || 0) + transit + (earn && earn.bal || 0) + value('BTC') + pickCoins.reduce((a, s) => a + value(s), 0);
   const V = Math.min(total, cfg.capUsd);
   // everything in the account that has a price, managed or not: what the circuit breaker watches
-  const account = (bal.USDT || 0) + (earn && earn.bal || 0) + Object.keys(bal).filter(s => s !== 'USDT' && px[s] > 0).reduce((a, s) => a + value(s), 0);
+  const account = (bal.USDT || 0) + transit + (earn && earn.bal || 0) + Object.keys(bal).filter(s => s !== 'USDT' && px[s] > 0).reduce((a, s) => a + value(s), 0);
   if (!(V >= cfg.minUsd)) return refuse('nothing to trade: the account is empty');
 
   const P = picksOn ? planPicks(scan, bal, px, value, V, cfg, coins, turnover) : { sells: [], buys: [], stops: [], used: 0 };
@@ -146,13 +154,15 @@ function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, earn = nu
   let usdt = Math.min((bal.USDT || 0) + sells.reduce((a, o) => a + o.qty * (px[o.symbol] || 0), 0), V);
   const wanted = [...P.buys, ...(core && core.type === 'buy' ? [core] : [])], need = wanted.reduce((a, o) => a + o.usdt, 0);
   const buys = wanted.map(o => { const u = Math.min(o.usdt, usdt); usdt -= u; return Object.assign(o, { usdt: u }); });
-  const earnMoves = planEarn(scan.market.earn, earn, usdt, need - buys.reduce((a, o) => a + o.usdt, 0), V, cfg);
+  const earnMoves = planEarn(scan.market.earn, earn, usdt, Math.max(0, need - buys.reduce((a, o) => a + o.usdt, 0) - transit), V, cfg);
 
   const orders = [...sells, ...buys].map(o => applyLimits(o, inst, px, cfg)).filter(Boolean);
   // stop prices rounded DOWN to the coin's price step (Bybit refuses others); a resting stop close enough is left alone
   const toTick = (v, tick) => tick > 0 ? +(Math.floor(v / tick + 1e-9) * tick).toFixed(10) : v;
   const stopChanges = P.stops.map(w => Object.assign(w, { trigger: toTick(w.trigger, (inst[w.symbol] || {}).tick) }))
-    .filter(w => w.trigger > 0 && !(stops[w.symbol] || []).some(h => Math.abs(+h.triggerPrice / w.trigger - 1) <= cfg.stopMove));
+    .filter(w => { const at = (stops[w.symbol] || []).filter(h => Math.abs(+h.triggerPrice / w.trigger - 1) <= cfg.stopMove);
+      const covered = at.reduce((a, h) => a + (+h.qty || 0), 0); // and it must cover the coins held, not just be at the right price
+      return w.trigger > 0 && !(at.length && (!at.some(h => h.qty != null) || covered >= (bal[w.symbol] || 0) * 0.98)); });
   const n = orders.length + earnMoves.length;
   return { ok: true, reason: n ? `${orders.length} order${orders.length === 1 ? '' : 's'}${earnMoves.length ? ', 1 Earn move' : ''}` : 'already in line with the model',
     orders, stops: stopChanges, earn: earnMoves, notes, earnStage: scan.market.earn ? scan.market.earn.stage : null, value: V, account, coreUp: scan.market.coreUp };

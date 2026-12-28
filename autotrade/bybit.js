@@ -35,7 +35,7 @@ function client({ mode, key, secret, fetchFn = fetch, recvWindow = 10000, now = 
     // 24-hour traded value in USDT, straight from Bybit (the scan can't fake it)
     turnover: async symbol => { const r = await call('GET', '/v5/market/tickers', { category: 'spot', symbol }, false); const t = (r.list || [])[0]; return t ? +t.turnover24h || 0 : 0; },
     instrument: async symbol => { const r = await call('GET', '/v5/market/instruments-info', { category: 'spot', symbol }, false); const i = (r.list || [])[0];
-      if (!i) return null; const f = i.lotSizeFilter || {}; return { symbol, status: i.status, basePrecision: +f.basePrecision, minQty: +f.minOrderQty, minAmt: +f.minOrderAmt, tick: +(i.priceFilter || {}).tickSize }; },
+      if (!i) return null; const f = i.lotSizeFilter || {}; return { symbol, status: i.status, basePrecision: +f.basePrecision, minQty: +f.minOrderQty, minAmt: +f.minOrderAmt, maxQty: +f.maxMarketOrderQty || +f.maxOrderQty || 0, tick: +(i.priceFilter || {}).tickSize }; },
     // holdings: everything in the account, including coins locked by our own stop-losses (a spot TP/SL order locks the
     // coins as soon as it is placed, before it triggers) · free: what can be spent or sold right now
     balances: async () => (await wallet(call)).total,
@@ -43,6 +43,9 @@ function client({ mode, key, secret, fetchFn = fetch, recvWindow = 10000, now = 
     // market buy spending `usdt` (quote amount), or market sell `qty` of the coin
     buyUsdt: (symbol, usdt, linkId) => call('POST', '/v5/order/create', { category: 'spot', symbol, side: 'Buy', orderType: 'Market', marketUnit: 'quoteCoin', qty: String(usdt), orderLinkId: linkId }),
     sellQty: (symbol, qty, linkId) => call('POST', '/v5/order/create', { category: 'spot', symbol, side: 'Sell', orderType: 'Market', marketUnit: 'baseCoin', qty: String(qty), orderLinkId: linkId }),
+    // what really happened to one order (Bybit's reply to a new order only says it was received): status, coins and USDT filled
+    order: async (symbol, linkId) => { const r = await call('GET', '/v5/order/realtime', { category: 'spot', symbol, orderLinkId: linkId }); const o = (r.list || [])[0];
+      return o ? { status: o.orderStatus, qty: +o.cumExecQty || 0, usd: +o.cumExecValue || 0 } : null; },
     // stop-loss resting on Bybit (sells at market if the price trades down to triggerPrice)
     stopLoss: (symbol, qty, triggerPrice, linkId) => call('POST', '/v5/order/create', { category: 'spot', symbol, side: 'Sell', orderType: 'Market', qty: String(qty), triggerPrice: String(triggerPrice), orderFilter: 'tpslOrder', orderLinkId: linkId }),
     cancelStops: symbol => call('POST', '/v5/order/cancel-all', { category: 'spot', symbol, orderFilter: 'tpslOrder' }),
@@ -51,6 +54,8 @@ function client({ mode, key, secret, fetchFn = fetch, recvWindow = 10000, now = 
     earnProduct: async coin => { const r = await call('GET', '/v5/earn/product', { category: 'FlexibleSaving', coin }, false); const p = (r.list || []).find(x => x.status === 'Available');
       return p ? { productId: p.productId, min: +p.minStakeAmount || 0, max: +p.maxStakeAmount || Infinity, precision: +p.precision || 4, apr: p.estimateApr } : null; },
     earnBalance: async coin => { const r = await call('GET', '/v5/earn/position', { category: 'FlexibleSaving', coin }); return (r.list || []).reduce((a, x) => a + (+x.amount || 0), 0); },
+    // has an Earn order finished? 'Pending' = the money is still on its way back
+    earnStatus: async linkId => { const r = await call('GET', '/v5/earn/order', { category: 'FlexibleSaving', orderLinkId: linkId }); const o = (r.list || [])[0]; return o ? o.status : null; },
     earnOrder: (orderType, coin, amount, productId, linkId) => call('POST', '/v5/earn/place-order', { category: 'FlexibleSaving', orderType, accountType: 'UNIFIED', coin, amount: String(amount), productId, orderLinkId: linkId })
   };
 }

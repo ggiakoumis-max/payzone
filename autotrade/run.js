@@ -7,7 +7,8 @@
 //   TG_TOKEN, TG_CHAT Telegram: reports, and your commands /stop, /resume, /status (only from your own chat)
 //   TG_OWNER          your own Telegram user id: only needed if TG_CHAT is a group (then only you can /resume)
 //   AT_SCOPE          core+picks (default: Bitcoin core and coin picks) · core (Bitcoin core only)
-//   AT_CAP_USD        most money the bot may manage (default: no cap) · AT_MAX_ORDER_USD largest single order (default 5000)
+//   AT_CAP_USD        most money the bot may manage (default: no cap) · AT_MAX_ORDER_USD largest single
+//                     order (default 5000); a bigger trade is split into several orders, never cut short
 //   AT_RISK           risk per pick (default 0.01) · AT_MAX_BUYS most new picks in one day (default 3)
 //   AT_MIN_TURNOVER   new picks need at least this much traded on Bybit in 24 hours, in USDT (default 2,000,000)
 //   AT_MAX_DROP       circuit breaker: pause if the managed value fell more than this since the last run (default 0.3)
@@ -58,61 +59,118 @@ async function earnInfo(bx) {
   catch (e) { return { error: e.message }; }
 }
 
+// Every order gets an id that is never used twice, so a later run can always finish what an earlier one couldn't. Double trades
+// are prevented by checking: each order's result is read back from Bybit, and each run plans from what the account holds.
+let idSeq = 0;
+const newId = (day, what) => `pz${day}${Date.now().toString(36)}${(idSeq = (idSeq + 1) % 46656).toString(36).padStart(3, '0')}${what}`.slice(0, 36);
+const pause = ms => new Promise(r => setTimeout(r, ms));
+
 // Earn moves: a redeem goes in before the trades (it can take up to 48 hours), a deposit after them.
-async function moveEarn(bx, moves, product, day) {
+async function moveEarn(bx, moves, product, day, st) {
   const done = [];
   for (const m of moves) {
+    const id = newId(day, 'e');
     try {
-      await bx.earnOrder(m.type === 'stake' ? 'Stake' : 'Redeem', 'USDT', m.usdt, product.productId, `pz${day}e${m.type}`.slice(0, 36));
+      if (m.type === 'redeem') st.redeems = [...(st.redeems || []), { id, usdt: m.usdt, at: Date.now() }]; // remembered first, in case the reply is lost
+      await bx.earnOrder(m.type === 'stake' ? 'Stake' : 'Redeem', 'USDT', m.usdt, product.productId, id);
       done.push(m.type === 'stake' ? `💰 Moved ${usd(m.usdt)} into Bybit Earn · ${m.why}` : `💵 Redeeming ${usd(m.usdt)} from Bybit Earn (can take up to 48 hours) · ${m.why}`);
-    } catch (e) { done.push(`❌ Earn ${m.type} of ${usd(m.usdt)} failed (${e.message}). Move it by hand on Bybit.`); }
+    } catch (e) {
+      if (e.code != null && st.redeems) st.redeems = st.redeems.filter(x => x.id !== id); // Bybit said no
+      done.push(`❌ Earn ${m.type} of ${usd(m.usdt)} failed (${e.message}). The next run tries again.`);
+    }
   }
   return done;
 }
 
-// Places the orders one by one (sells first). Each has an id unique to the day: Bybit refuses a repeat, so a re-run can't
-// double up. Before the first buy it reads the USDT actually free, because the sells' fees make the proceeds a little
-// less than planned, and each buy is cut to what is there (an order for more than the balance would be refused).
-async function execute(bx, orders, px, day, minUsd = 10) {
-  const done = [];
-  let free = null, bought = 0;
-  for (const [i, o] of orders.entries()) {
-    if (o.type === 'buy') {
-      if (free == null) free = (await bx.freeBalances()).USDT || 0;
-      const u = Math.min(o.usdt, Math.floor(free * 0.999 * 100) / 100);
-      if (u < minUsd) { done.push(`⚠️ Skipped buying ${o.symbol}: not enough USDT free right now`); continue; }
-      if (u < o.usdt) o.usdt = u;
-      free -= u;
-    }
-    const id = `pz${day}${i}${o.symbol}`.slice(0, 36), cap = o.capped ? ' · capped at the max order size' : '';
-    try {
-      if (o.type === 'sell') {
-        if (o.symbol !== 'BTC') await bx.cancelStops(pair(o.symbol)).catch(() => {});
-        await bx.sellQty(pair(o.symbol), o.qty, id);
-        done.push(`🔴 Sold ${o.qty} ${o.symbol} (≈${usd(o.qty * (px[o.symbol] || 0))}) · ${o.why}${cap}`);
-      } else {
-        await bx.buyUsdt(pair(o.symbol), o.usdt, id);
-        if (o.symbol !== 'BTC') bought++;
-        done.push(`🟢 Bought ${o.symbol} with ${usd(o.usdt)} · ${o.why}${cap}`);
-      }
-    } catch (e) { return { done, bought, failed: `${o.type} ${o.symbol}: ${e.message}` }; }
+// USDT redeemed from Earn that hasn't arrived. It has left Earn and isn't in the wallet, so without this it looks like a loss
+// and could trip the circuit breaker just as the core is about to buy. sure = false: Bybit couldn't say.
+async function inTransit(bx, st) {
+  let usdt = 0, sure = true; const still = [];
+  for (const r of st.redeems || []) {
+    if (Date.now() - r.at > 72 * 36e5) continue; // far past Bybit's 48 hours: forget it
+    let s; try { s = await bx.earnStatus(r.id); } catch { s = undefined; }
+    if (/^pending$/i.test(s || '')) { usdt += r.usdt; still.push(r); }
+    else if (!s) { sure = false; still.push(r); }
   }
-  return { done, bought };
+  st.redeems = still;
+  return { usdt, sure };
+}
+
+const FINAL = /^(Filled|Cancelled|PartiallyFilledCanceled|Rejected|Deactivated)$/;
+const UNSURE = new Set([10000, 10016, 170007]); // Bybit's own timeouts and server errors: the order may still have gone through
+// Sends one order and waits for Bybit to confirm what was filled. refused = Bybit said no (nothing traded).
+// unknown = no answer: the order may or may not have gone through, so the caller must not send another.
+async function sendOne(bx, symbol, id, send, wait) {
+  for (let busy = 0; ; busy++) {
+    try { await send(id); break; } catch (e) {
+      if (e.code === 10006 && busy < 3) { await wait(1000); continue; } // too many requests: not placed, try again
+      if (e.code != null && !UNSURE.has(e.code)) return { refused: e.message };
+      break; // no clear answer: look the order up
+    }
+  }
+  for (let k = 0; k < 10; k++) {
+    try { const s = await bx.order(symbol, id); if (s && FINAL.test(s.status)) return s; } catch { /* ask again */ }
+    await wait(k < 4 ? 250 : 1000);
+  }
+  return { unknown: true };
+}
+
+// One trade, start to finish: split into orders of at most o.slice, each confirmed before the next, and anything Bybit left
+// unfilled is sent again. Returns what was really traded, and what went wrong if it couldn't be completed.
+async function trade(bx, o, total, day, wait) {
+  const sell = o.type === 'sell', sym = pair(o.symbol), tidy = v => +(Math.floor(v / o.step + 1e-6) * o.step).toFixed(10);
+  const most = Math.ceil(total / o.slice) + 6;
+  let left = total, qty = 0, spent = 0, orders = 0, fails = 0, problem = null;
+  while (left >= o.least - 1e-9) {
+    if (orders + fails >= most) { problem = 'Bybit kept filling only part of the orders'; break; }
+    const amt = tidy(left - o.slice < o.least ? Math.min(left, o.slice + o.least) : o.slice); // no crumb left over for the last order
+    const r = await sendOne(bx, sym, newId(day, (sell ? 'S' : 'B') + o.symbol), id => sell ? bx.sellQty(sym, amt, id) : bx.buyUsdt(sym, amt, id), wait);
+    if (r.unknown) { problem = "Bybit didn't confirm an order. Check it on Bybit; the next run continues from what the account really holds"; break; }
+    if (r.refused || !(r.qty > 0)) { problem = r.refused || 'Bybit cancelled the order unfilled'; if (++fails >= 3) break; await wait(700); continue; } // e.g. coins still locked for a moment after their stop-loss is cancelled
+    problem = null; orders++; qty += r.qty; spent += r.usd;
+    left -= r.status === 'Filled' ? amt : Math.min(amt, sell ? r.qty : r.usd);
+  }
+  return { qty: +qty.toFixed(10), usd: spent, orders, problem };
+}
+
+// Carries out the plan: all the sells, then the buys from the USDT really free. A sell that fails never stops the other sells;
+// after a failed buy, no more buys. `restore`: picks that should have been sold but weren't, which need their stop-loss back.
+async function execute(bx, orders, px, day, { stops = {}, wait = pause } = {}) {
+  const done = [], failed = [], restore = [];
+  let free = null, bought = 0;
+  for (const o of orders) {
+    let total = o.qty;
+    if (o.type === 'buy') {
+      if (failed.some(f => f.buy)) { done.push(`⚠️ Skipped buying ${o.symbol} after the failed order`); continue; }
+      if (free == null) free = (await bx.freeBalances()).USDT || 0;
+      total = Math.min(o.usdt, Math.floor(free * 0.999 * 100) / 100);
+      if (total < o.least) { done.push(`⚠️ Skipped buying ${o.symbol}: not enough USDT free right now`); continue; }
+    } else if (o.symbol !== 'BTC') await bx.cancelStops(pair(o.symbol)).catch(() => {});
+    const r = await trade(bx, o, total, day, wait), n = r.orders > 1 ? ` in ${r.orders} orders` : '';
+    if (r.qty > 0) done.push(o.type === 'sell' ? `🔴 Sold ${r.qty} ${o.symbol} (≈${usd(r.usd || r.qty * (px[o.symbol] || 0))})${n} · ${o.why}` : `🟢 Bought ${o.symbol} with ${usd(r.usd || total)}${n} · ${o.why}`);
+    if (o.type === 'buy') { free -= r.usd || (r.qty > 0 ? total : 0); if (r.qty > 0 && o.symbol !== 'BTC') bought++; }
+    if (r.problem) {
+      failed.push({ buy: o.type === 'buy', text: `${o.type} ${o.symbol}${r.qty > 0 ? ' (only partly done)' : ''}: ${r.problem}` });
+      const old = (stops[o.symbol] || [])[0]; if (o.type === 'sell' && old) restore.push({ symbol: o.symbol, trigger: +old.triggerPrice });
+    }
+  }
+  return { done, bought, failed, restore };
 }
 
 // Stop-losses go on after the trades, sized to the coins actually held now.
-async function placeStops(bx, wanted, inst, day) {
+async function placeStops(bx, wanted, inst, day, px, wait = pause) {
   if (!wanted.length) return [];
   const bal = await bx.balances(), done = [];
   for (const w of wanted) {
-    const step = (inst[w.symbol] || {}).basePrecision > 0 ? inst[w.symbol].basePrecision : 1e-8;
+    const i = inst[w.symbol] || {}, step = i.basePrecision > 0 ? i.basePrecision : 1e-8;
     const qty = +(Math.floor((bal[w.symbol] || 0) / step + 1e-9) * step).toFixed(10);
-    if (!(qty > 0)) continue;
-    try {
-      await bx.cancelStops(pair(w.symbol)).catch(() => {});
-      await bx.stopLoss(pair(w.symbol), qty, w.trigger, `pz${day}s${w.symbol}`.slice(0, 36));
-      done.push(`🛡️ Stop-loss for ${w.symbol} at $${w.trigger}`);
-    } catch (e) { done.push(`❌ Couldn't set the ${w.symbol} stop-loss (${e.message}). Set it by hand at $${w.trigger}.`); }
+    if (!(qty > 0) || qty < (i.minQty || 0) || qty * (px[w.symbol] || 0) < (i.minAmt || 0)) continue; // nothing bought, or dust Bybit won't take
+    let err = null;
+    for (let k = 0; k < 3; k++) { // the coins can stay locked for a moment after the old stop is cancelled
+      try { await bx.cancelStops(pair(w.symbol)).catch(() => {}); await bx.stopLoss(pair(w.symbol), qty, w.trigger, newId(day, 's' + w.symbol)); err = null; break; }
+      catch (e) { err = e; await wait(700); }
+    }
+    done.push(err ? `❌ Couldn't set the ${w.symbol} stop-loss (${err.message}). Set it by hand at $${w.trigger}.` : `🛡️ Stop-loss for ${w.symbol} at $${w.trigger}`);
   }
   return done;
 }
@@ -121,7 +179,7 @@ async function placeStops(bx, wanted, inst, day) {
 const readState = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return {}; } };
 const writeState = (f, st) => { try { fs.writeFileSync(f, JSON.stringify(st), { mode: 0o600 }); } catch (e) { log("Couldn't save the state file:", e.message); } };
 
-async function main({ env = process.env, fetchFn = fetch, send, updates, now = Date.now(),
+async function main({ env = process.env, fetchFn = fetch, send, updates, now = Date.now(), wait = pause,
   scanFile = env.AT_SCAN_FILE || path.join(__dirname, '..', 'site', 'data', 'scan.json'),
   stateFile = env.AT_STATE || path.join(__dirname, 'state.json') } = {}) {
   const mode = (env.AUTOTRADE || 'off').toLowerCase();
@@ -165,23 +223,28 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
     cfg.maxBuys = Math.max(0, (cfg.maxBuys ?? DEFAULTS.maxBuys) - st.buys.n); // the limit is per day, across all of the morning's runs
     const { bal, px, inst, stops, turnover, earn } = await gather(bx, scan, cfg);
     const earnOk = earn && !earn.error ? earn : null;
-    const p = plan({ scan, bal, px, inst, stops, turnover, earn: earnOk, cfg, now });
+    const moving = await inTransit(bx, st);
+    const p = plan({ scan, bal, px, inst, stops, turnover, earn: earnOk, transit: moving.usdt, cfg, now });
     if (!p.ok) return halt(p.reason);
     // 4. circuit breaker: a sudden fall in the account's value pauses the bot until you check and send /resume
     // (the whole account, not just the capped amount the bot manages, so a loss above the cap can't hide; and coins the
     // scan doesn't cover still count, so one dropping out of the top 100 isn't mistaken for a loss)
-    const trip = tripCheck(st, p.account, cfg.maxDrop ?? DEFAULTS.maxDrop);
+    const known = moving.sure && !(earn && earn.error && cfg.earn !== false && st.hadEarn); // with money in Earn that Bybit can't report right now, the value isn't known
+    const trip = known ? tripCheck(st, p.account, cfg.maxDrop ?? DEFAULTS.maxDrop) : null;
     if (trip) { st.paused = 'circuit breaker'; return halt(trip); }
-    st.lastValue = p.account;
+    if (known) { st.lastValue = p.account; st.hadEarn = !!(earnOk && earnOk.bal > 0); }
     log(`Plan: ${p.orders.length} order(s), ${p.stops.length} stop-loss change(s), ${p.earn.length} Earn move(s).`);
-    const redeem = await moveEarn(bx, p.earn.filter(m => m.type === 'redeem'), earnOk && earnOk.product, day);
-    const ex = await execute(bx, p.orders, px, day);
-    st.buys.n += ex.bought || 0;
-    ex.done.push(...p.notes.map(n => `ℹ️ ${n}`));
-    if (ex.failed) { await send(`${tag}\n${[...redeem, ...ex.done, `❌ Order failed: ${ex.failed}`].join('\n')}`).catch(() => {}); return halt('an order failed', true); }
-    const done = [...redeem, ...ex.done, ...await placeStops(bx, p.stops, inst, day), ...await moveEarn(bx, p.earn.filter(m => m.type === 'stake'), earnOk && earnOk.product, day)];
+    const redeem = await moveEarn(bx, p.earn.filter(m => m.type === 'redeem'), earnOk && earnOk.product, day, st); save();
+    const ex = await execute(bx, p.orders, px, day, { stops, wait });
+    st.buys.n += ex.bought; save(); // saved at once, so a crash later in the run can't lose the day's count
+    // stop-losses always go on, even after a failed order: coins just bought must never be left without one
+    const done = [...redeem, ...ex.done, ...await placeStops(bx, [...p.stops, ...ex.restore], inst, day, px, wait)];
+    if (!ex.failed.length) done.push(...await moveEarn(bx, p.earn.filter(m => m.type === 'stake'), earnOk && earnOk.product, day, st));
+    done.push(...p.notes.map(n => `ℹ️ ${n}`));
+    if (ex.failed.length) { await send(`${tag}\n${[...done, ...ex.failed.map(f => `❌ Order failed: ${f.text}`)].join('\n')}\nThe bot tries again on its next run this morning. If this is the last message today, check Bybit.`).catch(() => {}); save();
+      log('Auto-trade: an order failed (details in Telegram).'); process.exitCode = 1; return { done: false, reason: 'an order failed', plan: p }; }
     if (earn && earn.error && cfg.earn !== false && !scan.market.coreUp) done.push(`⚠️ Bybit Earn not used today (${earn.error}). Check the key has Earn permission, or set AT_EARN to off.`);
-    const inEarn = earnOk ? ` · in Earn ≈ ${usd(earnOk.bal)}` : '';
+    const inEarn = earnOk ? `${moving.usdt ? ` · ${usd(moving.usdt)} on its way back from Earn` : ''} · in Earn ≈ ${usd(earnOk.bal)}` : '';
     if (done.length) await send(`${tag}\n${done.join('\n')}\nManaged value ≈ ${usd(p.value)} · core ${p.coreUp ? 'in Bitcoin' : 'in USDT'}${inEarn}\nSend /stop to pause the bot.`).catch(() => {});
     save();
     log(done.length ? `Auto-trade done: ${done.length} action(s).` : 'Auto-trade: already in line with the model.');
