@@ -50,7 +50,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     else lvl = `<div class="lvl"><span>${price(r.trigger)}</span><small>${!r.trend ? 'needs trend up' : r.rs === false ? 'lagging Bitcoin' : pct((r.trigger - r.px) / r.px) + ' to go'}</small></div>`;
     return `<tr>
       <td>${r.rank ?? '—'}</td>
-      <td class="coin l"><b>${esc(r.sym)}</b><span>${esc(r.name)}</span>${r.src === 'cmc' ? ' <span class="pill p-src" title="CoinMarketCap candles: not on Binance, so never a pick">CMC</span>' : ''}${r.bybit === false ? ' <span class="pill p-out" title="No USDT spot pair on Bybit">not on Bybit</span>' : ''}${r.top50 === false ? ' <span class="pill p-out" title="Outside the 50 most-traded coins, so never a pick">51+</span>' : ''}</td>
+      <td class="coin l"><b>${esc(r.sym)}</b><span>${esc(r.name)}</span>${r.src === 'cmc' ? ' <span class="pill p-src" title="CoinMarketCap candles: not on Binance, so never a pick">CMC</span>' : ''}${r.listed === false ? ' <span class="pill p-out" title="No USDT spot pair on Binance">not on Binance</span>' : ''}${r.top50 === false ? ' <span class="pill p-out" title="Outside the 50 most-traded coins, so never a pick">51+</span>' : ''}</td>
       <td>${price(r.px)}</td>
       <td class="l"><span class="pill ${pc}">${pl}</span>${holding && r.entryDate ? `<div class="muted" style="font-size:11px;margin-top:3px">since ${date(r.entryDate)}</div>` : ''}</td>
       <td>${lvl}</td>
@@ -97,7 +97,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     const DAYMS = 864e5, expect = Math.floor((Date.now() - 6e5) / DAYMS) * DAYMS - DAYMS, got = Date.parse((c[0] && c[0].asOf || '') + 'T00:00:00Z');
     const lag = isNaN(got) ? 0 : Math.round((expect - got) / DAYMS), sb = $('staleBanner');
     if (lag >= 1) { sb.hidden = false; sb.className = 'stale' + (lag === 1 ? ' amber' : '');
-      sb.innerHTML = `<div><b>${lag === 1 ? 'Today\'s scan hasn\'t run yet' : `Last scan is ${lag} days old`}</b>This page shows the ${date(c[0].asOf)} close. ${lag === 1 ? 'The scan runs after the 10:00 am daily close; if it fails, retries run at 11:37 am and 2:07 pm.' : `Exits on the ${lag} missed days may not be shown, so check any coins you hold on Bybit and keep your safety stop-losses in place.`}</div>`; }
+      sb.innerHTML = `<div><b>${lag === 1 ? 'Today\'s scan hasn\'t run yet' : `Last scan is ${lag} days old`}</b>This page shows the ${date(c[0].asOf)} close. ${lag === 1 ? 'The scan runs after the 10:00 am daily close; if it fails, retries run at 11:37 am and 2:07 pm.' : `Exits on the ${lag} missed days may not be shown, so check any coins you hold on Binance and keep your safety stop-losses in place.`}</div>`; }
     else sb.hidden = true;
     const tn = scan.failed || [];
     const offBn = tn.filter(f => f.why === 'not on Binance'), tooNewL = tn.filter(f => f.why !== 'not on Binance');
@@ -137,9 +137,9 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     const rest = acct * (1 - used);
     const inBtc = mode === 'full' && coreUp;
     $('core').className = 'core' + (inBtc ? '' : ' cash');
-    $('core').innerHTML = `<span class="t">${inBtc ? 'Bitcoin: HOLD' : 'Cash: Bybit Earn'}</span>
+    $('core').innerHTML = `<span class="t">${inBtc ? 'Bitcoin: HOLD' : 'Cash: Binance Earn'}</span>
       <span class="d">${inBtc ? `Money not in picks sits in Bitcoin while it stays above its 150-day average${line ? ` (${price(line)})` : ''}. Sell it to cash on a daily close below. When a new pick fires, pay for it by selling that much Bitcoin.`
-        : mode === 'low' ? 'Lower-risk mode: money not in picks sits as USDT in Bybit Earn (Flexible Savings) earning interest. Redeem what you need when a pick fires.' : `Bitcoin is below its 150-day average, so money not in picks sits as USDT in Bybit Earn (Flexible Savings) earning interest until Bitcoin closes back above ${line ? price(line) : 'it'}. Redeem what you need when a pick fires.`}</span>
+        : mode === 'low' ? 'Lower-risk mode: money not in picks sits as USDT in Binance Simple Earn (Flexible) earning interest. Redeem what you need when a pick fires.' : `Bitcoin is below its 150-day average, so money not in picks sits as USDT in Binance Simple Earn (Flexible) earning interest until Bitcoin closes back above ${line ? price(line) : 'it'}. Redeem what you need when a pick fires.`}</span>
       <span class="v">${usd(rest)}<small>${Math.round((1 - used) * 100)}% of account · ${openT.length ? `your ${openT.length} open trade${openT.length === 1 ? '' : 's'} hold ${usd(acct * used)}` : coreMode ? 'the whole account follows the plan' : `today's picks use ${usd(acct * used)}`}</small></span>`;
   }
   // v35: Bitcoin cycle clock. Context only: where Bitcoin is in its ~4-year halving cycle and where past tops and
@@ -260,7 +260,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
         <div class="levels">
           <div><span>${pend ? 'Buy above' : 'Entry'}</span><b>${price(k.entry)}</b></div>
           <div><span>Exit stop (daily close)</span><b class="neg">${price(k.stop)}</b><em class="neg">${pct(-k.risk)}<span class="riskchip grade g${gRisk(k.risk)}">${['', 'tight', 'normal', 'wide', 'very wide'][gRisk(k.risk)]}</span></em></div>
-          <div><span>Bybit safety stop</span><b>${safety != null ? price(safety) : '—'}</b>${safety != null ? `<em class="muted">${pct(safety / k.entry - 1, 0)}</em>` : ''}</div>
+          <div><span>Binance safety stop</span><b>${safety != null ? price(safety) : '—'}</b>${safety != null ? `<em class="muted">${pct(safety / k.entry - 1, 0)}</em>` : ''}</div>
           <div><span>vs Bitcoin</span><b class="${cls(k.rsVs)}">${k.rsVs != null ? pct(k.rsVs, 0) : '—'}</b><em class="muted">vs its 50-day avg</em></div>
         </div>
         ${milestones(k, pr, o)}
@@ -271,7 +271,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
           </tbody></table>
           <span class="fine">${pr.n ? `<b>Similar:</b> ${VOL[k.vol] || 'similar daily swing'}.` : 'Past signals across all coins scanned.'}</span>
         </details>
-        ${pend ? '' : `<div class="safety"><b>Exit:</b> sell if a daily close (10 am Brisbane) is below ${price(k.stop)}; the stop rises as the price does. <b>On Bybit:</b> set a stop-loss at ${safety != null ? price(safety) : 'the safety price'} as a safety net.</div>`}
+        ${pend ? '' : `<div class="safety"><b>Exit:</b> sell if a daily close (10 am Brisbane) is below ${price(k.stop)}; the stop rises as the price does. <b>On Binance:</b> set a stop-loss at ${safety != null ? price(safety) : 'the safety price'} as a safety net.</div>`}
         ${alloc(k, i, FR[i])}
         ${pend ? '' : `<button type="button" class="btn sm track" data-sym="${esc(k.sym)}" data-px="${k.entry}" data-amt="${Math.round(acct * (FR[i] || 0))}">I bought this · track it</button>`}
       </article>`;
@@ -280,7 +280,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
 
 
   // ---------- My trades ----------
-  const FEE = 0.001; // Bybit spot fee per side
+  const FEE = 0.001; // Binance spot fee per side
   const qtyOf = t => t.qty > 0 ? t.qty : t.cost * (1 - FEE) / t.entryPx; // exact coins if entered, else estimated after the buy fee
   let trades = [], tradesRef = null, mtReady = false, closing = null, confirmDel = null;
   const coinOf = sym => (scan && scan.coins || []).find(c => c.sym === sym) || (scan && scan.followed || []).find(c => c.sym === sym); // followed: open positions outside the scan's list
@@ -292,18 +292,18 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     const c = coinOf(t.sym);
     if (!c) return { g: 0, label: 'CHECK', line: `${esc(t.sym)} is not in the latest scan, so Pay Zone has no stop for it. Use your own stop.` };
     const px = c.px, pl = px / t.entryPx - 1;
-    if (c.status === 'sell') return { g: 4, label: 'SELL', line: `Sell on Bybit. Pay Zone's exit stop was hit on the ${date(c.asOf)} close.`, px, pl };
+    if (c.status === 'sell') return { g: 4, label: 'SELL', line: `Sell on Binance. Pay Zone's exit stop was hit on the ${date(c.asOf)} close.`, px, pl };
     if (c.status === 'out') {
-      if (c.lastExit && c.lastExit >= t.entryDate) return { g: 4, label: 'SELL', line: `Sell on Bybit. Pay Zone exited ${esc(t.sym)} on the ${date(c.lastExit)} close${c.lastExitRet != null ? ` (its trade: ${pct(c.lastExitRet)})` : ''}.`, px, pl };
+      if (c.lastExit && c.lastExit >= t.entryDate) return { g: 4, label: 'SELL', line: `Sell on Binance. Pay Zone exited ${esc(t.sym)} on the ${date(c.lastExit)} close${c.lastExitRet != null ? ` (its trade: ${pct(c.lastExitRet)})` : ''}.`, px, pl };
       const pk = (scan.picks || []).find(k => k.sym === t.sym && k.type === 'pending');
       if (pk) return { g: 3, label: 'WAITING', line: `Bought before the signal. It fires on a daily close above ${price(pk.entry)}. Keep your own stop near ${price(pk.safety ?? pk.stop)}.`, px, pl, stop: pk.stop, own: true };
       return { g: 3, label: 'WAITING', line: `Pay Zone hasn't bought ${esc(t.sym)}${c.trigger ? `; its buy trigger is a daily close above ${price(c.trigger)}` : ''}. Manage it with your own stop.`, px, pl };
     }
     const stop = c.stop, safe = safetyOf(c), dist = stop ? (px - stop) / px : null, lock = c.tight ? ' Parabolic lock is on.' : '';
     const needSet = safe && !(t.myStop > 0), needRaise = safe && t.myStop > 0 && safe > t.myStop * 1.005;
-    if (dist != null && dist < 0.05) return { g: 3, label: 'NEAR STOP', line: `Only ${pct(dist, 1).replace('+', '')} above the exit stop of ${price(stop)}. If the next daily close is below it, sell.${needSet || needRaise ? ` Bybit safety stop: ${price(safe)}.` : ''}${lock}`, px, pl, stop, safe, dist, setBtn: needSet || needRaise };
-    if (needSet) return { g: 3, label: 'SET STOP', line: `Set your Bybit stop-loss (safety net) at ${price(safe)}.${lock}`, px, pl, stop, safe, dist, setBtn: true };
-    if (needRaise) return { g: 3, label: 'RAISE STOP', line: `Raise your Bybit stop-loss from ${price(t.myStop)} to ${price(safe)}.${lock}`, px, pl, stop, safe, dist, setBtn: true };
+    if (dist != null && dist < 0.05) return { g: 3, label: 'NEAR STOP', line: `Only ${pct(dist, 1).replace('+', '')} above the exit stop of ${price(stop)}. If the next daily close is below it, sell.${needSet || needRaise ? ` Binance safety stop: ${price(safe)}.` : ''}${lock}`, px, pl, stop, safe, dist, setBtn: needSet || needRaise };
+    if (needSet) return { g: 3, label: 'SET STOP', line: `Set your Binance stop-loss (safety net) at ${price(safe)}.${lock}`, px, pl, stop, safe, dist, setBtn: true };
+    if (needRaise) return { g: 3, label: 'RAISE STOP', line: `Raise your Binance stop-loss from ${price(t.myStop)} to ${price(safe)}.${lock}`, px, pl, stop, safe, dist, setBtn: true };
     return { g: 1, label: 'HOLD', line: '', px, pl, stop, safe, dist };
   }
   const cushionG = d => d == null ? 0 : d >= 0.15 ? 1 : d >= 0.08 ? 2 : d >= 0.05 ? 3 : 4;
@@ -337,13 +337,13 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
         <div class="c"><small>Profit / loss</small><b class="big2 ${r == null ? '' : 'g' + gPL(r)}">${r == null ? '—' : pct(r)}</b><small class="${r == null ? '' : 'g' + gPL(r)}">${cur == null ? '' : (cur - t.cost >= 0 ? '+' : '−') + usd(Math.abs(cur - t.cost))}</small></div>
         <div class="c"><small>${st.own ? 'Your stop' : 'Exit stop'}</small><b>${st.stop ? price(st.stop) : '—'}</b>${st.dist != null ? `<span class="cush" title="Room above the stop"><i class="k${cg}" style="width:${Math.max(4, Math.min(100, st.dist / 0.25 * 100)).toFixed(0)}%"></i></span><small class="g${cg}">${pct(st.dist, 0).replace('+', '')} room</small>` : ''}</div>
         <div class="c"><small>If stopped</small><b class="${atStop == null ? '' : atStop >= 0 ? 'g1' : 'g4'}">${atStop == null ? '—' : (atStop >= 0 ? '+' : '−') + usd(Math.abs(atStop))}</b>${atStop == null ? '' : atStop >= 0 ? '<small class="g1">no risk left</small>' : (() => { const ra = -atStop / (acct || 1), g = ra <= riskP / 100 * 1.1 ? 1 : ra <= riskP / 100 * 1.5 ? 3 : 4; return `<small class="g${g}" title="Your rule: ${riskP}% of the account per trade">${(ra * 100).toFixed(1)}% of account${g === 4 ? ' · too big' : g === 3 ? ' · a bit big' : ''}</small>`; })()}</div>
-        <div class="acts">${/^[A-Z0-9]{1,15}$/.test(t.sym) && (coinOf(t.sym) || {}).bybit !== false ? `<a class="btn sm" href="https://www.bybit.com/en/trade/spot/${encodeURIComponent(t.sym)}/USDT" target="_blank" rel="noopener" title="Live price on Bybit">Bybit ↗</a>` : ''}<button type="button" class="btn sm" data-act="close" data-id="${t.id}">Close</button></div>
+        <div class="acts">${/^[A-Z0-9]{1,15}$/.test(t.sym) && (coinOf(t.sym) || {}).listed !== false ? `<a class="btn sm" href="https://www.binance.com/en/trade/${encodeURIComponent(t.sym)}_USDT" target="_blank" rel="noopener" title="Live price on Binance">Binance ↗</a>` : ''}<button type="button" class="btn sm" data-act="close" data-id="${t.id}">Close</button></div>
         ${st.line ? `<div class="todo g${st.g || 3}">${st.line}${st.setBtn ? ` <button type="button" class="btn sm" data-act="stopset" data-id="${t.id}" data-stop="${st.safe}">Done, stop-loss set at ${price(st.safe)}</button>` : ''}</div>` : ''}
         ${closer}
       </div>`;
     });
     if (scan) renderCore(scan.market, scan.picks);
-    $('mtOpen').innerHTML = rows.length ? rows.join('') : '<div class="empty">No open trades yet. When you buy a pick on Bybit, tap “I bought this · track it” on its card, or fill in the form below. Each trade is then checked against every daily scan.</div>';
+    $('mtOpen').innerHTML = rows.length ? rows.join('') : '<div class="empty">No open trades yet. When you buy a pick on Binance, tap “I bought this · track it” on its card, or fill in the form below. Each trade is then checked against every daily scan.</div>';
     const openPL = value - spent;
     const netOut = t => qtyOf(t) * t.exitPx * (1 - FEE);
     const realised = closed.reduce((s, t) => s + netOut(t) - t.cost, 0);
@@ -403,7 +403,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     $('picks').addEventListener('click', e => {
       const b = e.target.closest('.track'); if (!b) return;
       $('mtSym').value = b.dataset.sym; $('mtPx').value = b.dataset.px; $('mtAmt').value = b.dataset.amt > 0 ? b.dataset.amt : ''; $('mtDate').value = todayISO();
-      $('mtMsg').textContent = 'Check the price and amount match what you actually paid on Bybit, then tap Add trade.';
+      $('mtMsg').textContent = 'Check the price and amount match what you actually paid on Binance, then tap Add trade.';
       $('mtForm').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('mtPx').focus();
     });
   }
@@ -427,11 +427,11 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     const ord = (B.orders || []).length ? `<ul>${B.orders.map(o => `<li>${esc(o.order)} · ${Math.round((o.share || 0) * 100)}% of the account${o.stop ? ` · then a stop-loss at ${price(o.stop)}` : ''}</li>`).join('')}</ul>` : '<span class="fine">No orders: it would do nothing at tomorrow\'s open.</span>';
     const fills = (B.fills || []).slice(-8).reverse();
     el.hidden = false;
-    el.innerHTML = `<div class="hd"><b>🤖 Bot dry run</b><span>Paper only: no real orders. Starts with ${usd(B.start || 1000)} on 1 Oct and trades by the Bybit bot's rules and settings: ${Math.round((B.risk || 0.01) * 100)}% risk per pick, at most 3 buys a day, fills at the next open, the 5% core band, the Bybit safety stop-loss, and interest only on the USDT in Earn.</span></div>
+    el.innerHTML = `<div class="hd"><b>🤖 Bot dry run</b><span>Paper only: no real orders. Starts with ${usd(B.start || 1000)} on 1 Oct and trades by the Binance bot's rules and settings: ${Math.round((B.risk || 0.01) * 100)}% risk per pick, at most 3 buys a day, fills at the next open, the 5% core band, and the Binance safety stop-loss. Waiting USDT earns no interest.</span></div>
       <div class="row"><div><small>Dry-run account</small><b class="g${g}">${usd(last(B.eq))}</b><span class="fine">model at bot settings ${usd(last(ref))} (${pct(gap, 1)})</span></div>
         <div><small>Orders filled</small><b>${(B.fills || []).length}</b><span class="fine">last 30 kept</span></div>
         <div><small>Avg slippage</small><b>${B.avgSlip == null ? '—' : (B.avgSlip * 100).toFixed(2) + '%'}</b><span class="fine">open vs signal close</span></div></div>
-      ${B.cash ? `<span class="fine">Where the money sits: ${usd(B.cash.btc)} Bitcoin core · ${usd(B.cash.earn)} USDT in Bybit Earn · ${usd(B.cash.usdt)} USDT ready${(B.open || []).length ? ` · ${B.open.length} pick${B.open.length === 1 ? '' : 's'}` : ''}</span>` : ''}
+      ${B.cash ? `<span class="fine">Where the money sits: ${usd(B.cash.btc)} Bitcoin core · ${usd(B.cash.usdt + (B.cash.earn || 0))} USDT ready${(B.open || []).length ? ` · ${B.open.length} pick${B.open.length === 1 ? '' : 's'}` : ''}</span>` : ''}
       <div><b style="font-size:14px">At tomorrow's open it would:</b>${ord}</div>
       ${fills.length ? `<div class="tbl"><table><thead><tr><th class="l nosort">Recent fills</th><th class="nosort">Date</th><th class="nosort">Signal price</th><th class="nosort">Filled</th><th class="nosort">Slippage</th></tr></thead><tbody>${fills.map(f => `<tr><td class="l">${esc(f.order)}</td><td>${date(f.date)}</td><td>${price(f.ref)}</td><td>${price(f.fill)}</td><td class="${Math.abs(f.slip || 0) <= 0.005 ? 'g1' : Math.abs(f.slip || 0) <= 0.02 ? 'g3' : 'g4'}">${pct(f.slip, 2)}</td></tr>`).join('')}</tbody></table></div>` : ''}
       <span class="fine">Green = the dry run keeps within 1% of the model at the bot's settings. After 2–3 months this shows whether a bot trading for real would match the results, before any money is automated.</span>`;
@@ -574,7 +574,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     msg(`${ok ? 'Copied' : 'Copy the text below'} (${open.length} open trade${open.length === 1 ? '' : 's'}). On GitHub: Settings → Secrets and variables → Actions → MY_TRADES → update, paste, save. Do it after each buy, sell or stop change.`);
   });
   status();
-  // closed trades as a spreadsheet for tax records (amounts in US dollars / USDT, after Bybit's 0.1% fee each way)
+  // closed trades as a spreadsheet for tax records (amounts in US dollars / USDT, after Binance's 0.1% fee each way)
   $('bkCsv').addEventListener('click', () => {
     const FEE = 0.001, q = v => { const x = String(v ?? ''); return /[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
     const rows = Object.values(T.load()).filter(t => t.status === 'closed' && t.exitPx > 0).sort((a, b) => a.exitDate < b.exitDate ? -1 : 1).map(t => {
@@ -634,9 +634,9 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
       <tr><td class="l muted">Bitcoin core only</td><td colspan="${g.entry.length}" class="muted">${usd(g.core.s2019)} / ${usd(g.core.s2022)}</td></tr></tbody></table></div>`;
     const sizing = `<div class="tbl"><table><thead><tr><th class="l nosort">Risk per trade · max picks</th><th class="nosort">From 2019</th><th class="nosort">Worst fall</th><th class="nosort">From 2022</th><th class="nosort">Worst fall</th></tr></thead><tbody>
       ${r.sizing.map(x => `<tr class="${x.v11 ? 'hl' : ''}"><td class="l">${(x.risk * 100).toFixed(1)}% · ${x.maxPicks} picks${x.v11 ? ' (v1.3)' : ''}</td><td>${usd(x.s2019)}</td><td class="${hDD(x.dd2019)}">${pc(x.dd2019)}</td><td>${usd(x.s2022)}</td><td class="${hDD(x.dd2022)}">${pc(x.dd2022)}</td></tr>`).join('')}</tbody></table></div>`;
-    // the bot dry run over history: the exact Bybit bot rules (engine/botsim.js) from four start dates
+    // the bot dry run over history: the exact Binance bot rules (engine/botsim.js) from four start dates
     const bh = r.botHist || [], vsCore = x => { const q = x.bot.final / x.core.final; return q >= 1.1 ? 'h1' : q >= 1 ? 'h2' : q >= 0.9 ? 'h3' : 'h4'; };
-    const botBlock = bh.length ? `<h3 style="font-family:var(--display);font-size:17px;margin:6px 0 0">Bot dry run since 2018 <span class="fine">the Bybit bot's exact rules, colour vs Bitcoin core only</span></h3>
+    const botBlock = bh.length ? `<h3 style="font-family:var(--display);font-size:17px;margin:6px 0 0">Bot dry run since 2018 <span class="fine">the Binance bot's exact rules, colour vs Bitcoin core only</span></h3>
       <div class="tbl"><table><thead><tr><th class="l nosort">${usd(bh[0].start || 1000)} from</th><th class="nosort">Bot</th><th class="nosort">Worst fall</th><th class="nosort">Bitcoin core only</th><th class="nosort">Worst fall</th><th class="nosort">Bitcoin</th><th class="nosort">Worst fall</th><th class="nosort">Picks · won · safety stops</th></tr></thead><tbody>
       ${bh.map(x => `<tr><td class="l">${esc(x.label)}</td><td class="${vsCore(x)}"><b>${usd(x.bot.final)}</b></td><td class="${hDD(x.bot.dd)}">${pc(x.bot.dd)}</td><td>${usd(x.core.final)}</td><td class="${hDD(x.core.dd)}">${pc(x.core.dd)}</td><td>${usd(x.btc.final)}</td><td class="${hDD(x.btc.dd)}">${pc(x.btc.dd)}</td><td>${x.bot.trades ? `${x.bot.trades} · ${Math.round(x.bot.win * 100)}% won · ${x.bot.safety}` : '—'}</td></tr>`).join('')}</tbody></table></div>
       ${chart({ v11: bh[0].botCurve, core: bh[0].coreCurve, btc: bh[0].btcCurve }, `${usd(bh[0].start || 1000)} from Feb 2018, log scale`, 'Bot dry run')}
@@ -648,7 +648,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
       ${(r.botSizes || []).length ? `<div class="tbl"><table><thead><tr><th class="l nosort">Account size</th><th class="nosort">Bot now</th><th class="nosort">Worst fall</th><th class="nosort">Old bot ($5,000 a day)</th><th class="nosort">Worst fall</th><th class="nosort">Model</th></tr></thead><tbody>
       ${r.botSizes.map(x => `<tr><td class="l">${usd(x.start)} from ${esc(x.label)}</td><td class="${x.now.final >= x.old.final ? 'h1' : 'h3'}"><b>${usd(x.now.final)}</b></td><td class="${hDD(x.now.dd)}">${pc(x.now.dd)}</td><td>${usd(x.old.final)}</td><td class="${hDD(x.old.dd)}">${pc(x.old.dd)}</td><td>${usd(x.model.final)}</td></tr>`).join('')}</tbody></table></div>
       <p class="fine">Until 28 Dec 2026 the bot traded at most $5,000 of each coin a day, sells included, so a large account needed weeks to get out of Bitcoin. It now completes every trade the same morning.</p>` : ''}
-      <p class="fine">Fills at the next open, 1% risk per pick, at most 3 buys a day, the 5% price check, large trades split into orders of about $5,000, the 5% core band, Earn stages and the Bybit safety stop-loss, as the bot trades. Binance prices and Binance's coin list (delisted coins included); Bybit's trading volume (picks need $2m a day, and are at most 1% of it) is estimated from Binance's. Bybit's own prices and the price impact of large orders are not modelled.</p>` : '';
+      <p class="fine">Fills at the next open, 1% risk per pick, at most 3 buys a day, the 5% price check, large trades split into orders of about $5,000, the 5% core band and the Binance safety stop-loss, as the bot trades. Binance's own prices, trading volume (picks need $2m a day, and are at most 1% of it) and coin list, delisted coins included. Waiting USDT earns no interest. The price impact of large orders is not modelled.</p>` : '';
     $('rbBody').innerHTML = `${r.fake ? '<div class="rb-warn"><b>Test run on made-up prices.</b> Run the stress test on GitHub for real results.</div>' : ''}${r.warn ? `<div class="rb-warn">${r.warn}</div>` : ''}
       <p class="fine">Run ${dt(r.ranAt)} on ${r.coins} Binance coins, ${r.delisted} of them later delisted (counted as losses), data to ${dt(r.to + 'T00:00:00Z')}. Rebuilt from scratch, so small differences from the October table are normal.</p>
       ${tiles}${chart(r.curve || {})}

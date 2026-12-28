@@ -22,7 +22,7 @@
           <path d="M19 27 L27 27 L23 33 Z" fill="var(--on-brand)"></path>
         </svg>
         <div class="title">
-          <span class="label">Crypto trend scanner · daily scan · Bybit spot</span>
+          <span class="label">Crypto trend scanner · daily scan · Binance spot</span>
           <h1>Pay <em>Zone</em></h1>
         </div>
       </div>
@@ -60,7 +60,7 @@
       <h2 class="sec">My trades</h2>
       <span class="fine" id="mtAsOf">Prices are the last daily close from the scan</span>
     </div>
-    <div class="nudge" id="mtNudge" hidden><b>Log every Pay Zone trade you make.</b> Your real results, with Bybit's fees, your actual fill prices and any days you missed, are the most honest record of the system, and the first thing testers will ask for. Tap “I bought this · track it” on a pick card, or use the form below.</div>
+    <div class="nudge" id="mtNudge" hidden><b>Log every Pay Zone trade you make.</b> Your real results, with Binance's fees, your actual fill prices and any days you missed, are the most honest record of the system, and the first thing testers will ask for. Tap “I bought this · track it” on a pick card, or use the form below.</div>
     <div class="mt-tiles" id="mtTiles"></div>
     <div class="mt-list" id="mtOpen"><div class="empty">Loading your trades…</div></div>
     <form class="mt-form" id="mtForm" autocomplete="off">
@@ -70,8 +70,8 @@
       <label class="fld" for="mtDate">Date bought<input id="mtDate" type="date" required></label>
       <label class="fld" for="mtPx">Buy price ($)<input id="mtPx" type="number" step="any" min="0" required></label>
       <label class="fld" for="mtAmt">Amount spent ($)<input id="mtAmt" type="number" step="any" min="0" required></label>
-      <label class="fld" for="mtQty">Coins received (optional)<input id="mtQty" type="number" step="any" min="0" placeholder="from Bybit"></label>
-      <label class="fld" for="mtNote">Note (optional)<input id="mtNote" class="wide" maxlength="120" placeholder="e.g. Bybit, stop set at 11.65"></label>
+      <label class="fld" for="mtQty">Coins received (optional)<input id="mtQty" type="number" step="any" min="0" placeholder="from Binance"></label>
+      <label class="fld" for="mtNote">Note (optional)<input id="mtNote" class="wide" maxlength="120" placeholder="e.g. Binance, stop set at 11.65"></label>
       <button class="btn pri" type="submit" id="mtAdd">Add trade</button>
       <span class="mt-msg" id="mtMsg"></span>
     </form>
@@ -86,7 +86,7 @@
       <button type="button" class="btn sm" id="bkTg">Copy for Telegram alerts</button>
       <span class="mt-msg" id="bkMsg"></span>
     </div>
-    <p class="note"><b>Actions, most urgent first:</b> <b class="g4">SELL</b> Pay Zone has exited, so sell on Bybit. <b class="g3">NEAR STOP</b> the price is within 5% of the exit stop: if the next 10 am daily close is below it, sell. <b class="g3">SET / RAISE STOP</b> set your Bybit stop-loss to the safety price shown, then tap Done. <b class="g3">WAITING</b> you bought before Pay Zone's buy signal. <b class="g1">HOLD</b> nothing to do. <b>Stop</b> is the exit level, checked on the daily close; the Bybit stop-loss sits lower as a safety net so a quick dip during the day doesn't sell you early. <b>If stopped</b> is your result at the exit stop after Bybit's 0.1% fees, shown as a share of your account: green within your risk rule, amber a bit over, red too big. Your trades are saved in this browser on this device only (not shared with other devices or anyone else).</p>
+    <p class="note"><b>Actions, most urgent first:</b> <b class="g4">SELL</b> Pay Zone has exited, so sell on Binance. <b class="g3">NEAR STOP</b> the price is within 5% of the exit stop: if the next 10 am daily close is below it, sell. <b class="g3">SET / RAISE STOP</b> set your Binance stop-loss to the safety price shown, then tap Done. <b class="g3">WAITING</b> you bought before Pay Zone's buy signal. <b class="g1">HOLD</b> nothing to do. <b>Stop</b> is the exit level, checked on the daily close; the Binance stop-loss sits lower as a safety net so a quick dip during the day doesn't sell you early. <b>If stopped</b> is your result at the exit stop after Binance's 0.1% fees, shown as a share of your account: green within your risk rule, amber a bit over, red too big. Your trades are saved in this browser on this device only (not shared with other devices or anyone else).</p>
   </section>
 
   <section style="display:flex;flex-direction:column;gap:12px" id="picksSec">
@@ -105,7 +105,7 @@
     </div>
     <div class="key"><b>Colour key</b><span class="sw"><i></i>Strong</span><span class="sw"><i></i>Good</span><span class="sw"><i></i>Fair</span><span class="sw"><i></i>Weak</span><span class="fine">Applied to win rate, average trade, stop width, profit/loss and room to the stop.</span></div>
     <div class="picks" id="picks"><div class="empty">Loading…</div></div>
-    <div class="expect"><b>What to expect.</b> The plan is the Bitcoin core: Bitcoin while it closes above its 150-day average, USDT in Bybit Earn below it. It beat buy-and-hold in every period tested, with about a third of the worst fall. The coin picks are optional: they win about 4 trades in 10 and depend on a few big winners, which mostly came in altcoin booms like 2020–21. If you take them, keep them small and stick to the stops.</div>
+    <div class="expect"><b>What to expect.</b> The plan is the Bitcoin core: Bitcoin while it closes above its 150-day average, USDT in Binance Earn below it. It beat buy-and-hold in every period tested, with about a third of the worst fall. The coin picks are optional: they win about 4 trades in 10 and depend on a few big winners, which mostly came in altcoin booms like 2020–21. If you take them, keep them small and stick to the stops.</div>
     <p class="note"><b>Score</b> ranks today's setups against each other (60% 90-day momentum, 20% trend strength, 20% closeness to entry). It sets the order and which picks get funded first; it is not a win chance. <b>Similar coins</b> is how past signals on coins with a similar daily swing worked out; <b>All</b> pools every past signal. These are past averages, not predictions. <b>Price milestones</b> are 1, 2 and 3 times the trade's risk above the entry, with how often past trades on similar coins got there. They are a guide, not sell orders: the trailing stop decides the exit and follows about 1R behind the best close, so each milestone reached locks in more profit. Selling at targets instead cut returns by 20–45% in testing, because a few big winners pay for all the small losses.</p>
   </section>
 
@@ -127,14 +127,14 @@
     <h2 class="sec">How it works <span class="v11">Rules v1.3 · 26 Dec 2026</span></h2>
     <ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;color:var(--ink-2);font-size:14px;max-width:80ch">
       <li><b>The plan (since 8 Dec 2026):</b> the Bitcoin core below. Coin picks are optional at 1% risk, because the stress test found they made less than the core alone since 2022.</li>
-      <li><b>Bitcoin core:</b> money not in picks sits in Bitcoin while it closes above its 150-day average, and as USDT in Bybit Earn below it. This is the base of the system.</li>
+      <li><b>Bitcoin core:</b> money not in picks sits in Bitcoin while it closes above its 150-day average, and as USDT in Binance Earn below it. This is the base of the system.</li>
       <li><b>Bitcoin filter:</b> no new picks while Bitcoin is below its 200-day average. Coins you hold keep following their stops.</li>
       <li><b>Breadth filter:</b> no new picks unless at least 40% of the 50 most-traded coins close above their own 200-day average. In tests it skipped about 30 weak picks and cut the worst fall since 2022 from 38% to 32%.</li>
-      <li><b>Which coins:</b> the 50 most-traded coins (30-day volume) that you can buy on Bybit spot, and only coins beating Bitcoin (their price in Bitcoin is above its 50-day average).</li>
+      <li><b>Which coins:</b> the 50 most-traded coins (30-day volume) that you can buy on Binance spot, and only coins beating Bitcoin (their price in Bitcoin is above its 50-day average).</li>
       <li><b>Buy:</b> a daily close above the 200-day average and above the highest price of the previous 55 days.</li>
       <li><b>Size:</b> up to 8 picks, each sized so hitting its stop loses 1.5% of the account, times 1.5 for the strongest 20% of coins by momentum and 0.5 for the weakest half (max 40% in one coin), funded in rank order.</li>
       <li><b>Sell:</b> when a daily close (10:00 am Brisbane) drops below the trailing stop: the best close since buying minus 3.5 × ATR (average daily range), tightened to 2 × ATR after a 100% rise in 15 days.</li>
-      <li><b>On Bybit:</b> set a stop-loss at the safety price shown (2 × ATR below the exit stop). It's a safety net for crashes; the normal exit is the daily close. A stop-loss right at the exit level gets triggered by quick dips during the day and cut results by about a fifth in testing.</li>
+      <li><b>On Binance:</b> set a stop-loss at the safety price shown (2 × ATR below the exit stop). It's a safety net for crashes; the normal exit is the daily close. A stop-loss right at the exit level gets triggered by quick dips during the day and cut results by about a fifth in testing.</li>
     </ul>
     <p class="note">Left out: stablecoins, wrapped and staked coins, gold tokens, and coins with less than about 7 months of history. <span id="toonew"></span></p>
   </section>
