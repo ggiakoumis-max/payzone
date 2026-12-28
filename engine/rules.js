@@ -74,11 +74,12 @@ function walk(d, ind, P = RULES, useRS = true) {
       pos.peak = Math.max(pos.peak, C[i]);
       if (P.paraX && i >= 15 && C[i] / C[i - 15] >= 1 + P.paraX) pos.m = P.paraM;
       pos.stop = Math.max(pos.stop, pos.peak - pos.m * ind.atr[i]);
+      trades[trades.length - 1].sp.push(pos.stop); // the stop after each close (the bot dry run places its Bybit safety stop from it)
       if (C[i] < pos.stop) { const t = trades[trades.length - 1]; t.xi = i; t.exit = C[i]; t.peak = pos.peak; pos = null; }
     } else if (C[i] > ind.sma[i] && C[i] > hh && (!useRS || ind.rsOk[i])) {
       const stop = C[i] - P.atrM * ind.atr[i];
       pos = { ei: i, entry: C[i], peak: C[i], stop, m: P.atrM };
-      trades.push({ ei: i, xi: null, entry: C[i], risk: (C[i] - stop) / C[i], peak: C[i], exit: null });
+      trades.push({ ei: i, xi: null, entry: C[i], risk: (C[i] - stop) / C[i], peak: C[i], exit: null, sp: [stop] });
     }
   }
   if (pos) trades[trades.length - 1].peak = pos.peak;
