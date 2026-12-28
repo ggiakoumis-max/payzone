@@ -9,6 +9,7 @@ const { execFileSync } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const { RULES, indicators, walk } = require('../engine/rules');
 const { scan } = require('../engine/scan');
+const { DEFAULTS: BOT } = require('../autotrade/plan');
 const { fakeMarket, scanInputs, DAY } = require('./fake');
 const { buildAlert, tradeLines } = require('../scan/alert');
 const { main } = require('../scan/run');
@@ -84,8 +85,30 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(result.failed.length > 0 && [...why].every(w => ['not on Binance', 'different coin on Binance', 'less than 220 days of history'].includes(w)), 'unexpected reasons: ' + [...why]);
   });
   await test('scan: same results as the reference', () => {
-    const r = JSON.parse(JSON.stringify(result)); delete r.ranAt; if (r.live) delete r.live.bot; if (r.market) delete r.market.earn;
+    const r = JSON.parse(JSON.stringify(result)); delete r.ranAt; if (r.live) { delete r.live.bot; delete r.live.botModel; } if (r.market) delete r.market.earn; // the bot dry run has its own test below
     same('scan', r);
+  });
+  await test('bot dry run: with no picks it matches the model at the bot settings, and earns interest only on the cash in Earn', () => {
+    const L = result.live, B = L.bot;
+    ok(B && !B.error && B.eq.length === L.eq.length, 'no dry run');
+    ok(B.risk === BOT.risk, 'dry run is not at the bot risk');
+    ok(Math.abs(B.eq.at(-1) / L.botModel.at(-1) - 1) < 0.001, `dry run ${B.eq.at(-1)} vs model at bot settings ${L.botModel.at(-1)}`); // within 0.1%: the bot moves cash only when 5% off target
+    ok(B.cash && B.cash.usdt + B.cash.earn + B.cash.btc > 0, 'dry run should report where its cash sits');
+    ok(L.botModel.at(-1) < L.eq.at(-1), 'part of the cash should be out of Earn, so less interest than the plan model');
+  });
+  await test('bot dry run: follows the bot protocol in a rising market (3 buys a day, 5% price check, Bybit safety stop)', async () => {
+    const LIVE0 = Date.UTC(2026, 9, 1) / DAY, G1 = LIVE0 - 260, m = fakeMarket({ last: Date.UTC(2026, 11, 20) / DAY });
+    m.forEach((c, n) => { if (!c.live) return; const k = c.sym === 'BTC' ? 0.003 : 0.004, extra = n % 5 === 1 ? 0.012 : 0; // a broad rise, every 5th coin breaking out
+      c.d.t.forEach((g, i) => { if (g < G1) return; let f = Math.exp(k * (g - G1)); if (g >= LIVE0 + 3) f *= Math.exp(extra * (g - LIVE0 - 3)); c.d.c[i] *= f; c.d.h[i] *= f; c.d.l[i] *= f; }); });
+    const B = (await scan(100, Object.assign({}, scanInputs(m), { pause: 0 }))).live.bot, f = B.fills;
+    const buys = f.filter(x => /^Buy (?!BTC)/.test(x.order)), per = {};
+    buys.forEach(x => per[x.date] = (per[x.date] || 0) + 1);
+    ok(buys.length >= 5, 'expected the dry run to buy picks: ' + buys.length);
+    ok(Object.values(per).every(n => n <= BOT.maxBuys), 'more than ' + BOT.maxBuys + ' buys in a day: ' + JSON.stringify(per));
+    ok(buys.every(x => Math.abs(x.slip) <= BOT.priceTol + 1e-9), 'bought after the price moved too far from the signal');
+    const safe = f.filter(x => /safety/.test(x.order));
+    ok(safe.length >= 1, 'expected a Bybit safety stop to fire');
+    ok(safe.every(x => x.fill <= x.ref + 1e-9), 'a safety stop filled above its stop price');
   });
   await test('scan: picks on a day with buy signals (made-up market cut 1,200 days earlier)', async () => {
     const cut = LAST - 1200;
