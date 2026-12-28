@@ -2,7 +2,7 @@
 
 Daily crypto trend scanner. Runs on GitHub Actions every morning after the 10:00 am Brisbane daily close, sends a Telegram message, and publishes the page at https://ggiakoumis-max.github.io/payzone/. No Mac and no Claude needed.
 
-**The rules: Pay Zone v1.3 (26 Dec 2026).** The Bitcoin core holds Bitcoin while it closes above its 150-day average, and USDT (in Bybit Earn, by the Earn recall rule) below it. Coin picks: 55-day breakouts above the 200-day average that beat Bitcoin, sized by strength, only while Bitcoin is above its 200-day and at least 40% of the 50 most-traded coins are above theirs. The full rulebook, with every idea tested and why it was kept or rejected, is the Pay Zone rulebook doc on claude.ai.
+**The rules: Pay Zone v1.3 (26 Dec 2026).** The Bitcoin core holds Bitcoin while it closes above its 150-day average, and USDT below it. Coin picks: 55-day breakouts above the 200-day average that beat Bitcoin, sized by strength, only while Bitcoin is above its 200-day and at least 40% of the 50 most-traded coins are above theirs. The full rulebook, with every idea tested and why it was kept or rejected, is the Pay Zone rulebook doc on claude.ai.
 
 ## How the code is laid out
 
@@ -11,22 +11,22 @@ Daily crypto trend scanner. Runs on GitHub Actions every morning after the 10:00
 | `engine/rules.js` | **The one copy of the trading rules**: settings, indicators, and the buy/sell walk through a coin's history |
 | `engine/account.js` | **The one copy of the money rules**: the model account day by day (shared by the live record and the stress test) |
 | `engine/scan.js` | The daily scan: picks, stops, Bitcoin core, breadth, past-signal odds, the live record and the bot dry run |
-| `engine/earn.js` | The Earn recall rule: how much waiting cash may sit in Bybit Earn |
-| `engine/botsim.js` | **The bot dry run**: the Bybit bot's exact protocol on paper. One copy, used by the daily dry run (from 1 Oct) and the stress test (from 2018) |
+| `engine/earn.js` | The Earn recall rule: how much waiting cash may sit in an Earn product |
+| `engine/botsim.js` | **The bot dry run**: the bot's exact protocol on paper. One copy, used by the daily dry run (from 1 Oct) and the stress test (from 2018) |
 | `engine/cycle.js`, `engine/heat.js` | Context lines for the alert (halving cycle clock, market heat). Never signals |
-| `scan/sources.js` | Where the data comes from: CoinGecko / CoinMarketCap list, Binance (or OKX) candles, Bybit coin list, funding |
+| `scan/sources.js` | Where the data comes from: CoinGecko / CoinMarketCap list, Binance (or OKX) candles and coin list, funding |
 | `scan/run.js` | The daily runner: runs the scan, saves `site/data/`, sends the alert |
 | `scan/check.js` | **The health check**: a second opinion on every scan, worked out from the raw prices with separate code, before anything is saved. A bad coin is set aside; a bad scan is blocked |
 | `scan/alert.js` | Builds the Telegram / email message, including your own trades |
 | `scan/backtest.js` | The monthly stress test (uses `rules.js` and `account.js`): every year, nearby settings, tune-then-test |
 | `scan/experiments.js` | The stress test's comparisons: the checks behind the rules in use, and ideas tested and rejected (for the record) |
 | `scan/usdtdom.js`, `scan/fng.js` | Data for two of those comparisons (USDT dominance, Fear & Greed). Test only |
-| `autotrade/` | The Bybit auto-trader. Runs on your own server, never on GitHub; see `autotrade/README.md` |
+| `autotrade/` | The auto-trader (Binance). Runs on your own server, never on GitHub; see `autotrade/README.md` |
 | `site/index.html`, `site/payzone.css`, `site/app.js` | The page (the same code runs on the claude.ai copy) |
 | `site/data-github.js` | GitHub page only: reads `site/data/` and keeps your trades in this browser |
-| `site/data/` | Written by the scans: `scan.json`, `history.json`, `robust.json` (stress test), `health.json` (health checks), `bybit.json`; `strategy.json` is the Oct 2026 backtest table |
+| `site/data/` | Written by the scans: `scan.json`, `history.json`, `robust.json` (stress test), `health.json` (health checks), `listed.json` (coins on Binance); `strategy.json` is the Oct 2026 backtest table |
 | `dev/test.js` | Automatic tests (no internet): `node dev/test.js`. The auto-trader's own: `node autotrade/test.js` |
-| `dev/fake.js`, `dev/fakebybit.js` | A made-up market and a pretend Bybit for the tests |
+| `dev/fake.js`, `dev/fakebinance.js`, `dev/fakebybit.js` | A made-up market and pretend exchanges for the tests |
 | `dev/deep.js` | **The weekly deep check**: all tests, random accounts, 200 rehearsed mornings, live data formats. `OFFLINE=1 node dev/deep.js` to run it anywhere |
 | `dev/build-claude.js` | Builds the claude.ai copy of the page from the same parts |
 | `dev/golden.json` | Reference results the tests compare against |
@@ -48,7 +48,7 @@ Daily crypto trend scanner. Runs on GitHub Actions every morning after the 10:00
 
 Variables tab: `SITE_URL` = the page address. Optional `PLAN`: leave unset for the Bitcoin-core plan; set to `picks` for the plan with picks at 1.5% risk in the alert's sizes.
 
-Secrets never appear in the code or in the public Actions log; your trades and account size are not printed there either. No Bybit key is ever stored on GitHub: the auto-trader's keys live only on your own server.
+Secrets never appear in the code or in the public Actions log; your trades and account size are not printed there either. No exchange key is ever stored on GitHub: the auto-trader's keys live only on your own server.
 
 ## Alerts
 
