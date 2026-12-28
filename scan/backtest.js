@@ -16,6 +16,8 @@ const { RULES, VERSION, DAY, indicators, walk, tierOf } = require('../engine/rul
 const { earnStages } = require('../engine/earn');
 const { runAccount } = require('../engine/account');
 const { runExperiments } = require('./experiments');
+const { botSim, DRY_START } = require('../engine/botsim');
+const { DEFAULTS: BOT } = require('../autotrade/plan'); // the auto-trader's own settings
 const src = require('./sources');
 const { usdtDomData, fakeUsdtDom, domSeries } = require('./usdtdom');
 const { fngData, fakeFng, fngSeries } = require('./fng');
@@ -220,14 +222,65 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
   }, { cost, cashYield: FIX.cashYield, risk: P.risk, maxPicks: P.maxPicks, maxWeight: RULES.maxWeight });
   return summary(s.eq, s.closed, g0);
 }
+// ---------- the bot dry run over history (engine/botsim.js: the same code as the daily scan's dry run) ----------
+// Each coin's raw signals (signal-day close, as the scan reports them) with the Bybit safety stop resting each day; the bot
+// itself then fills at the next open, skips what the bot would skip, and sells at the safety stop when the day's low reaches it.
+// Not modelled: which coins Bybit listed in the past (Binance's list is used) and Bybit's own prices. Breadth needs at
+// least 10 coins with 200 days of history; before that (early 2018) no new picks are bought.
+let BOT_TR = null;
+function botTrades(M) {
+  if (BOT_TR) return BOT_TR;
+  BOT_TR = M.coins.map(c => {
+    if (c.sym === 'BTC') return [];
+    const T = c.d.t, C = c.d.c, atr = c.ind.atr;
+    return walk(c.d, c.ind, RULES, true).trades.map(t => {
+      const sf = new Map(); (t.sp || []).forEach((st, k) => { const j = t.ei + k; if (j + 1 < c.N && atr[j] != null) sf.set(T[j + 1], st - RULES.safetyK * atr[j]); });
+      let xt = t.xi != null ? T[t.xi] : null, xp = t.xi != null ? C[t.xi] : null;
+      if (xt == null && c.delisted) { xt = T[c.N - 1]; xp = C[c.N - 1]; } // delisted while held: sold at its last price
+      return { et: T[t.ei], ep: t.entry, risk: t.risk, xt, xp, sf };
+    });
+  });
+  return BOT_TR;
+}
+function botRun(M, from, to) {
+  const { coins, btc, top50, top100 } = M;
+  const g0 = Math.max(gOf(from), G0) - G0, g1 = Math.min(gOf(to), M.lastG) - G0, n = g1 - g0 + 1, bmin = RULES.breadthMin;
+  const byDay = new Map();
+  botTrades(M).forEach((list, ci) => list.forEach(tr => { const g = tr.et - G0; if (g >= g0 && g <= g1) { if (!byDay.has(g)) byDay.set(g, []); byDay.get(g).push({ ci, tr }); } }));
+  const bi = i => g0 + i >= 0 ? btc.ff[g0 + i] : -1;
+  const pct = (arr, v) => arr.filter(x => x < v).length / Math.max(1, arr.length - 1);
+  const xs = new Map(); // one trade description per trade, for this run
+  const adapt = (ci, tr) => { if (xs.has(tr)) return xs.get(tr); const c = coins[ci], j = i => c.idx[g0 + i];
+    const x = { sym: c.sym, ep: tr.ep, risk: tr.risk, xp: tr.xp, exitAt: i => tr.xt === G0 + g0 + i, safetyNow: null,
+      open: i => { const k = j(i); return k < 0 ? null : c.d.o ? c.d.o[k] : k > 0 ? c.d.c[k - 1] : null; },
+      low: i => { const k = j(i); return k < 0 ? null : c.d.l[k]; }, close: i => { const k = j(i); return k < 0 ? null : c.d.c[k]; },
+      safety: i => tr.sf.get(G0 + g0 + i) };
+    xs.set(tr, x); return x; };
+  const r = botSim({ n, cfg: BOT, cost: FIX.cost, cashYield: FIX.cashYield, label: i => iso(G0 + g0 + i),
+    btcOpen: i => { const k = btc.idx[g0 + i]; return k >= 0 && btc.d.o ? btc.d.o[k] : null; },
+    btcClose: i => { const k = bi(i); return k >= 0 ? btc.d.c[k] : null; },
+    coreUp: i => { const k = bi(i); return k >= 0 && isFinite(btc.sma150[k]) && btc.d.c[k] > btc.sma150[k]; },
+    picksOn: i => { const k = bi(i), g = g0 + i; return k >= 0 && isFinite(btc.sma[k]) && btc.d.c[k] > btc.sma[k] && M.breadth[g] != null && M.breadth[g] >= bmin; },
+    earnShare: i => { const k = bi(i), e = k >= 0 && M.btcEarn[k]; return e ? e.share : 0; },
+    cands: i => { const g = g0 + i, cand = byDay.get(g); if (!cand) return [];
+      const ms = [], vs = [];
+      top100[g].forEach(ci => { const c = coins[ci], j = c.idx[g]; if (j >= 90) ms.push(c.d.c[j] / c.d.c[j - 90] - 1); if (j >= 0 && isFinite(c.sma[j])) vs.push(c.d.c[j] / c.sma[j] - 1); });
+      return cand.filter(x => top50[g].has(x.ci)).map(x => { const c = coins[x.ci], j = c.idx[g];
+        const mp = j >= 90 ? pct(ms, c.d.c[j] / c.d.c[j - 90] - 1) : 0;
+        return { x: adapt(x.ci, x.tr), size: RULES.tilt[tierOf(mp)], sc: 0.6 * mp + 0.2 * (isFinite(c.sma[j]) ? pct(vs, c.d.c[j] / c.sma[j] - 1) : 0) }; })
+        .sort((a, b) => b.sc - a.sc); } });
+  const sm = summary(r.eq, r.closed, g0, DRY_START);
+  const safety = r.closed.filter(x => x.why === 'safety').length;
+  return Object.assign(sm, { safety, fills: r.fills.length, cash: r.cash, open: r.open.length });
+}
 function btcHold(M, from, to) {
   const g0 = Math.max(gOf(from), G0) - G0, g1 = Math.min(gOf(to), M.lastG) - G0, eq = []; let first = null;
   for (let g = g0; g <= g1; g++) { const i = M.btc.ff[g]; const c = i >= 0 ? M.btc.d.c[i] : null; if (first == null && c) first = c; eq.push(c && first ? 1000 * c / first : 1000); }
   return summary(eq, [], g0);
 }
-function summary(eq, closed, g0) {
+function summary(eq, closed, g0, start = 1000) { // start: the capital the run began with (first year's return is measured from it)
   let pk = 0, dd = 0; eq.forEach(v => { pk = Math.max(pk, v); dd = Math.min(dd, v / pk - 1); });
-  const years = {}; let prev = 1000, yPrev = null;
+  const years = {}; let prev = start, yPrev = null;
   eq.forEach((v, k) => { const y = +iso(g0 + G0 + k).slice(0, 4); if (yPrev != null && y !== yPrev) { years[yPrev] = (eq[k - 1]) / prev - 1; prev = eq[k - 1]; } yPrev = y; });
   if (yPrev != null) years[yPrev] = eq[eq.length - 1] / prev - 1;
   const monthly = []; eq.forEach((v, k) => { const d = iso(g0 + G0 + k); if (d.endsWith('-01') || k === eq.length - 1) monthly.push([d, Math.round(v)]); });
@@ -285,6 +338,13 @@ function summary(eq, closed, g0) {
   [0.01, 0.015, 0.02].forEach(risk => [5, 8].forEach(maxPicks => { const P = Object.assign({}, BASE, { risk, maxPicks }); const a = run(P, S19), b = run(P, S22);
     sizing.push({ risk, maxPicks, v11: risk === BASE.risk && maxPicks === BASE.maxPicks, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd }); }));
 
+  // the bot dry run over history: the exact bot protocol from four start dates, against Bitcoin and the Bitcoin core
+  const BOTSTARTS = [['2018-02-01', 'Feb 2018 (just after the 2017 top)'], [S19, 'Jan 2019 (near a bottom)'], [S22, 'Jan 2022 (into a crash)'], [B0, 'Jan 2023 (in a recovery)']];
+  const coreE = Object.assign({}, BASE, { earn: 'recall' });
+  const k = DRY_START / 1000, scale = x => Object.assign({}, x, { final: Math.round(x.final * k), monthly: x.monthly.map(([d, v]) => [d, Math.round(v * k)]) }); // core and Bitcoin scale exactly
+  const botHist = BOTSTARTS.map(([from, label]) => { const b = botRun(M, from, end), c = scale(run(coreE, from, end, false)), h = scale(btcHold(M, from, end));
+    return { from, label, start: DRY_START, bot: Object.assign(slim(b), { safety: b.safety, years: b.years }), core: slim(c), btc: slim(h), botCurve: b.monthly, coreCurve: c.monthly, btcCurve: h.monthly }; });
+
   // the checks behind the rules in use (scan/experiments.js)
   const { exec, tilt, breadth, earn, catchup, usdtDom, daxx, pizzino } = runExperiments({ M, run, tradesFor, BASE, S19, S22, end });
 
@@ -297,7 +357,7 @@ function summary(eq, closed, g0) {
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },
-    exec, tilt, breadth, earn, catchup, usdtDom, daxx, pizzino, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
+    botHist, exec, tilt, breadth, earn, catchup, usdtDom, daxx, pizzino, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
     verdict: { picksWon, fullYears: fullYears.length, beatBoth, cells: cells.length,
       tunedBeatV11: wf.tuned.b > wf.v11.b, v11BeatCoreB: wf.v11.b > wf.core.b }
   };
@@ -309,6 +369,7 @@ function summary(eq, closed, g0) {
   pizzino.rows.forEach(r => log(`Pizzino, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)${r.core2019 ? `; core only $${r.core2019} / $${r.core2022}` : ''}`));
   daxx.rows.forEach(r => log(`Daxx, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)${r.core2019 ? `; core only $${r.core2019} / $${r.core2022}` : ''}${r.filled != null ? `; ${Math.round(r.filled * 100)}% of signals filled` : ''}`));
   if (usdtDom.lead) log(`USDT dominance turned down a median ${usdtDom.lead.median} days before ${usdtDom.lead.n} Bitcoin 150-day buy signals since 2019 (already falling at ${usdtDom.lead.fallingAtBuy} of them)`);
+  botHist.forEach(r => log(`Bot dry run from ${r.label}: $${r.bot.final} (worst ${Math.round(r.bot.dd * 100)}%, ${r.bot.trades} picks, ${r.bot.safety} safety stops), Bitcoin core $${r.core.final} (worst ${Math.round(r.core.dd * 100)}%), Bitcoin $${r.btc.final} (worst ${Math.round(r.btc.dd * 100)}%)`));
   earn.runs.forEach(r => log(`Earn, ${r.label}: with picks $${r.s2019} / $${r.s2022}, core only $${r.core2019} / $${r.core22}`));
   log(`Earn recall: cash out of Earn 2+ days before ${earn.ready2days} of ${earn.buys} core buys since 2019 (1+ day: ${earn.ready1day})`);
   log(`From 2019: Pay Zone $${v11.final} (worst fall ${Math.round(v11.dd * 100)}%), Bitcoin core $${core.final}, Bitcoin $${btc.final}`);
