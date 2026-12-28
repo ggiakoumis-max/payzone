@@ -1,7 +1,8 @@
 // Pay Zone auto-trader: places the plan's orders on Bybit (spot). Switched OFF: it does nothing unless AUTOTRADE is
 // 'testnet' or 'live'. It runs on your own server (autotrade/server/), never on GitHub: Bybit blocks GitHub's US servers,
 // and this way your Bybit key is never stored on GitHub. The settings live in the server's env file:
-//   AUTOTRADE         off (default) · testnet (Bybit's practice exchange, fake money) · live
+//   AUTOTRADE         off (default) · check (live Bybit, reading only: checkonly.js) · testnet (Bybit's practice exchange, fake
+//                     money) · live
 //   BYBIT_KEY         API key: Spot trading only (plus Earn). The bot REFUSES to trade with a key that can withdraw or
 //   BYBIT_SECRET      transfer, and in live mode with a key not locked to the server's IP or from your main account.
 //   TG_TOKEN, TG_CHAT Telegram: reports, and your commands /stop, /resume, /status (only from your own chat)
@@ -21,6 +22,7 @@ const { plan, DEFAULTS } = require('./plan');
 const { telegram } = require('./telegram');
 const { keyCheck, tripCheck, coreCheck, commands } = require('./guard');
 const { accountCheck, dryRunCheck } = require('./check');
+const { checkOnly } = require('./checkonly');
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const usd = v => '$' + (Math.round(v * 100) / 100).toLocaleString('en-US');
@@ -202,9 +204,9 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
   scanFile = env.AT_SCAN_FILE || path.join(__dirname, '..', 'site', 'data', 'scan.json'),
   stateFile = env.AT_STATE || path.join(__dirname, 'state.json') } = {}) {
   const mode = (env.AUTOTRADE || 'off').toLowerCase();
-  if (mode !== 'testnet' && mode !== 'live') { log('Auto-trade is off.'); return { done: false, reason: 'off' }; }
+  if (!['testnet', 'live', 'check'].includes(mode)) { log('Auto-trade is off.'); return { done: false, reason: 'off' }; }
   const tg = telegram(env); send = send || tg.send; updates = updates || tg.updates;
-  const tag = mode === 'live' ? '🤖 AUTO-TRADE (LIVE)' : '🧪 AUTO-TRADE (TESTNET, fake money)';
+  const tag = mode === 'live' ? '🤖 AUTO-TRADE (LIVE)' : mode === 'check' ? '🔎 CHECK ONLY (no trading)' : '🧪 AUTO-TRADE (TESTNET, fake money)';
   const day = new Date(now).toISOString().slice(0, 10).replace(/-/g, '');
   const st = readState(stateFile); st.notified = st.notified && st.notified.day === day ? st.notified : { day, said: [] };
   const save = () => writeState(stateFile, st);
@@ -231,6 +233,14 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
   try { scan = JSON.parse(fs.readFileSync(scanFile, 'utf8')); } catch { return halt("couldn't read today's scan"); }
   const cfg = settings(env);
   const bx = client({ mode, key: env.BYBIT_KEY, secret: env.BYBIT_SECRET, fetchFn }); // signs with the real clock on every call
+  if (mode === 'check') { // one report a day, or one each time you ask with `payzone-check`
+    if (!env.AT_CHECK_NOW && st.checkedOn === day) { log('Check-only run: already done today.'); save(); return { done: true, reason: 'already checked today' }; }
+    if (!env.AT_CHECK_NOW && !(Date.parse(scan.ranAt) >= Date.UTC(+day.slice(0, 4), day.slice(4, 6) - 1, +day.slice(6), 0, 5))) return halt("today's scan hasn't run yet"); // the next run this morning looks again
+    let c; try { c = await checkOnly({ bx, scan, cfg, gather, now }); } catch (e) { return halt(`the check-only run failed: ${e.message}`, true); }
+    const sent = await send(c.text).then(() => true, () => false); if (sent) st.checkedOn = day; save(); // amounts go to Telegram only, never to the log
+    log(`Check-only run: ${c.ok ? 'passed' : c.bad.length + ' problem(s)'}, ${c.warn.length} note(s). ${sent ? 'Report sent to Telegram.' : "The report could NOT be sent to Telegram: check TG_TOKEN and TG_CHAT."}`);
+    if (!c.ok || !sent) process.exitCode = 1; return { done: c.ok, reason: c.ok ? 'checked' : c.bad[0], check: c };
+  }
   try {
     // 2. the key itself: refuse a key that could withdraw, transfer or trade anything but spot (autotrade/guard.js)
     const bad = keyCheck(await bx.apiKeyInfo(), { mode, earn: cfg.earn !== false });

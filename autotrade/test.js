@@ -151,7 +151,7 @@ const { fakeBybit, TRADE_KEY, INST } = require('../dev/fakebybit'); // the prete
     assert(ts.length > 1 && ts.every(t => Math.abs(t - Date.now()) < 60000), 'timestamps should be the real time, not the plan time');
   });
   await test('the bot is self-contained: it loads nothing from outside the autotrade folder (the server installs only these files)', () => {
-    const files = ['bybit.js', 'plan.js', 'run.js', 'guard.js', 'check.js', 'telegram.js'];
+    const files = ['bybit.js', 'plan.js', 'run.js', 'guard.js', 'check.js', 'checkonly.js', 'telegram.js'];
     for (const f of files) for (const [, m] of fs.readFileSync(path.join(__dirname, f), 'utf8').matchAll(/require\('([^']+)'\)/g))
       assert(['fs', 'path', 'crypto'].includes(m) || files.includes(m.replace('./', '') + '.js'), f + ' needs ' + m);
     const up = fs.readFileSync(path.join(__dirname, 'server', 'update.sh'), 'utf8');
@@ -439,6 +439,47 @@ const { fakeBybit, TRADE_KEY, INST } = require('../dev/fakebybit'); // the prete
   });
   await test('a crash is never silent: it is reported to Telegram', () => {
     const src = fs.readFileSync(path.join(__dirname, 'run.js'), 'utf8'); assert(/main\(\)\.catch\(async e => \{[\s\S]*BOT CRASHED/.test(src), 'the crash message is gone');
+  });
+
+  // ---- the check-only run (autotrade/checkonly.js): live Bybit, reading only ----
+  const st0 = fx => JSON.parse(fs.readFileSync(fx.stateFile, 'utf8'));
+  const CHECK = { AUTOTRADE: 'check', AT_CHECK_NOW: '1', AT_EARN: 'off' }, LIVEKEY = Object.assign({}, TRADE_KEY, { permissions: Object.assign({}, TRADE_KEY.permissions, { Earn: [] }) });
+  const real = o => Object.assign({ sym: 'SOL', status: 'out', top50: true, bybit: true, px: 100 }, o), CS = scanOf({ coins: [real(), { sym: 'BTC', status: 'out', px: 50000 }], picks: [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.1, safety: 85 }] });
+  const mk = (o = {}) => fakeBybit(Object.assign({ bal: { USDT: 100, BTC: 0.04, SOL: 5 }, px: { BTC: 50000, SOL: 100 }, key: LIVEKEY }, o)), posts = fx => fx.calls.filter(c => c.body).length;
+  await test('check-only: Bybit is only read, never written to, even with trades waiting', async () => {
+    const fx = mk(), before = JSON.stringify(fx.bal), { r, sent } = await run(CS, fx, CHECK); assert(r.done, r.reason); assert.strictEqual(posts(fx), 0); assert.strictEqual(JSON.stringify(fx.bal), before);
+    assert(sent.length === 1 && /no orders placed/.test(sent[0]) && /✅ Key/.test(sent[0]) && /2 of 2 ready/.test(sent[0]) && /A live run now would: sell 5 SOL/.test(sent[0]), sent[0]);
+    assert(!st0(fx).buys && !st0(fx).lastValue && !st0(fx).picks, 'it left trading notes behind');
+  });
+  await test('check-only: the client itself refuses every order, stop, cancel and Earn move', async () => {
+    const fx = mk(), bx = client({ mode: 'check', key: 'k', secret: 's', fetchFn: fx.fetch });
+    for (const f of [() => bx.buyUsdt('BTCUSDT', 50, 'a'), () => bx.sellQty('BTCUSDT', 1, 'b'), () => bx.stopLoss('SOLUSDT', 1, 80, 'c'), () => bx.cancelStops('SOLUSDT'), () => bx.earnOrder('Stake', 'USDT', 5, '1', 'd')]) await assert.rejects(f, /check-only/);
+    assert.strictEqual(fx.calls.length, 0);
+    const src = fs.readFileSync(path.join(__dirname, 'bybit.js'), 'utf8'); assert.strictEqual((src.match(/fetchFn\(/g) || []).length, 1, 'every request must go through the one locked door');
+  });
+  await test('check-only: an empty account is planned with a pretend $500, and it works at any time of day', async () => {
+    const { r, sent } = await run(CS, mk({ bal: {} }), CHECK, NOW + 8 * 36e5); assert(r.done, r.reason); assert(/pretend \$500/.test(sent[0]) && /buy SOL with \$50 · buy BTC with \$450 · set the SOL stop-loss at \$85/.test(sent[0]), sent[0]);
+  });
+  await test('check-only: finds a bad key, a wrong clock, a trend that differs, a missing coin, odd prices, an Earn problem', async () => {
+    const see = async (o, env, s, edit) => { const fx = mk(o); if (edit) edit(fx); const x = await run(s || CS, fx, Object.assign({}, CHECK, env)); assert.strictEqual(posts(fx), 0); return x; };
+    let x = await see({ key: Object.assign({}, LIVEKEY, { ips: ['*'] }) }); assert(!x.r.done && /❌ Key: .*IP address/.test(x.sent[0]), x.sent[0]);
+    x = await see({ key: Object.assign({}, LIVEKEY, { permissions: Object.assign({}, LIVEKEY.permissions, { Wallet: ['Withdraw'] }) }) }); assert(!x.r.done && /❌ Key/.test(x.sent[0]));
+    x = await see({ key: Object.assign({}, LIVEKEY, { readOnly: 1 }) }); assert(x.r.done && /🟡 the key is read-only/.test(x.sent[0]), x.sent[0]);
+    x = await see({}, {}, null, fx => { fx.skew = 9000; }); assert(!x.r.done && /❌ Clock/.test(x.sent[0]), x.sent[0]);
+    x = await see({}, {}, Object.assign({}, CS, { market: Object.assign({}, CS.market, { coreUp: false }) })); assert(!x.r.done && /❌ Bitcoin's trend/.test(x.sent[0]), x.sent[0]);
+    x = await see({}, {}, Object.assign({}, CS, { coins: [...CS.coins, real({ sym: 'GONE' })] })); assert(/could be read|skipped: GONE/.test(x.sent[0]), x.sent[0]);
+    x = await see({}, {}, Object.assign({}, CS, { coins: [real({ px: 50 }), ...CS.coins.slice(1)] })); assert(/SOL \(Bybit 100, scan 50\)/.test(x.sent[0]), x.sent[0]);
+    x = await see({ earnOn: false, key: TRADE_KEY }, { AT_EARN: 'on' }); assert(/Earn can't be used/.test(x.sent[0]), x.sent[0]);
+    x = await see({}, {}, Object.assign({}, CS, { ranAt: new Date(NOW - 864e5).toISOString() })); assert(/would stop here: today's scan hasn't run/.test(x.sent[0]), x.sent[0]);
+  });
+  await test('check-only on the daily schedule waits for today\'s scan, then reports', async () => {
+    const fx = mk(), E = { AUTOTRADE: 'check', AT_EARN: 'off' }, a = await run(Object.assign({}, CS, { ranAt: new Date(NOW - 864e5).toISOString() }), fx, E), b = await run(CS, fx, E);
+    assert(/hasn't run yet/.test(a.sent[0]) && /CHECK-ONLY RUN/.test(b.sent[0]), a.sent + b.sent);
+  });
+  await test('check-only on the daily schedule: one report a day; /stop still works; the log shows no amounts', async () => {
+    const fx = mk(), E = { AUTOTRADE: 'check', AT_EARN: 'off' }, log = console.log, lines = []; console.log = (...a) => lines.push(a.join(' ')); let a, b, c;
+    try { a = await run(CS, fx, E); b = await run(CS, fx, E); c = await run(CS, fx, E, NOW, [msg(1, '/stop')]); } finally { console.log = log; }
+    assert(a.sent.length === 1 && b.sent.length === 0 && c.sent.some(t => /Paused by your/.test(t))); assert(!/\$|100|2,6/.test(lines.join('\n').replace(/\d\d:\d\d:\d\d/g, '')), lines.join('\n'));
   });
 
   console.log(`\n${pass} passed, ${fail} failed`); process.exitCode = fail ? 1 : 0;

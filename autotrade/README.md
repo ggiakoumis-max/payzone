@@ -8,6 +8,7 @@ Places the model's orders on Bybit spot after the daily scan. It runs on a small
 |---|---|
 | `plan.js` | The brain. Pure maths, no internet: today's scan + your balances → the orders. Data checks first. |
 | `check.js` | The check after trading: reads the account again and compares it with the scan (stops, exits, Bitcoin, stray orders, lost money). Faults go to Telegram; `/status` shows the last result. |
+| `checkonly.js` | The check-only run: real key, live Bybit, reading only. `bybit.js` refuses anything but reads in this mode. |
 | `guard.js` | The safety guards: the key check, the circuit breaker and your Telegram commands. |
 | `bybit.js` | Talks to Bybit (testnet or live): prices, volumes, lot rules, balances, orders, stop-losses, Earn, the key's permissions. |
 | `telegram.js` | Reports to your Telegram chat and reads your commands. |
@@ -40,7 +41,8 @@ Places the model's orders on Bybit spot after the daily scan. It runs on a small
 - **Earn.** `AT_EARN` on: waiting USDT goes into Bybit Flexible Savings by the Earn recall rule (the key needs Earn permission). Off on testnet.
 
 ## Switching on
-1. Set up the server (`server/README.md`) with a **testnet** key, `AUTOTRADE=testnet` and `AT_EARN=off`.
-2. Watch a few weeks of testnet trades and compare them with the page's Bot dry run.
-3. **Live:** a Bybit sub-account holding only the money to automate, a new key (Spot trading only, locked to the
-   server's IP), `AUTOTRADE=live`, and a small `AT_CAP_USD` to start.
+1. Set up the server (`server/README.md`) with a Bybit sub-account key (Spot trading only, locked to the server's IP) and
+   `AUTOTRADE=check`. Run `payzone-check`: nothing can be traded in this mode.
+2. Let it run for several mornings. Each report should be clean and match the page's Bot dry run.
+3. **Live:** only the money to automate in the sub-account, `AUTOTRADE=live`, and a small `AT_CAP_USD` to start.
+   (Bybit's testnet is optional: `AUTOTRADE=testnet` with a testnet key.)

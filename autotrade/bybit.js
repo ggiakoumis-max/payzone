@@ -2,14 +2,15 @@
 // Docs: https://bybit-exchange.github.io/docs/v5/intro  (signature: timestamp + apiKey + recvWindow + queryString|body)
 'use strict';
 const crypto = require('crypto');
-const HOSTS = { testnet: 'https://api-testnet.bybit.com', live: 'https://api.bybit.com' };
+const HOSTS = { testnet: 'https://api-testnet.bybit.com', live: 'https://api.bybit.com', check: 'https://api.bybit.com' }; // check: the live exchange, reading only
 
 // now: clock used to sign each request. Leave it as Date.now: Bybit refuses a signature more than recvWindow old.
 function client({ mode, key, secret, fetchFn = fetch, recvWindow = 10000, now = () => Date.now() }) {
-  if (!HOSTS[mode]) throw new Error('mode must be testnet or live');
+  if (!HOSTS[mode]) throw new Error('mode must be testnet, live or check');
   const host = HOSTS[mode];
   const sign = payload => crypto.createHmac('sha256', secret).update(payload).digest('hex');
   async function call(method, path, params = {}, priv = true) {
+    if (mode === 'check' && method !== 'GET') throw new Error('check-only: nothing may be sent to Bybit'); // the lock: no order, cancel or transfer can leave this server
     const ts = String(now());
     let url = host + path, body, signed = '';
     if (method === 'GET') { const q = new URLSearchParams(params).toString(); if (q) url += '?' + q; signed = q; }
@@ -29,6 +30,7 @@ function client({ mode, key, secret, fetchFn = fetch, recvWindow = 10000, now = 
     // completed daily closes, oldest first (Bybit returns newest first, including today's unfinished candle)
     dailyCloses: async (symbol, limit = 200) => { const r = await call('GET', '/v5/market/kline', { category: 'spot', symbol, interval: 'D', limit }, false);
       const now = Date.now(); return (r.list || []).filter(k => +k[0] + 864e5 <= now).map(k => +k[4]).reverse(); },
+    time: async () => { const r = await call('GET', '/v5/market/time', {}, false); return +r.timeSecond * 1000 + (+String(r.timeNano || '').slice(-9) || 0) / 1e6; },
     // the key's own permissions and IP lock, checked by autotrade/guard.js before every run
     apiKeyInfo: () => call('GET', '/v5/user/query-api'),
     ticker: async symbol => { const r = await call('GET', '/v5/market/tickers', { category: 'spot', symbol }, false); const t = (r.list || [])[0]; return t ? +t.lastPrice : null; },
