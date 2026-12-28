@@ -15,6 +15,7 @@ const { fakeMarket, scanInputs, DAY } = require('./fake');
 const { buildAlert, tradeLines } = require('../scan/alert');
 const { main } = require('../scan/run');
 const { build } = require('./build-claude');
+const { checkScan, setAside } = require('../scan/check');
 
 const UPDATE = process.argv.includes('--update');
 const GOLDEN = path.join(__dirname, 'golden.json');
@@ -301,7 +302,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     const sources = { coinList: inputs.list, klines: inputs.klines, bybitCoins: async () => inputs.bybit, state: { binanceOK: true } };
     const send = { sendTelegram: async t => { sent.push(t); return 'sent'; }, sendEmail: async () => 'skipped' };
     const env = { FORCE: '1', MY_TRADES: JSON.stringify([{ s: 'C3', d: '2026-11-01', p: 9 }]), ACCOUNT: '2000', SITE_URL: 'https://example.test/' };
-    const log = await quietLog(() => main({ env, sources, send, dataDir: dir, pause: 0 }));
+    const log = await quietLog(() => main({ env, sources, send, dataDir: dir, pause: 0, clock: () => (LAST + 1) * DAY + 12e5 }));
     const s = JSON.parse(fs.readFileSync(path.join(dir, 'scan.json'), 'utf8')), h = JSON.parse(fs.readFileSync(path.join(dir, 'history.json'), 'utf8'));
     ok(s.coins.length > 50 && s.plan === 'core', 'scan.json not written properly');
     ok(h.length === 1 && h[0].date === s.coins.find(c => c.sym === 'BTC').asOf, 'history.json not written properly');
@@ -309,6 +310,59 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(!log.join('\n').includes('YOUR TRADES') && !log.join('\n').includes('2,000'), 'your trades or account size appeared in the public log');
     const again = await quietLog(() => main({ env: { }, sources, send, dataDir: dir, pause: 0 }));
     ok(again.join(' ').includes('Already scanned today') && sent.length === 1, 'a second run on the same day should do nothing');
+  });
+
+  // ---- the health check (scan/check.js): break the scan on purpose, every fault must be caught ----
+  const hc = async g => { const cut = market.map(c => { const n = c.d.t.filter(t => t <= g).length; return n < 250 || !(c.live || c.d.t[c.d.t.length - 1] > g) ? null : { sym: c.sym, live: true, d: Object.fromEntries(Object.entries(c.d).map(([k, v]) => [k, v.slice(0, n)])) }; }).filter(Boolean);
+    const inp = scanInputs(cut), raw = new Map(), klines = async s => { const k = await inp.klines(s); if (k) raw.set(s, k); return k; };
+    return { s: JSON.parse(JSON.stringify(await scan(100, Object.assign({}, inp, { klines, pause: 0 })))), raw, now: (g + 1) * DAY + 12e5 }; };
+  const HG = LAST - 765, dayA = await hc(HG - 1), dayB = await hc(HG);
+  const again = o => ({ s: JSON.parse(JSON.stringify(o.s)), raw: new Map([...o.raw].map(([k, v]) => [k, v.map(x => x.slice())])), now: o.now });
+  const reds = h => h.items.filter(i => i.level === 'red').map(i => i.text).join(' | ');
+  await test('health check: a normal day raises no alarm, and every coin is calculated twice', () => {
+    ok(dayB.s.picks.length > 0 && dayB.s.coins.filter(c => c.status === 'in' && c.top50).length > 3, 'this day is no good for the test');
+    const h = checkScan(dayB.s, dayA.s, dayB.raw, dayB.now); ok(!h.block && !h.aside.length && !reds(h), 'false alarm: ' + JSON.stringify(h)); ok(h.checked === dayB.s.coins.length, 'not every coin was checked');
+  });
+  const held = c => c.status === 'in' && c.top50 && c.sym !== 'BTC' && !dayB.s.picks.some(p => p.sym === c.sym);
+  const FAULTS = [ // [what is broken, how, what must happen]
+    ['Bitcoin prices two days old', x => x.raw.get('BTC').splice(-2), h => h.block],
+    ['Bitcoin prices missing', x => x.raw.delete('BTC'), h => h.block],
+    ['Bitcoin core flipped', x => { x.s.market.coreUp = !x.s.market.coreUp; }, h => h.block],
+    ["Bitcoin's 150-day average 3% off", x => { x.s.market.sma150 *= 1.03; }, h => h.block],
+    ['market breadth wrong', x => { x.s.market.breadth += 0.2; }, h => h.block],
+    ['picks while the filters are closed', x => { x.s.market.breadthOk = false; }, h => h.block],
+    ['the same pick twice', x => { x.s.picks[1] = x.s.picks[0]; }, h => h.block],
+    ['ten coins with wrong stops', x => x.s.coins.filter(c => c.stop).slice(0, 10).forEach(c => { c.stop *= 0.9; }), h => h.block],
+    ['one stop 2% off', x => { x.c.stop *= 0.98; }, h => h.aside.length === 1],
+    ['one Bybit safety stop 2% off', x => { x.c.safety *= 1.02; }, h => h.aside.length === 1],
+    ['an exit that was missed', x => { x.c.status = 'out'; x.c.stop = x.c.safety = x.c.entryDate = null; }, h => h.aside.length === 1],
+    ['a price of zero in the feed', x => { x.raw.get(x.c.sym).at(-3)[3] = 0; }, h => h.aside.length === 1],
+    ['a wrong price in the feed after the scan read it', x => { x.raw.get(x.c.sym).at(-1)[4] *= 0.7; x.raw.get(x.c.sym).at(-1)[3] *= 0.7; }, h => h.aside.length === 1],
+    ["a coin's prices stop three days ago", x => x.raw.get(x.c.sym).splice(-3), h => h.aside.length === 1],
+    ['shuffled days', x => { const k = x.raw.get(x.c.sym); [k[k.length - 5], k[k.length - 6]] = [k[k.length - 6], k[k.length - 5]]; }, h => h.aside.length === 1],
+    ['a pick with its stop above the price', x => { x.s.picks[0].stop = x.s.picks[0].entry * 1.1; }, (h, x) => h.aside[0] === x.s.picks[0].sym],
+    ['an open coin vanished', x => { x.s.coins = x.s.coins.filter(c => c !== x.c); x.s.follow = x.s.follow.filter(f => f.sym !== x.c.sym); }, (h, x) => reds(h).includes(x.c.sym + ' was open yesterday and is gone')],
+    ["an open coin's prices couldn't be loaded", x => { x.s.coins = x.s.coins.filter(c => c !== x.c); }, (h, x) => reds(h).includes("couldn't be loaded")],
+    ['an exit stop lower than yesterday', x => { x.p.stop *= 1.05; }, h => /exit stop fell/.test(reds(h)) && !h.aside.length],
+    ['the live record broke', x => { x.s.live = { error: 'x' }; }, h => h.items.some(i => /live record/.test(i.text))]
+  ];
+  await test(`health check: all ${FAULTS.length} planted scan faults are caught`, () => {
+    const missed = [];
+    for (const [name, breakIt, caught] of FAULTS) { const x = again(dayB), prev = JSON.parse(JSON.stringify(dayA.s)); x.c = x.s.coins.find(c => held(c) && prev.coins.some(p => p.sym === c.sym && p.entryDate === c.entryDate)); x.p = prev.coins.find(p => p.sym === x.c.sym);
+      breakIt(x); const h = checkScan(x.s, prev, x.raw, x.now); if (!caught(h, x)) missed.push(name + ': ' + JSON.stringify(h).slice(0, 200)); }
+    ok(!missed.length, 'not caught:\n' + missed.join('\n'));
+  });
+  await test('health check: a coin set aside can not be bought or sold, and is tried again tomorrow', () => {
+    const x = again(dayB), c = x.s.coins.find(held), p = x.s.picks[0].sym; setAside(x.s, [c.sym, p]);
+    ok(!x.s.coins.some(y => y.sym === c.sym || y.sym === p) && !x.s.picks.some(y => y.sym === p), 'still in the scan'); ok(x.s.follow.some(f => f.sym === c.sym), 'forgotten');
+  });
+  await test('health check: a bad scan is not saved, one message a day goes out, and the next good scan is saved', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'payzone-health-')), sent = [], clock = () => (LAST + 1) * DAY + 12e5; let broken = true;
+    const klines = async s => { const k = await inputs.klines(s); return broken && s === 'BTC' ? k.slice(0, -2) : k; };
+    const go = () => quietLog(() => main({ env: { FORCE: '1' }, sources: { coinList: async () => (await inputs.list()).map(c => broken && c.symbol === 'btc' ? Object.assign({}, c, { current_price: market[0].d.c.at(-3) }) : c), klines, bybitCoins: async () => inputs.bybit, state: { binanceOK: true } }, send: { sendTelegram: async t => sent.push(t), sendEmail: async () => '' }, dataDir: dir, pause: 0, clock }));
+    const file = f => path.join(dir, f), health = () => JSON.parse(fs.readFileSync(file('health.json'), 'utf8')).scan;
+    await go(); await go(); ok(!fs.existsSync(file('scan.json')), 'the bad scan was saved'); ok(health().blocked && health().level === 'red', 'the page is not told'); ok(sent.length === 1 && /NOT saved/.test(sent[0]), 'expected one message, got ' + sent.length);
+    broken = false; await go(); ok(JSON.parse(fs.readFileSync(file('scan.json'), 'utf8')).health.blocked === false && !health().blocked, 'the good scan was not saved'); ok(sent.length === 2 && /PAY ZONE ·/.test(sent[1]), 'the daily message should follow');
   });
 
   // ---- the page ----
