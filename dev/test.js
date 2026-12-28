@@ -28,6 +28,8 @@ async function test(name, fn) {
   catch (e) { failed++; console.log('  FAIL ' + name + '\n       ' + String(e && e.message || e).split('\n').join('\n       ')); }
 }
 function ok(cond, msg) { if (!cond) throw new Error(msg); }
+// what the followed-coins feature adds to the scan (its own tests are below): the rest must be exactly as before
+function plain(r) { delete r.followed; delete r.follow; delete r.watched; if (r.live) delete r.live.log; return r; }
 function same(name, value) {
   const d = digest(value);
   if (UPDATE) { golden[name] = d; return; }
@@ -86,7 +88,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(result.failed.length > 0 && [...why].every(w => ['not on Binance', 'different coin on Binance', 'less than 220 days of history'].includes(w)), 'unexpected reasons: ' + [...why]);
   });
   await test('scan: same results as the reference', () => {
-    const r = JSON.parse(JSON.stringify(result)); delete r.ranAt; if (r.live) { delete r.live.bot; delete r.live.botModel; } if (r.market) delete r.market.earn; // the bot dry run has its own test below
+    const r = JSON.parse(JSON.stringify(result)); delete r.ranAt; plain(r); if (r.live) { delete r.live.bot; delete r.live.botModel; } if (r.market) delete r.market.earn; // the bot dry run has its own test below
     same('scan', r);
   });
   await test('bot dry run: with no picks it matches the model at the bot settings, and earns interest only on the cash in Earn', () => {
@@ -111,6 +113,24 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     const safe = f.filter(x => /safety/.test(x.order));
     ok(safe.length >= 1, 'expected a Bybit safety stop to fire');
     ok(safe.every(x => x.fill <= x.ref + 1e-9), 'a safety stop filled above its stop price');
+  });
+  await test('followed coins: an open position that leaves the list keeps its trailing stop, then its exit, and the past record stays', async () => {
+    const m = fakeMarket({ last: Date.UTC(2026, 11, 20) / DAY }), LIVE0 = Date.UTC(2026, 9, 1) / DAY, G1 = LIVE0 - 260;
+    m.forEach((c, n) => { if (!c.live) return; const k = c.sym === 'BTC' ? 0.003 : 0.004, extra = n % 5 === 1 ? 0.012 : 0;
+      c.d.t.forEach((g, i) => { if (g < G1) return; let f = Math.exp(k * (g - G1)); if (g >= LIVE0 + 3) f *= Math.exp(extra * (g - LIVE0 - 3)); c.d.c[i] *= f; c.d.h[i] *= f; c.d.l[i] *= f; }); });
+    const upTo = g => m.map(c => { let n = c.d.t.length; while (n && c.d.t[n - 1] > g) n--; return n < 250 ? null : { sym: c.sym, live: c.live, d: { t: c.d.t.slice(0, n), h: c.d.h.slice(0, n), l: c.d.l.slice(0, n), c: c.d.c.slice(0, n), v: c.d.v.slice(0, n) } }; }).filter(Boolean);
+    const day = async (g, gone, prev, dead) => { const inp = scanInputs(upTo(g)), list = await inp.list(), k0 = inp.klines;
+      return JSON.parse(JSON.stringify(await scan(100, Object.assign({}, inp, { pause: 0, prev, list: async () => list.filter(c => !gone.has(c.symbol.toUpperCase())), klines: async s => dead && gone.has(s) ? null : k0(s) })))); };
+    let g = LIVE0 + 50, prev = await day(g, new Set(), null), held = [];
+    for (; g < LIVE0 + 78 && !held.length; g++) { prev = await day(g, new Set(), prev); held = prev.coins.filter(c => c.top50 && c.bybit && c.status === 'in' && prev.live.open.some(o => o.sym === c.sym)).map(c => c.sym); }
+    ok(held.length, 'no open position to test with'); const gone = new Set(held); let sold = 0, last = {}; prev.coins.forEach(c => last[c.sym] = c.stop);
+    const dead = await day(g, gone, prev, true); held.forEach(s => ok(dead.follow.some(f => f.sym === s) && dead.failed.some(f => f.sym === s && f.following), s + ' forgotten on a day without prices'));
+    for (; g <= LIVE0 + 80; g++) { const full = await day(g, new Set(), prev), r = await day(g, gone, prev);
+      held.forEach(s => { const a = r.followed.find(c => c.sym === s), b = full.coins.find(c => c.sym === s); if (sold && !a) return; ok(a, s + ' is not followed'); ok(!r.coins.some(c => c.sym === s), s + ' should not be in the ranked list');
+        ['status', 'stop', 'safety', 'px'].forEach(k => ok(a[k] === b[k], `${s} ${k}: followed ${a[k]}, listed ${b[k]}`)); if (a.stop && last[s]) ok(a.stop >= last[s], s + ' stop moved down'); last[s] = a.stop; if (a.status === 'sell') sold++; });
+      const had = [...prev.live.closed, ...prev.live.open].map(t => t.sym + t.in), has = new Set([...r.live.closed, ...r.live.open].map(t => t.sym + t.in)); had.forEach(x => ok(has.has(x), 'the live record lost ' + x));
+      prev = r; }
+    ok(sold > 0, 'no exit was signalled for a followed coin');
   });
   // ---- the shared bot engine (engine/botsim.js) on hand-made markets with known answers ----
   const simBase = (o = {}) => Object.assign({ n: 365, start: 1000, cfg: BOT, cost: 0.001, cashYield: 0.04, label: i => 'd' + i,
@@ -161,7 +181,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(r.picks.length > 0, 'expected picks on that day');
     r.picks.forEach(k => ok(k.stop < k.entry, k.sym + ' stop above entry'));
     const x = JSON.parse(JSON.stringify(r)); delete x.ranAt; if (x.live) delete x.live.bot; if (x.market) delete x.market.earn;
-    same('scan-with-picks', x);
+    same('scan-with-picks', plain(x));
   });
 
   // ---- the stress test ----
@@ -185,8 +205,8 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(r.botHist[1].core.final === r.earn.runs[1].core2019 * 2 && r.botHist[2].core.final === r.earn.runs[1].core22 * 2 && r.botHist.every(x => x.start === 2000), 'the historic run\'s Bitcoin core should be the Earn-rule core at $2,000');
     ok(r.botHist.every(x => Math.abs(Object.values(x.bot.years).reduce((a, v) => a * (1 + v), x.start) / x.bot.final - 1) < 0.005), 'the yearly returns should multiply out to the final value');
     ok(r.botHist[0].bot.trades > 0 && r.botHist[0].bot.safety >= 0 && r.botHist[0].botCurve.length > 90, 'historic bot dry run from 2018 made no trades');
-    ok(Array.isArray(r.botGap) && r.botGap.length === 8 && Math.abs(r.botGap[0].s2019 * 2 - r.botHist[1].bot.final) <= 1 && r.botGap.every(x => isFinite(x.s2019) && isFinite(x.s2022)), 'bot rule-cost table missing, or its first row differs from the historic run');
-    ok(r.botGap[7].model && r.botGap[7].s2019 === r.earn.runs[1].s2019, 'the model row should be the Earn-rule run at next-open fills');
+    ok(Array.isArray(r.botGap) && r.botGap.length === 9 && Math.abs(r.botGap[0].s2019 * 2 - r.botHist[1].bot.final) <= 1 && r.botGap.every(x => isFinite(x.s2019) && isFinite(x.s2022)), 'bot rule-cost table missing, or its first row differs from the historic run');
+    ok(r.botGap[8].model && r.botGap[8].s2019 === r.earn.runs[1].s2019, 'the model row should be the Earn-rule run at next-open fills');
     ok(r.botSizes.length === 4 && Math.abs(r.botSizes[1].now.final - r.botHist[1].bot.final) <= 1 && r.botSizes.every(x => [x.old, x.now, x.noVolumeLimit, x.model].every(y => y.final > 0)), 'account-size table missing, or it differs from the historic run');
     delete r.usdtDom; delete r.daxx; delete r.pizzino; delete r.botHist; delete r.botGap; delete r.botSizes;
     delete r.ranAt; delete r.seconds; delete r.exec; delete r.tilt; delete r.breadth; delete r.earn; delete r.catchup;
