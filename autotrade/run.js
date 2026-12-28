@@ -137,7 +137,7 @@ async function trade(bx, o, total, day, wait) {
 // after a failed buy, no more buys. `restore`: picks that should have been sold but weren't, which need their stop-loss back.
 async function execute(bx, orders, px, day, { stops = {}, wait = pause } = {}) {
   const done = [], failed = [], restore = [];
-  let free = null, bought = 0;
+  const bought = []; let free = null;
   for (const o of orders) {
     let total = o.qty;
     if (o.type === 'buy') {
@@ -148,7 +148,7 @@ async function execute(bx, orders, px, day, { stops = {}, wait = pause } = {}) {
     } else if (o.symbol !== 'BTC') await bx.cancelStops(pair(o.symbol)).catch(() => {});
     const r = await trade(bx, o, total, day, wait), n = r.orders > 1 ? ` in ${r.orders} orders` : '';
     if (r.qty > 0) done.push(o.type === 'sell' ? `🔴 Sold ${r.qty} ${o.symbol} (≈${usd(r.usd || r.qty * (px[o.symbol] || 0))})${n} · ${o.why}` : `🟢 Bought ${o.symbol} with ${usd(r.usd || total)}${n} · ${o.why}`);
-    if (o.type === 'buy') { free -= r.usd || (r.qty > 0 ? total : 0); if (r.qty > 0 && o.symbol !== 'BTC') bought++; }
+    if (o.type === 'buy') { free -= r.usd || (r.qty > 0 ? total : 0); if (r.qty > 0 && o.symbol !== 'BTC') bought.push(o.symbol); }
     if (r.problem) {
       failed.push({ buy: o.type === 'buy', text: `${o.type} ${o.symbol}${r.qty > 0 ? ' (only partly done)' : ''}: ${r.problem}` });
       const old = (stops[o.symbol] || [])[0]; if (o.type === 'sell' && old) restore.push({ symbol: o.symbol, trigger: +old.triggerPrice });
@@ -224,7 +224,9 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
     const { bal, px, inst, stops, turnover, earn } = await gather(bx, scan, cfg);
     const earnOk = earn && !earn.error ? earn : null;
     const moving = await inTransit(bx, st);
-    const p = plan({ scan, bal, px, inst, stops, turnover, earn: earnOk, transit: moving.usdt, cfg, now });
+    // the picks this bot bought and still holds, so one the scan loses sight of is never mistaken for someone else's coin
+    st.picks = (st.picks || []).filter(s => (bal[s] || 0) * (px[s] ?? Infinity) >= 1);
+    const p = plan({ scan, bal, px, inst, stops, turnover, earn: earnOk, transit: moving.usdt, own: st.picks, cfg, now });
     if (!p.ok) return halt(p.reason);
     // 4. circuit breaker: a sudden fall in the account's value pauses the bot until you check and send /resume
     // (the whole account, not just the capped amount the bot manages, so a loss above the cap can't hide; and coins the
@@ -236,11 +238,11 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
     log(`Plan: ${p.orders.length} order(s), ${p.stops.length} stop-loss change(s), ${p.earn.length} Earn move(s).`);
     const redeem = await moveEarn(bx, p.earn.filter(m => m.type === 'redeem'), earnOk && earnOk.product, day, st); save();
     const ex = await execute(bx, p.orders, px, day, { stops, wait });
-    st.buys.n += ex.bought; save(); // saved at once, so a crash later in the run can't lose the day's count
+    st.buys.n += ex.bought.length; st.picks = [...new Set([...st.picks, ...ex.bought])]; save(); // saved at once, so a crash later in the run can't lose the day's count
     // stop-losses always go on, even after a failed order: coins just bought must never be left without one
     const done = [...redeem, ...ex.done, ...await placeStops(bx, [...p.stops, ...ex.restore], inst, day, px, wait)];
     if (!ex.failed.length) done.push(...await moveEarn(bx, p.earn.filter(m => m.type === 'stake'), earnOk && earnOk.product, day, st));
-    done.push(...p.notes.map(n => `ℹ️ ${n}`));
+    const fresh = p.notes.filter(n => !st.notified.said.includes(n)); st.notified.said.push(...fresh); done.push(...fresh); // each notice once a day, not every run
     if (ex.failed.length) { await send(`${tag}\n${[...done, ...ex.failed.map(f => `❌ Order failed: ${f.text}`)].join('\n')}\nThe bot tries again on its next run this morning. If this is the last message today, check Bybit.`).catch(() => {}); save();
       log('Auto-trade: an order failed (details in Telegram).'); process.exitCode = 1; return { done: false, reason: 'an order failed', plan: p }; }
     if (earn && earn.error && cfg.earn !== false && !scan.market.coreUp) done.push(`⚠️ Bybit Earn not used today (${earn.error}). Check the key has Earn permission, or set AT_EARN to off.`);

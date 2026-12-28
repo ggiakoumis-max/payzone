@@ -44,18 +44,20 @@ function safetyCheck(scan, px, cfg, now) {
 // 2. Picks (only with scope core+picks): sell what the model has exited, keep what it holds, buy fresh signals.
 // Only coins in today's scan are managed: anything else in the account (a stablecoin, a reward token, a coin that left the
 // top 100) is left alone and not counted, and the Telegram report says so.
-function planPicks(scan, bal, px, value, V, cfg, coins, turnover) {
-  const held = Object.keys(bal).filter(s => s !== 'USDT' && s !== 'BTC' && coins.has(s) && px[s] > 0 && value(s) >= cfg.minUsd);
+// own: picks this bot bought. If the scan ever has no data for one, it is kept, still counted, and a warning goes out.
+function planPicks(scan, bal, px, value, V, cfg, coins, turnover, own) {
+  const held = Object.keys(bal).filter(s => s !== 'USDT' && s !== 'BTC' && (coins.has(s) || own.has(s)) && px[s] > 0 && value(s) >= cfg.minUsd);
   const sells = [], buys = [], stops = [];
   let used = 0;
   held.forEach(s => {
     const c = coins.get(s);
+    if (!c) { used += value(s); return; } // the bot's own pick, no data today: hold it, its stop-loss on Bybit stays
     if (!isHeld(c)) { sells.push({ type: 'sell', symbol: s, qty: bal[s], why: `Pay Zone has exited ${s}` }); return; }
     used += value(s);
     if (c.safety > 0) stops.push({ symbol: s, trigger: c.safety });
   });
   if (scan.market.btcUp && scan.market.breadthOk !== false) { // new picks need Bitcoin above its 200-day and enough breadth
-    const slots = cfg.maxPicks - held.filter(s => isHeld(coins.get(s))).length;
+    const slots = cfg.maxPicks - held.filter(s => !coins.has(s) || isHeld(coins.get(s))).length;
     const fresh = (scan.picks || []).filter(k => k.type === 'buy' && px[k.sym] > 0 && value(k.sym) < cfg.minUsd);
     fresh.slice(0, Math.max(0, Math.min(slots, cfg.maxBuys))).forEach(k => {
       if (Math.abs(px[k.sym] / k.entry - 1) > cfg.priceTol) return; // moved too far since the signal
@@ -120,24 +122,25 @@ function applyLimits(o, inst, px, cfg) {
 // cfg: overrides of DEFAULTS · now: time in ms
 // turnover: Bybit's 24-hour traded value by coin, for the new-pick check (optional; without it the check is skipped)
 // transit: USDT redeemed from Earn that hasn't arrived yet: still your money, but it can't be spent today
-function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, earn = null, transit = 0, cfg: overrides = {}, now = Date.now() }) {
+function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, earn = null, transit = 0, own = [], cfg: overrides = {}, now = Date.now() }) {
   const cfg = Object.assign({}, DEFAULTS, overrides);
   const refuse = reason => ({ ok: false, reason, orders: [], stops: [] });
   const bad = safetyCheck(scan, px, cfg, now); if (bad) return refuse(bad);
 
   const value = s => (bal[s] || 0) * (px[s] || 0);
   const picksOn = /picks/.test(cfg.scope);
-  const coins = new Map((scan.coins || []).map(c => [c.sym, c]));
+  const coins = new Map([...(scan.followed || []), ...(scan.coins || [])].map(c => [c.sym, c])), mine = new Set(own); // followed: open positions the scan keeps watching outside its list
   const others = Object.keys(bal).filter(s => s !== 'USDT' && s !== 'BTC' && value(s) >= cfg.minUsd);
-  const pickCoins = picksOn ? others.filter(s => coins.has(s) && px[s] > 0) : [];
-  const notes = picksOn ? others.filter(s => !coins.has(s)).map(s => `${s} is in the account but not in today's scan: left alone (not sold, not counted)`) : [];
+  const pickCoins = picksOn ? others.filter(s => (coins.has(s) || mine.has(s)) && px[s] > 0) : [];
+  const notes = picksOn ? others.filter(s => !coins.has(s) && !mine.has(s)).map(s => `ℹ️ ${s} is in the account but not in today's scan: left alone (not sold, not counted)`) : [];
+  if (picksOn) others.filter(s => !coins.has(s) && mine.has(s)).forEach(s => notes.push(`🔴 CHECK ${s}: the bot holds it, but today's scan has no data for it. Its stop-loss on Bybit ${(stops[s] || []).length ? `stays at $${stops[s][0].triggerPrice} and isn't trailing` : 'is MISSING'}, and an exit can't be signalled. If this message comes again tomorrow, look after it by hand.`));
   const total = (bal.USDT || 0) + transit + (earn && earn.bal || 0) + value('BTC') + pickCoins.reduce((a, s) => a + value(s), 0);
   const V = Math.min(total, cfg.capUsd);
   // everything in the account that has a price, managed or not: what the circuit breaker watches
   const account = (bal.USDT || 0) + transit + (earn && earn.bal || 0) + Object.keys(bal).filter(s => s !== 'USDT' && px[s] > 0).reduce((a, s) => a + value(s), 0);
   if (!(V >= cfg.minUsd)) return refuse('nothing to trade: the account is empty');
 
-  const P = picksOn ? planPicks(scan, bal, px, value, V, cfg, coins, turnover) : { sells: [], buys: [], stops: [], used: 0 };
+  const P = picksOn ? planPicks(scan, bal, px, value, V, cfg, coins, turnover, mine) : { sells: [], buys: [], stops: [], used: 0 };
   let core = planCore(scan.market.coreUp, value('BTC'), Math.max(0, V - P.used), V, cfg, px, bal);
   // the 5% band is for rebalancing only: when today's picks need more USDT than is free (cash plus today's sales), sell just
   // enough Bitcoin to pay for them (0.5% extra for fees and price moves). Without this, a pick smaller than 5% of the account

@@ -360,6 +360,20 @@ function fakeBybit({ bal, px, fail = null, partial = null, lost = null, earn = 0
     fx.bal.USDT += fx.redeeming; Object.keys(fx.redeems).forEach(k => fx.redeems[k] = 'Success');
     const c = await run(up, fx); assert(c.r.done, c.r.reason); assert(fx.bal.BTC * 50000 > 1980, 'in Bitcoin: $' + fx.bal.BTC * 50000);
   });
+  await test('a pick followed outside the scan\'s list: its stop trails and its exit is sold', async () => {
+    const fx = fakeBybit({ bal: { USDT: 0, BTC: 0.04, SOL: 10 }, px: { BTC: 50000, SOL: 100 } }); fx.stops.SOLUSDT = [{ triggerPrice: '80', qty: '10' }];
+    const f = c => scanOf({ top: { followed: [Object.assign({ sym: 'SOL', top50: false }, c)] } });
+    const a = await run(f({ status: 'in', safety: 85 }), fx, { AT_EARN: 'off' }); assert(a.r.done, a.r.reason); assert.deepStrictEqual(fx.stops.SOLUSDT.map(x => x.triggerPrice), ['85']); assert.strictEqual(Math.round(a.r.plan.value), 3000);
+    await run(f({ status: 'sell' }), fx, { AT_EARN: 'off' }); assert(fx.bal.SOL < 1e-6, 'not sold');
+  });
+  await test('the bot\'s own pick with no data in the scan: kept, counted, its stop left in place, one clear warning a day', async () => {
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 100 } });
+    await run(scanOf({ picks: [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.1, safety: 85 }] }), fx, { AT_EARN: 'off' }); const sol = fx.bal.SOL; assert(sol > 0);
+    const day2 = scanOf({ top: { ranAt: new Date(NOW + 864e5).toISOString() } });
+    const b = await run(day2, fx, { AT_EARN: 'off' }, NOW + 864e5); assert(b.r.done, b.r.reason); assert(/🔴 CHECK SOL/.test(b.sent[0]) && /stays at \$85/.test(b.sent[0]), b.sent[0]);
+    assert.strictEqual(fx.bal.SOL, sol); assert.strictEqual(fx.stops.SOLUSDT.length, 1); assert(b.r.plan.value > 1990, 'SOL must still count: ' + b.r.plan.value);
+    const c = await run(day2, fx, { AT_EARN: 'off' }, NOW + 864e5); assert.strictEqual(c.sent.length, 0, 'the same warning should not repeat every run');
+  });
   await test('a failed order stops the buying and alerts', async () => {
     const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000 }, fail: b => b.side === 'Buy' });
     const { r, sent } = await run(scanOf(), fx); process.exitCode = 0;
