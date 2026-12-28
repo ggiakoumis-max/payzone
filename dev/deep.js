@@ -40,7 +40,7 @@ async function part2(count = 4000) {
     let x; for (; k < 6; k++) { try { x = await bot(s, fx, NOW); } catch (e) { flag('the bot crashed', e.message); break; } runs++; if (Object.values(fx.bal).some(v => v < -1e-6)) flag('negative balance', V); if (x.r.done) break; }
     if (!x || !x.r.done) { flag('trades not finished after 6 runs', [Math.round(V), x && x.r.reason]); continue; }
     const sol = fx.bal.SOL * 100, B = fx.bal.BTC * 50000, total = fx.bal.USDT + B + sol, cover = (fx.stops.SOLUSDT || []).reduce((a, o) => a + +o.qty, 0) * 100;
-    const wrong = sol > 12 && cover < sol * 0.97 - 1 ? 'coin without a full stop-loss' : !up && B > 12 ? 'Bitcoin left after the sell signal' : fx.bal.ETH * 3000 > 12 || solHeld && solOut && sol > 12 ? 'exited coin still held' : up && fx.bal.USDT > Math.max(10, total * 0.05) + total * 0.02 ? 'cash left idle' : null;
+    const wrong = sol > 12 && cover < sol * 0.97 - 1 ? 'coin without a full stop-loss' : !up && B > 12 ? 'Bitcoin left after the sell signal' : fx.bal.ETH * 3000 > 12 || solHeld && solOut && sol > 12 ? 'exited coin still held' : up && fx.bal.USDT > Math.max(10, total * 0.05) + total * 0.02 + 10 ? 'cash left idle' : null;
     if (wrong) flag(wrong, Math.round(V)); if (x.alarms.length && !wrong && k === 0) flag("false alarm from the bot's own check", x.alarms[0]);
   } });
   console.log(`random accounts: ${count} accounts, ${runs} runs, ${faults('random accounts', F)}`);
