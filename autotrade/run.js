@@ -20,6 +20,7 @@ const { client } = require('./bybit');
 const { plan, DEFAULTS } = require('./plan');
 const { telegram } = require('./telegram');
 const { keyCheck, tripCheck, coreCheck, commands } = require('./guard');
+const { accountCheck, dryRunCheck } = require('./check');
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const usd = v => '$' + (Math.round(v * 100) / 100).toLocaleString('en-US');
@@ -137,7 +138,7 @@ async function trade(bx, o, total, day, wait) {
 // after a failed buy, no more buys. `restore`: picks that should have been sold but weren't, which need their stop-loss back.
 async function execute(bx, orders, px, day, { stops = {}, wait = pause } = {}) {
   const done = [], failed = [], restore = [];
-  const bought = []; let free = null;
+  const bought = [], traded = []; let free = null;
   for (const o of orders) {
     let total = o.qty;
     if (o.type === 'buy') {
@@ -149,12 +150,13 @@ async function execute(bx, orders, px, day, { stops = {}, wait = pause } = {}) {
     const r = await trade(bx, o, total, day, wait), n = r.orders > 1 ? ` in ${r.orders} orders` : '';
     if (r.qty > 0) done.push(o.type === 'sell' ? `🔴 Sold ${r.qty} ${o.symbol} (≈${usd(r.usd || r.qty * (px[o.symbol] || 0))})${n} · ${o.why}` : `🟢 Bought ${o.symbol} with ${usd(r.usd || total)}${n} · ${o.why}`);
     if (o.type === 'buy') { free -= r.usd || (r.qty > 0 ? total : 0); if (r.qty > 0 && o.symbol !== 'BTC') bought.push(o.symbol); }
+    if (r.qty > 0) traded.push(`${o.type === 'sell' ? 'Sell' : 'Buy'} ${o.symbol}`);
     if (r.problem) {
       failed.push({ buy: o.type === 'buy', text: `${o.type} ${o.symbol}${r.qty > 0 ? ' (only partly done)' : ''}: ${r.problem}` });
       const old = (stops[o.symbol] || [])[0]; if (o.type === 'sell' && old) restore.push({ symbol: o.symbol, trigger: +old.triggerPrice });
     }
   }
-  return { done, bought, failed, restore };
+  return { done, bought, traded, failed, restore };
 }
 
 // Stop-losses go on after the trades, sized to the coins actually held now.
@@ -173,6 +175,23 @@ async function placeStops(bx, wanted, inst, day, px, wait = pause) {
     done.push(err ? `❌ Couldn't set the ${w.symbol} stop-loss (${err.message}). Set it by hand at $${w.trigger}.` : `🛡️ Stop-loss for ${w.symbol} at $${w.trigger}`);
   }
   return done;
+}
+
+// The check after trading (check.js): reads the account again and compares it with what it should be. Bybit can need a moment to
+// show a trade everywhere, so a fault only counts if it is still there on the third look.
+async function recheck(bx, x, wait) {
+  let r = { red: [], minor: [] };
+  for (let k = 0; k < 3; k++) {
+    if (k) await wait(4000);
+    try {
+      const bal = await bx.balances(), stops = {};
+      for (const s of Object.keys(bal)) if (s !== 'USDT' && s !== 'BTC' && bal[s] * (x.px[s] || 0) >= 12) stops[s] = await bx.openStops(pair(s));
+      let other = x.moved(); if (x.earnOn) other += await bx.earnBalance('USDT');
+      r = accountCheck(Object.assign({}, x, { after: { bal, stops }, open: await bx.openOrders(), other }));
+    } catch (e) { r = { red: [`the account couldn't be read again after trading (${e.message}), so today's result isn't confirmed. Check Bybit`], minor: [] }; }
+    if (!r.red.length) break;
+  }
+  return r;
 }
 
 // State kept between runs (on the server): Telegram position, paused flag, last managed value, notices already sent today.
@@ -203,7 +222,7 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
     for (const c of cmds) {
       if (c === 'stop') { st.paused = 'you sent /stop'; await send(`${tag}\n⏸️ Paused by your /stop. No trades until you send /resume. Stop-losses already on Bybit stay in place.`).catch(() => {}); }
       if (c === 'resume') { st.paused = null; st.lastValue = null; await send(`${tag}\n▶️ Resumed. Trading restarts on the next run.`).catch(() => {}); }
-      if (c === 'status') await send(`${tag}\n${st.paused ? `⏸️ Paused (${st.paused}). Send /resume to restart.` : '▶️ Running.'}${st.lastValue ? ` Last managed value ≈ ${usd(st.lastValue)}.` : ''}`).catch(() => {});
+      if (c === 'status') await send(`${tag}\n${st.paused ? `⏸️ Paused (${st.paused}). Send /resume to restart.` : '▶️ Running.'}${st.lastValue ? ` Last managed value ≈ ${usd(st.lastValue)}.` : ''}${st.check ? `\nLast check (${st.check.day}): ${st.check.red.length ? '🔴 ' + st.check.red.join('\n🔴 ') : '🟢 the account matches the plan'}${st.check.minor.length ? '\n🟡 ' + st.check.minor.join('\n🟡 ') : ''}` : ''}`).catch(() => {});
     }
   } catch (e) { log("Couldn't read Telegram commands:", e.message); }
   if (st.paused) return halt(`paused (${st.paused}). Send /resume in Telegram to restart`);
@@ -237,11 +256,19 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
     if (known) { st.lastValue = p.account; st.hadEarn = !!(earnOk && earnOk.bal > 0); }
     log(`Plan: ${p.orders.length} order(s), ${p.stops.length} stop-loss change(s), ${p.earn.length} Earn move(s).`);
     const redeem = await moveEarn(bx, p.earn.filter(m => m.type === 'redeem'), earnOk && earnOk.product, day, st); save();
-    const ex = await execute(bx, p.orders, px, day, { stops, wait });
+    const heldBefore = st.picks.slice(), ex = await execute(bx, p.orders, px, day, { stops, wait });
     st.buys.n += ex.bought.length; st.picks = [...new Set([...st.picks, ...ex.bought])]; save(); // saved at once, so a crash later in the run can't lose the day's count
     // stop-losses always go on, even after a failed order: coins just bought must never be left without one
     const done = [...redeem, ...ex.done, ...await placeStops(bx, [...p.stops, ...ex.restore], inst, day, px, wait)];
     if (!ex.failed.length) done.push(...await moveEarn(bx, p.earn.filter(m => m.type === 'stake'), earnOk && earnOk.product, day, st));
+    // 5. look again: does the account now match the scan? (check.js)
+    const date = new Date(now).toISOString().slice(0, 10); st.trades = Object.fromEntries(Object.entries(Object.assign({ [date]: [] }, st.trades)).sort().slice(-5));
+    st.trades[date] = [...new Set([...st.trades[date], ...ex.traded])];
+    const chk = await recheck(bx, { scan, px, inst, own: st.picks, value: p.value, cfg: Object.assign({}, DEFAULTS, cfg), buys: st.buys.n, maxBuys: settings(env).maxBuys ?? DEFAULTS.maxBuys, earnOn: !!earnOk,
+      before: { bal, stops, other: moving.usdt + (earnOk ? earnOk.bal : 0) }, moved: () => (st.redeems || []).reduce((a, r) => a + r.usdt, 0) }, wait);
+    chk.minor.push(...dryRunCheck(scan, Object.fromEntries(Object.entries(st.trades).filter(([d]) => d < date)), heldBefore));
+    st.check = { day: date, red: chk.red, minor: chk.minor }; log(`Check after trading: ${chk.red.length ? chk.red.length + ' problem(s), details in Telegram' : 'the account matches the plan'}.`);
+    const alarms = chk.red.filter(x => !(ex.failed.length && /should/.test(x) && !/stop-loss/.test(x))).map(x => `🔴 CHECK: ${x}`).filter(x => !st.notified.said.includes(x)); st.notified.said.push(...alarms); done.push(...alarms); // a failed order already has its own line
     const fresh = p.notes.filter(n => !st.notified.said.includes(n)); st.notified.said.push(...fresh); done.push(...fresh); // each notice once a day, not every run
     if (ex.failed.length) { await send(`${tag}\n${[...done, ...ex.failed.map(f => `❌ Order failed: ${f.text}`)].join('\n')}\nThe bot tries again on its next run this morning. If this is the last message today, check Bybit.`).catch(() => {}); save();
       log('Auto-trade: an order failed (details in Telegram).'); process.exitCode = 1; return { done: false, reason: 'an order failed', plan: p }; }
@@ -255,4 +282,5 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
 }
 
 module.exports = { main, settings };
-if (require.main === module) main().catch(e => { console.error(e); process.exitCode = 1; });
+if (require.main === module) main().catch(async e => { console.error(e); process.exitCode = 1; // a crash must never be silent
+  await telegram(process.env).send(`🤖 PAY ZONE BOT CRASHED\n${String(e && e.message || e).slice(0, 200)}\nStop-losses already on Bybit stay in place. It tries again on its next run. If this message keeps coming, check Bybit and ask Claude to look.`).catch(() => {}); });

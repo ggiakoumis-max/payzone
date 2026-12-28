@@ -50,6 +50,8 @@ function client({ mode, key, secret, fetchFn = fetch, recvWindow = 10000, now = 
     stopLoss: (symbol, qty, triggerPrice, linkId) => call('POST', '/v5/order/create', { category: 'spot', symbol, side: 'Sell', orderType: 'Market', qty: String(qty), triggerPrice: String(triggerPrice), orderFilter: 'tpslOrder', orderLinkId: linkId }),
     cancelStops: symbol => call('POST', '/v5/order/cancel-all', { category: 'spot', symbol, orderFilter: 'tpslOrder' }),
     openStops: async symbol => { const r = await call('GET', '/v5/order/realtime', { category: 'spot', symbol, orderFilter: 'tpslOrder' }); return r.list || []; },
+    // every order still resting on Bybit, any coin (for the check after trading)
+    openOrders: async () => { const r = await call('GET', '/v5/order/realtime', { category: 'spot', limit: 50 }); return r.list || []; },
     // Bybit Earn, Flexible Savings (needs the key's Earn permission; never withdrawal). Redeeming can take up to 48 hours.
     earnProduct: async coin => { const r = await call('GET', '/v5/earn/product', { category: 'FlexibleSaving', coin }, false); const p = (r.list || []).find(x => x.status === 'Available');
       return p ? { productId: p.productId, min: +p.minStakeAmount || 0, max: +p.maxStakeAmount || Infinity, precision: +p.precision || 4, apr: p.estimateApr } : null; },

@@ -7,6 +7,7 @@ Places the model's orders on Bybit spot after the daily scan. It runs on a small
 | File | What it does |
 |---|---|
 | `plan.js` | The brain. Pure maths, no internet: today's scan + your balances → the orders. Data checks first. |
+| `check.js` | The check after trading: reads the account again and compares it with the scan (stops, exits, Bitcoin, stray orders, lost money). Faults go to Telegram; `/status` shows the last result. |
 | `guard.js` | The safety guards: the key check, the circuit breaker and your Telegram commands. |
 | `bybit.js` | Talks to Bybit (testnet or live): prices, volumes, lot rules, balances, orders, stop-losses, Earn, the key's permissions. |
 | `telegram.js` | Reports to your Telegram chat and reads your commands. |
