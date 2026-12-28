@@ -237,7 +237,7 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
     if (!env.AT_CHECK_NOW && st.checkedOn === day) { log('Check-only run: already done today.'); save(); return { done: true, reason: 'already checked today' }; }
     if (!env.AT_CHECK_NOW && !(Date.parse(scan.ranAt) >= Date.UTC(+day.slice(0, 4), day.slice(4, 6) - 1, +day.slice(6), 0, 5))) return halt("today's scan hasn't run yet"); // the next run this morning looks again
     let c; try { c = await checkOnly({ bx, scan, cfg, gather, now }); } catch (e) { return halt(`the check-only run failed: ${e.message}`, true); }
-    const sent = await send(c.text).then(() => true, () => false); if (sent) st.checkedOn = day; save(); // amounts go to Telegram only, never to the log
+    const sent = await send(c.text).then(x => !/skipped/.test(x), () => false); if (sent) st.checkedOn = day; save(); // amounts go to Telegram only, never to the log
     log(`Check-only run: ${c.ok ? 'passed' : c.bad.length + ' problem(s)'}, ${c.warn.length} note(s). ${sent ? 'Report sent to Telegram.' : "The report could NOT be sent to Telegram: check TG_TOKEN and TG_CHAT."}`);
     if (!c.ok || !sent) process.exitCode = 1; return { done: c.ok, reason: c.ok ? 'checked' : c.bad[0], check: c };
   }

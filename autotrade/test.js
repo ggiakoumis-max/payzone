@@ -472,6 +472,11 @@ const { fakeBybit, TRADE_KEY, INST } = require('../dev/fakebybit'); // the prete
     x = await see({ earnOn: false, key: TRADE_KEY }, { AT_EARN: 'on' }); assert(/Earn can't be used/.test(x.sent[0]), x.sent[0]);
     x = await see({}, {}, Object.assign({}, CS, { ranAt: new Date(NOW - 864e5).toISOString() })); assert(/would stop here: today's scan hasn't run/.test(x.sent[0]), x.sent[0]);
   });
+  await test('check-only: says so when Telegram is not set up', async () => {
+    const fx = mk(), log = console.log, lines = []; fs.writeFileSync(file, JSON.stringify(CS)); console.log = (...a) => lines.push(a.join(' '));
+    try { await main({ env: Object.assign({ BYBIT_KEY: 'k', BYBIT_SECRET: 's' }, CHECK), fetchFn: fx.fetch, wait: async () => {}, now: NOW, scanFile: file, stateFile: fx.stateFile }); } finally { console.log = log; }
+    assert(/could NOT be sent/.test(lines.join()), lines.join());
+  });
   await test('check-only on the daily schedule waits for today\'s scan, then reports', async () => {
     const fx = mk(), E = { AUTOTRADE: 'check', AT_EARN: 'off' }, a = await run(Object.assign({}, CS, { ranAt: new Date(NOW - 864e5).toISOString() }), fx, E), b = await run(CS, fx, E);
     assert(/hasn't run yet/.test(a.sent[0]) && /CHECK-ONLY RUN/.test(b.sent[0]), a.sent + b.sent);
