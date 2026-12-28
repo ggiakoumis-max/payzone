@@ -112,6 +112,16 @@ function fakeBybit({ bal, px, fail = null, earn = 0, earnOn = true, key = TRADE_
     const sol = p.orders.find(o => o.symbol === 'SOL'), btc = p.orders.find(o => o.symbol === 'BTC');
     assert.strictEqual(sol.usdt, 200); assert.strictEqual(btc.usdt, 1800); assert.deepStrictEqual(p.stops, [{ symbol: 'SOL', trigger: 85 }]);
   });
+  await test('picks: a small pick is still bought when the core holds all the Bitcoin (sells just enough Bitcoin to pay for it)', () => {
+    // the 12 Oct 2026 NEAR case: $986 account all in Bitcoin, $1 USDT, a $33 pick (under the 5% core band)
+    const scan = scanOf({ picks: [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.3, safety: 52 }] });
+    const p = plan({ scan, bal: { USDT: 1, BTC: 0.0197 }, px: { BTC: 50000, SOL: 100 }, inst: INST, now: NOW });
+    const sol = p.orders.find(o => o.symbol === 'SOL' && o.type === 'buy'), btc = p.orders.find(o => o.symbol === 'BTC');
+    assert.ok(sol, 'the pick was skipped: ' + JSON.stringify(p.orders));
+    assert.ok(Math.abs(sol.usdt - 0.01 / 0.3 * 986) < 0.02, 'pick size ' + sol.usdt);
+    assert.ok(btc && btc.type === 'sell' && btc.qty * 50000 >= sol.usdt - 1 && btc.qty * 50000 < sol.usdt * 1.02, 'Bitcoin sale should just cover the pick: ' + JSON.stringify(btc));
+    assert.ok(p.orders.indexOf(btc) < p.orders.indexOf(sol), 'sell first, then buy');
+  });
   await test('picks: sell a coin the model has exited; no new picks while Bitcoin is below its 200-day', () => {
     const scan = scanOf({ market: { btcUp: false }, coins: [{ sym: 'ETH', status: 'sell' }], picks: [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.1, safety: 85 }] });
     const p = plan({ scan, bal: { USDT: 10, BTC: 0.03, ETH: 0.2 }, px: { BTC: 50000, ETH: 3000, SOL: 100 }, inst: INST, now: NOW, cfg: { scope: 'core+picks' } });

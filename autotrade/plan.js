@@ -130,7 +130,16 @@ function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, earn = nu
   if (!(V >= cfg.minUsd)) return refuse('nothing to trade: the account is empty');
 
   const P = picksOn ? planPicks(scan, bal, px, value, V, cfg, coins, turnover) : { sells: [], buys: [], stops: [], used: 0 };
-  const core = planCore(scan.market.coreUp, value('BTC'), Math.max(0, V - P.used), V, cfg, px, bal);
+  let core = planCore(scan.market.coreUp, value('BTC'), Math.max(0, V - P.used), V, cfg, px, bal);
+  // the 5% band is for rebalancing only: when today's picks need more USDT than is free (cash plus today's sales), sell just
+  // enough Bitcoin to pay for them (0.5% extra for fees and price moves). Without this, a pick smaller than 5% of the account
+  // was never bought while the core held Bitcoin. Earn is not counted: Bybit can take time to redeem it.
+  const pickNeed = P.buys.reduce((a, o) => a + o.usdt, 0);
+  const have = (bal.USDT || 0) + P.sells.reduce((a, o) => a + o.qty * (px[o.symbol] || 0), 0) + (core && core.type === 'sell' ? core.qty * px.BTC : 0);
+  if (pickNeed > have && (bal.BTC || 0) > 0 && px.BTC > 0 && !(core && core.type === 'buy')) {
+    const q = Math.min(bal.BTC, ((core && core.type === 'sell' ? core.qty * px.BTC : 0) + Math.max((pickNeed - have) * 1.005, cfg.minUsd * 1.01)) / px.BTC);
+    core = { type: 'sell', symbol: 'BTC', qty: q, why: core && core.type === 'sell' ? core.why : 'free cash for today\'s picks' };
+  }
 
   // sells first, then buys paid from USDT plus the sale proceeds
   const sells = [...(core && core.type === 'sell' ? [core] : []), ...P.sells];
