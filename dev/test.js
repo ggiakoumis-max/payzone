@@ -10,6 +10,7 @@ const ROOT = path.join(__dirname, '..');
 const { RULES, indicators, walk } = require('../engine/rules');
 const { scan } = require('../engine/scan');
 const { DEFAULTS: BOT } = require('../autotrade/plan');
+const { botSim } = require('../engine/botsim');
 const { fakeMarket, scanInputs, DAY } = require('./fake');
 const { buildAlert, tradeLines } = require('../scan/alert');
 const { main } = require('../scan/run');
@@ -92,9 +93,10 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     const L = result.live, B = L.bot;
     ok(B && !B.error && B.eq.length === L.eq.length, 'no dry run');
     ok(B.risk === BOT.risk, 'dry run is not at the bot risk');
+    ok(B.eq.length && B.eq[0] > 1900 && B.eq[0] < 2100 && L.botModel[0] > 1900, 'dry run and its comparison should start with $2,000');
     ok(Math.abs(B.eq.at(-1) / L.botModel.at(-1) - 1) < 0.001, `dry run ${B.eq.at(-1)} vs model at bot settings ${L.botModel.at(-1)}`); // within 0.1%: the bot moves cash only when 5% off target
     ok(B.cash && B.cash.usdt + B.cash.earn + B.cash.btc > 0, 'dry run should report where its cash sits');
-    ok(L.botModel.at(-1) < L.eq.at(-1), 'part of the cash should be out of Earn, so less interest than the plan model');
+    ok(L.botModel.at(-1) / L.botModel[0] < L.eq.at(-1) / L.eq[0], 'part of the cash should be out of Earn, so less interest than the plan model');
   });
   await test('bot dry run: follows the bot protocol in a rising market (3 buys a day, 5% price check, Bybit safety stop)', async () => {
     const LIVE0 = Date.UTC(2026, 9, 1) / DAY, G1 = LIVE0 - 260, m = fakeMarket({ last: Date.UTC(2026, 11, 20) / DAY });
@@ -109,6 +111,31 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     const safe = f.filter(x => /safety/.test(x.order));
     ok(safe.length >= 1, 'expected a Bybit safety stop to fire');
     ok(safe.every(x => x.fill <= x.ref + 1e-9), 'a safety stop filled above its stop price');
+  });
+  // ---- the shared bot engine (engine/botsim.js) on hand-made markets with known answers ----
+  const simBase = (o = {}) => Object.assign({ n: 365, start: 1000, cfg: BOT, cost: 0.001, cashYield: 0.04, label: i => 'd' + i,
+    btcOpen: () => 100, btcClose: i => i >= 0 ? 100 : null, coreUp: () => false, picksOn: () => false, earnShare: () => 0, cands: () => [] }, o);
+  await test('bot engine: cash in a bear market earns interest only on the 90% in Earn', () => {
+    const r = botSim(simBase({ earnShare: () => 0.9 }));
+    const want = 1000 + 900 * (Math.pow(1 + 0.04 / 365, 363) - 1); // moved into Earn on the first morning
+    ok(Math.abs(r.eq.at(-1) - want) < 0.5, `got ${r.eq.at(-1)}, expected about ${want.toFixed(2)}`);
+    ok(r.cash.btc === 0 && Math.abs(r.cash.earn / (r.cash.earn + r.cash.usdt) - 0.9) < 0.06, 'Earn share: ' + JSON.stringify(r.cash));
+  });
+  await test('bot engine: a big account buys the Bitcoin core in $5,000 orders, one a day', () => {
+    const r = botSim(simBase({ n: 6, start: 20000, coreUp: () => true }));
+    const buys = r.fills.filter(f => f.order === 'Buy BTC (core)');
+    ok(buys.length === 4, 'core buys: ' + buys.length);
+    ok(Math.abs(r.cash.btc - 20000 * 0.999) < 25, 'Bitcoin after 4 days: ' + r.cash.btc);
+  });
+  await test('bot engine: the Bybit safety stop sells at the stop, or at the open when the coin opens below it', () => {
+    const mk = (openDay2) => { const x = { sym: 'AAA', ep: 10, risk: 0.2, xp: null, exitAt: () => false, safetyNow: 7,
+      open: i => i === 1 ? 10 : i === 2 ? openDay2 : 6, low: i => i === 2 ? 5 : 9.5, close: i => i >= 2 ? 6 : 10, safety: () => 7 };
+      return botSim(simBase({ n: 4, picksOn: () => true, cands: i => i === 0 ? [{ x, size: 1 }] : [] })); };
+    const a = mk(9), b = mk(6.5);
+    const sa = a.fills.find(f => /safety/.test(f.order)), sb = b.fills.find(f => /safety/.test(f.order));
+    ok(sa && sa.fill === 7 && sa.date === 'd2', 'stop fill: ' + JSON.stringify(sa));
+    ok(sb && sb.fill === 6.5, 'gap below the stop fills at the open: ' + JSON.stringify(sb));
+    ok(a.closed.length === 1 && a.closed[0].why === 'safety' && a.open.length === 0, 'position not closed');
   });
   await test('scan: picks on a day with buy signals (made-up market cut 1,200 days earlier)', async () => {
     const cut = LAST - 1200;
@@ -138,7 +165,11 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(r.usdtDom && r.usdtDom.rows.length === 7 && r.usdtDom.rows[0].s2019 === r.tilt[3].s2019 && r.usdtDom.rows[0].core2019 === r.earn.runs[0].core2019 && r.usdtDom.rows.every(x => isFinite(x.s2019)) && r.usdtDom.lead.n >= 0, 'USDT dominance test missing, or its "now" row differs');
     ok(r.daxx && r.daxx.rows.length === 9 && r.daxx.rows[0].s2019 === r.tilt[3].s2019 && r.daxx.rows.every(x => isFinite(x.s2019)) && r.daxx.rows.slice(6).every(x => x.filled > 0 && x.filled < 1), 'Daxx test missing, or its "now" row differs');
     ok(r.pizzino && r.pizzino.rows.length === 8 && r.pizzino.rows[0].s2019 === r.tilt[3].s2019 && r.pizzino.rows.every(x => isFinite(x.s2019)) && r.pizzino.fngDays > 0, 'Pizzino test missing, or its "now" row differs');
-    delete r.usdtDom; delete r.daxx; delete r.pizzino;
+    ok(Array.isArray(r.botHist) && r.botHist.length === 4 && r.botHist.every(x => isFinite(x.bot.final) && x.bot.final > 0 && x.bot.dd <= 0 && isFinite(x.core.final) && isFinite(x.btc.final)), 'historic bot dry run missing');
+    ok(r.botHist[1].core.final === r.earn.runs[1].core2019 * 2 && r.botHist[2].core.final === r.earn.runs[1].core22 * 2 && r.botHist.every(x => x.start === 2000), 'the historic run\'s Bitcoin core should be the Earn-rule core at $2,000');
+    ok(r.botHist.every(x => Math.abs(Object.values(x.bot.years).reduce((a, v) => a * (1 + v), x.start) / x.bot.final - 1) < 0.005), 'the yearly returns should multiply out to the final value');
+    ok(r.botHist[0].bot.trades > 0 && r.botHist[0].bot.safety >= 0 && r.botHist[0].botCurve.length > 90, 'historic bot dry run from 2018 made no trades');
+    delete r.usdtDom; delete r.daxx; delete r.pizzino; delete r.botHist;
     delete r.ranAt; delete r.seconds; delete r.exec; delete r.tilt; delete r.breadth; delete r.earn; delete r.catchup;
     same('stress-test', r);
   });
