@@ -42,7 +42,8 @@ async function main({ env = process.env, sources = src, send = { sendTelegram, s
   const t0 = Date.now();
   const bybit = await bybitList(sources, BYBIT);
   log('Scanning', UNIVERSE, 'coins…');
-  const result = await scan(UNIVERSE, { list: top => sources.coinList(top, env.CG_KEY), bybit, klines: sources.klines, pause });
+  const result = await scan(UNIVERSE, { list: top => sources.coinList(top, env.CG_KEY), bybit, klines: sources.klines, pause, prev });
+  if (result.followed.length) log('Also following (open positions outside the list):', result.followed.length);
   result.plan = env.PLAN === 'picks' ? 'picks' : 'core';
   if (sources.funding) { try { result.heat = await sources.funding(); log(`Market heat: Bitcoin funding ${(result.heat.fund7 * 100).toFixed(1)}% a year (${result.heat.src})`); } catch (e) { log('Funding rate not reachable:', e.message); } }
   result.source = { candles: sources.state.binanceOK ? 'Binance' : 'OKX', list: env.CG_KEY ? 'CoinGecko' : 'CoinMarketCap', seconds: Math.round((Date.now() - t0) / 1000) };

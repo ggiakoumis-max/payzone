@@ -17,7 +17,7 @@ function tradeLines(scan, prev, mine) {
   mine.forEach(t => {
     const sym = String(t.s || t.sym || '').toUpperCase(), d = String(t.d || t.entryDate || ''), bp = +(t.p || t.entryPx) || 0, my = +(t.st || t.myStop) || 0;
     if (!/^[A-Z0-9]{1,15}$/.test(sym)) return;
-    const c = coins.find(x => x.sym === sym);
+    const c = coins.find(x => x.sym === sym) || (scan.followed || []).find(x => x.sym === sym);
     if (!c) { out.push([4, `⚪ ${sym}: not in today's scan, so Pay Zone has no stop for it. Use your own stop.`]); return; }
     const pl = bp > 0 ? ` (${pct(c.px / bp - 1, 1)})` : '';
     if (c.status === 'sell') { out.push([0, `🔴 SELL ${sym}${pl}: the exit stop was hit on the ${day(c.asOf)} close. Sell on Bybit.`]); return; }
@@ -27,7 +27,7 @@ function tradeLines(scan, prev, mine) {
       return;
     }
     const safe = c.safety, dist = c.stop ? (c.px - c.stop) / c.px : null;
-    const ps = pcoins.find(x => x.sym === sym), rose = ps && ps.safety && safe > ps.safety * 1.005;
+    const ps = pcoins.find(x => x.sym === sym) || ((prev && prev.followed) || []).find(x => x.sym === sym), rose = ps && ps.safety && safe > ps.safety * 1.005;
     const raise = safe && (my ? safe > my * 1.005 : rose);
     if (dist != null && dist < 0.05) out.push([1, `🟠 NEAR STOP ${sym}${pl}: only ${(dist * 100).toFixed(1)}% above the exit stop ${price(c.stop)}. Sell if the next daily close is below it.`]);
     else if (raise) out.push([2, `🟡 RAISE STOP ${sym}${pl}: move your Bybit stop-loss up to ${price(safe)}${my ? ` (from ${price(my)})` : ''}.`]);

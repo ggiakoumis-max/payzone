@@ -357,11 +357,12 @@ function summary(eq, closed, g0, start = 1000) { // start: the capital the run b
   const half = x => Math.round(x / (DRY_START / 1000));
   const botModel = Object.assign({}, BASE, { risk: BOT.risk, exec: 'nextOpen', earn: 'recall' });
   const GAP = [['The bot, as it trades', {}], ['Without the 3-buys-a-day cap', { cfg: { maxBuys: BOT.maxPicks } }], ['Without the Bybit safety stop', { noSafety: true }],
+    ['Bybit safety stop never lowered', { cfg: { ratchetStop: true } }],
     ['Without the 5% core band', { cfg: { driftPct: 0, minUsd: 0.01 } }], ['Without the 5% price check', { cfg: { priceTol: 1 } }],
     ['Without the Bybit volume limits ($2m a day, 1% of it)', { noTurnover: true }],
     ['All of these off', { noTurnover: true, cfg: { maxBuys: BOT.maxPicks, driftPct: 0, minUsd: 0.01, priceTol: 1 }, noSafety: true }]];
   const botGap = GAP.map(([label, over]) => { const a = botRun(M, S19, end, over), b = botRun(M, S22, end, over);
-    return { label, s2019: half(a.final), dd2019: a.dd, s2022: half(b.final), dd2022: b.dd, trades: a.trades }; });
+    return { stops2019: a.safety, stops2022: b.safety, label, s2019: half(a.final), dd2019: a.dd, s2022: half(b.final), dd2022: b.dd, trades: a.trades }; });
   // the bot before 28 Dec 2026 traded at most $5,000 per coin per day, sells included: what that cost, at two account sizes
   const OLD = { noTurnover: true, cfg: { dayCapUsd: 5000 } };
   const botSizes = [2000, 10000].flatMap(start => [['2018-02-01', 'Feb 2018'], [S19, 'Jan 2019']].map(([from, label]) => {
@@ -395,7 +396,7 @@ function summary(eq, closed, g0, start = 1000) { // start: the capital the run b
   if (usdtDom.lead) log(`USDT dominance turned down a median ${usdtDom.lead.median} days before ${usdtDom.lead.n} Bitcoin 150-day buy signals since 2019 (already falling at ${usdtDom.lead.fallingAtBuy} of them)`);
   botHist.forEach(r => log(`Bot dry run from ${r.label}: $${r.bot.final} (worst ${Math.round(r.bot.dd * 100)}%, ${r.bot.trades} picks, ${r.bot.safety} safety stops), Bitcoin core $${r.core.final} (worst ${Math.round(r.core.dd * 100)}%), Bitcoin $${r.btc.final} (worst ${Math.round(r.btc.dd * 100)}%)`));
   botSizes.forEach(r => log(`Bot from ${r.label} with $${r.start}: now $${r.now.final}, old $5,000-a-day bot $${r.old.final}, no volume limits $${r.noVolumeLimit.final}, model $${r.model.final}`));
-  botGap.forEach(r => log(`Bot rule cost, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022}, ${r.trades} picks`));
+  botGap.forEach(r => log(`Bot rule cost, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022}, ${r.trades} picks, ${r.stops2019 ?? '-'} / ${r.stops2022 ?? '-'} safety stops`));
   earn.runs.forEach(r => log(`Earn, ${r.label}: with picks $${r.s2019} / $${r.s2022}, core only $${r.core2019} / $${r.core22}`));
   log(`Earn recall: cash out of Earn 2+ days before ${earn.ready2days} of ${earn.buys} core buys since 2019 (1+ day: ${earn.ready1day})`);
   log(`From 2019: Pay Zone $${v11.final} (worst fall ${Math.round(v11.dd * 100)}%), Bitcoin core $${core.final}, Bitcoin $${btc.final}`);
