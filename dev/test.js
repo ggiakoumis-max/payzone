@@ -209,7 +209,8 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(Array.isArray(r.botGap) && r.botGap.length === 9 && Math.abs(r.botGap[0].s2019 * 2 - r.botHist[1].bot.final) <= 1 && r.botGap.every(x => isFinite(x.s2019) && isFinite(x.s2022)), 'bot rule-cost table missing, or its first row differs from the historic run');
     ok(r.botGap[8].model && r.botGap[8].s2019 === r.earn.runs[1].s2019, 'the model row should be the Earn-rule run at next-open fills');
     ok(r.botSizes.length === 4 && Math.abs(r.botSizes[1].now.final - r.botHist[1].bot.final) <= 1 && r.botSizes.every(x => [x.old, x.now, x.noVolumeLimit, x.model].every(y => y.final > 0)), 'account-size table missing, or it differs from the historic run');
-    delete r.usdtDom; delete r.daxx; delete r.pizzino; delete r.botHist; delete r.botGap; delete r.botSizes;
+    ok(r.botFees.length === 4 && r.botFees.every((x, i) => isFinite(x.s2019) && x.core2019 > 0 && (!i || x.core2019 <= r.botFees[i - 1].core2019)), 'exchange-fee table missing, or a higher fee gave a better result');
+    delete r.usdtDom; delete r.daxx; delete r.pizzino; delete r.botHist; delete r.botGap; delete r.botFees; delete r.botSizes;
     delete r.ranAt; delete r.seconds; delete r.exec; delete r.tilt; delete r.breadth; delete r.earn; delete r.catchup;
     same('stress-test', r);
   });
