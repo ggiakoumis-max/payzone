@@ -416,7 +416,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     const ord = (B.orders || []).length ? `<ul>${B.orders.map(o => `<li>${esc(o.order)} · ${Math.round((o.share || 0) * 100)}% of the account${o.stop ? ` · then a stop-loss at ${price(o.stop)}` : ''}</li>`).join('')}</ul>` : '<span class="fine">No orders: it would do nothing at tomorrow\'s open.</span>';
     const fills = (B.fills || []).slice(-8).reverse();
     el.hidden = false;
-    el.innerHTML = `<div class="hd"><b>🤖 Bot dry run</b><span>Paper only: no real orders. Trades by the Bybit bot's rules and settings: ${Math.round((B.risk || 0.01) * 100)}% risk per pick, at most 3 buys a day, fills at the next open, the 5% core band, the Bybit safety stop-loss, and interest only on the USDT in Earn.</span></div>
+    el.innerHTML = `<div class="hd"><b>🤖 Bot dry run</b><span>Paper only: no real orders. Starts with ${usd(B.start || 1000)} on 1 Oct and trades by the Bybit bot's rules and settings: ${Math.round((B.risk || 0.01) * 100)}% risk per pick, at most 3 buys a day, fills at the next open, the 5% core band, the Bybit safety stop-loss, and interest only on the USDT in Earn.</span></div>
       <div class="row"><div><small>Dry-run account</small><b class="g${g}">${usd(last(B.eq))}</b><span class="fine">model at bot settings ${usd(last(ref))} (${pct(gap, 1)})</span></div>
         <div><small>Orders filled</small><b>${(B.fills || []).length}</b><span class="fine">last 30 kept</span></div>
         <div><small>Avg slippage</small><b>${B.avgSlip == null ? '—' : (B.avgSlip * 100).toFixed(2) + '%'}</b><span class="fine">open vs signal close</span></div></div>
@@ -580,23 +580,24 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
   }
 
   // ---------- stress test ----------
+  const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const usd = v => v == null ? '—' : '$' + Math.round(v).toLocaleString('en-US');
   const pc = (v, d = 0) => v == null ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v * 100).toFixed(d) + '%';
   const hRet = v => v == null ? '' : v >= 0.5 ? 'h1' : v >= 0 ? 'h2' : v >= -0.2 ? 'h3' : 'h4';
   const hAdd = v => v == null ? '' : v >= 0.1 ? 'h1' : v > 0 ? 'h2' : v > -0.1 ? 'h3' : 'h4';
   const hDD = v => v == null ? '' : v > -0.35 ? 'h1' : v > -0.5 ? 'h3' : 'h4';
-  function chart(cv) {
-    const S = [['v11', 'var(--lv1)', 'Pay Zone'], ['core', 'var(--lv2)', 'Bitcoin core only'], ['btc', 'var(--lv3)', 'Bitcoin']];
+  function chart(cv, note = '$1,000 from Jan 2019, log scale', first = 'Pay Zone') {
+    const S = [['v11', 'var(--lv1)', first], ['core', 'var(--lv2)', 'Bitcoin core only'], ['btc', 'var(--lv3)', 'Bitcoin']];
     const all = S.flatMap(([k]) => (cv[k] || []).map(x => x[1])).filter(v => v > 0); if (!all.length) return '';
     const lo = Math.log(Math.min(...all)), hi = Math.log(Math.max(...all)), n = cv.v11.length, W = 600, H = 200;
     const X = i => 40 + i / Math.max(1, n - 1) * (W - 50), Y = v => 10 + (hi - Math.log(Math.max(v, 1))) / Math.max(1e-9, hi - lo) * (H - 30);
     const ticks = [100, 300, 1000, 3000, 10000, 30000, 100000, 300000].filter(v => Math.log(v) >= lo - 0.2 && Math.log(v) <= hi + 0.2);
     const yrs = cv.v11.map((x, i) => [x[0], i]).filter(([d]) => d.endsWith('-01-01'));
-    return `<div class="lv-chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Stress test: $1,000 from 2019, log scale">
+    return `<div class="lv-chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(first)}: ${esc(note)}">
       ${ticks.map(v => `<line x1="40" x2="${W - 10}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grid)"/><text x="36" y="${Y(v) + 4}" text-anchor="end" font-size="10" fill="var(--ink-3)">${v >= 1000 ? '$' + v / 1000 + 'k' : '$' + v}</text>`).join('')}
       ${yrs.map(([d, i]) => `<text x="${X(i)}" y="${H - 4}" text-anchor="middle" font-size="10" fill="var(--ink-3)">${d.slice(0, 4)}</text>`).join('')}
       ${S.map(([k, col]) => `<polyline fill="none" stroke="${col}" stroke-width="${k === 'v11' ? 2.4 : 1.6}" points="${(cv[k] || []).map((x, i) => X(i).toFixed(1) + ',' + Y(x[1]).toFixed(1)).join(' ')}"/>`).join('')}
-    </svg><div class="key" style="padding:2px 0 6px">${S.map(([, col, l]) => `<span class="sw"><i style="background:${col}"></i>${l}</span>`).join('')}<span class="fine">$1,000 from Jan 2019, log scale</span></div></div>`;
+    </svg><div class="key" style="padding:2px 0 6px">${S.map(([, col, l]) => `<span class="sw"><i style="background:${col}"></i>${l}</span>`).join('')}<span class="fine">${esc(note)}</span></div></div>`;
   }
   function render(r) {
     const v = r.verdict, m19 = r.main.s2019, m22 = r.main.s2022, wf = r.wf;
@@ -621,9 +622,19 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
       <tr><td class="l muted">Bitcoin core only</td><td colspan="${g.entry.length}" class="muted">${usd(g.core.s2019)} / ${usd(g.core.s2022)}</td></tr></tbody></table></div>`;
     const sizing = `<div class="tbl"><table><thead><tr><th class="l nosort">Risk per trade · max picks</th><th class="nosort">From 2019</th><th class="nosort">Worst fall</th><th class="nosort">From 2022</th><th class="nosort">Worst fall</th></tr></thead><tbody>
       ${r.sizing.map(x => `<tr class="${x.v11 ? 'hl' : ''}"><td class="l">${(x.risk * 100).toFixed(1)}% · ${x.maxPicks} picks${x.v11 ? ' (v1.3)' : ''}</td><td>${usd(x.s2019)}</td><td class="${hDD(x.dd2019)}">${pc(x.dd2019)}</td><td>${usd(x.s2022)}</td><td class="${hDD(x.dd2022)}">${pc(x.dd2022)}</td></tr>`).join('')}</tbody></table></div>`;
+    // the bot dry run over history: the exact Bybit bot rules (engine/botsim.js) from four start dates
+    const bh = r.botHist || [], vsCore = x => { const q = x.bot.final / x.core.final; return q >= 1.1 ? 'h1' : q >= 1 ? 'h2' : q >= 0.9 ? 'h3' : 'h4'; };
+    const botBlock = bh.length ? `<h3 style="font-family:var(--display);font-size:17px;margin:6px 0 0">Bot dry run since 2018 <span class="fine">the Bybit bot's exact rules, colour vs Bitcoin core only</span></h3>
+      <div class="tbl"><table><thead><tr><th class="l nosort">${usd(bh[0].start || 1000)} from</th><th class="nosort">Bot</th><th class="nosort">Worst fall</th><th class="nosort">Bitcoin core only</th><th class="nosort">Worst fall</th><th class="nosort">Bitcoin</th><th class="nosort">Worst fall</th><th class="nosort">Picks · won · safety stops</th></tr></thead><tbody>
+      ${bh.map(x => `<tr><td class="l">${esc(x.label)}</td><td class="${vsCore(x)}"><b>${usd(x.bot.final)}</b></td><td class="${hDD(x.bot.dd)}">${pc(x.bot.dd)}</td><td>${usd(x.core.final)}</td><td class="${hDD(x.core.dd)}">${pc(x.core.dd)}</td><td>${usd(x.btc.final)}</td><td class="${hDD(x.btc.dd)}">${pc(x.btc.dd)}</td><td>${x.bot.trades ? `${x.bot.trades} · ${Math.round(x.bot.win * 100)}% won · ${x.bot.safety}` : '—'}</td></tr>`).join('')}</tbody></table></div>
+      ${chart({ v11: bh[0].botCurve, core: bh[0].coreCurve, btc: bh[0].btcCurve }, `${usd(bh[0].start || 1000)} from Feb 2018, log scale`, 'Bot dry run')}
+      <div class="tbl"><table><thead><tr><th class="l nosort">From Feb 2018</th>${Object.keys(bh[0].bot.years).map(y => `<th class="nosort">${y}</th>`).join('')}</tr></thead><tbody>
+      <tr><td class="l">Bot, each year</td>${Object.values(bh[0].bot.years).map(v => `<td class="${hRet(v)}">${pc(v)}</td>`).join('')}</tr></tbody></table></div>
+      <p class="fine">Fills at the next open, 1% risk per pick, at most 3 buys a day, the 5% price check, $10–$5,000 orders, the 5% core band, Earn stages and the Bybit safety stop-loss, as the bot trades. Binance prices and Binance's coin list (delisted coins included); Bybit's own prices and its $2m turnover check have no history, so they are not modelled.</p>` : '';
     $('rbBody').innerHTML = `${r.fake ? '<div class="rb-warn"><b>Test run on made-up prices.</b> Run the stress test on GitHub for real results.</div>' : ''}${r.warn ? `<div class="rb-warn">${r.warn}</div>` : ''}
       <p class="fine">Run ${dt(r.ranAt)} on ${r.coins} Binance coins, ${r.delisted} of them later delisted (counted as losses), data to ${dt(r.to + 'T00:00:00Z')}. Rebuilt from scratch, so small differences from the October table are normal.</p>
       ${tiles}${chart(r.curve || {})}
+      ${botBlock}
       <h3 style="font-family:var(--display);font-size:17px;margin:6px 0 0">Every year</h3>${years}
       <h3 style="font-family:var(--display);font-size:17px;margin:6px 0 0">Nearby settings <span class="fine">from 2019 / from 2022, colour vs Bitcoin core only</span></h3>${grid}
       <h3 style="font-family:var(--display);font-size:17px;margin:6px 0 0">Results</h3>${main}
