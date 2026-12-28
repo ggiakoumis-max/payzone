@@ -12,6 +12,7 @@ Daily crypto trend scanner. Runs on GitHub Actions every morning after the 10:00
 | `engine/account.js` | **The one copy of the money rules**: the model account day by day (shared by the live record and the stress test) |
 | `engine/scan.js` | The daily scan: picks, stops, Bitcoin core, breadth, past-signal odds, the live record and the bot dry run |
 | `engine/earn.js` | The Earn recall rule: how much waiting cash may sit in Bybit Earn |
+| `engine/botsim.js` | **The bot dry run**: the Bybit bot's exact protocol on paper. One copy, used by the daily dry run (from 1 Oct) and the stress test (from 2018) |
 | `engine/cycle.js`, `engine/heat.js` | Context lines for the alert (halving cycle clock, market heat). Never signals |
 | `scan/sources.js` | Where the data comes from: CoinGecko / CoinMarketCap list, Binance (or OKX) candles, Bybit coin list, funding |
 | `scan/run.js` | The daily runner: runs the scan, saves `site/data/`, sends the alert |
