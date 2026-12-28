@@ -18,7 +18,7 @@ The scan, the page and the alerts stay on GitHub. Each morning the server downlo
 | Circuit breaker: a fall of more than 30% since the last run pauses the bot | Anything unexpected. Send `/resume` once you've checked |
 | Telegram `/stop` (only from your own chat) | Pauses everything at once. Stop-losses already on Bybit stay in place. Only you can `/resume` |
 | Bitcoin's trend recomputed from Bybit's own prices (live) | A faked scan can't switch the core in or out of Bitcoin |
-| Money cap (`AT_CAP_USD`) and largest order (`AT_MAX_ORDER_USD`) | Limits what a mistake can cost |
+| Money cap (`AT_CAP_USD`) | Limits what a mistake can cost |
 | Firewall, SSH keys only, automatic security updates, the bot runs as a locked-down user | Attacks on the server itself |
 
 ## Setting it up (about 30 minutes)
