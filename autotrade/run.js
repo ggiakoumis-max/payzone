@@ -19,7 +19,7 @@
 'use strict';
 const fs = require('fs'), path = require('path');
 const EXCHANGES = { binance: { name: 'Binance', client: require('./binance').client, key: 'BINANCE' }, bybit: { name: 'Bybit', client: require('./bybit').client, key: 'BYBIT' } };
-const { plan, DEFAULTS } = require('./plan');
+const { plan, safetyStop, DEFAULTS } = require('./plan');
 const { telegram } = require('./telegram');
 const { keyCheck, tripCheck, coreCheck, commands } = require('./guard');
 const { accountCheck, dryRunCheck } = require('./check');
@@ -32,6 +32,7 @@ const usd = v => '$' + (Math.round(v * 100) / 100).toLocaleString('en-US');
 const pair = s => s + 'USDT';
 
 const exchangeOf = env => (env.AT_EXCHANGE || 'binance').toLowerCase();
+const exchange = env => { const X = EXCHANGES[exchangeOf(env)]; if (!X) return null; onName = X.name; return Object.assign({ named }, X); };
 function settings(env) {
   const cfg = { scope: env.AT_SCOPE || 'core+picks' };
   if (env.AT_CAP_USD) cfg.capUsd = +env.AT_CAP_USD;
@@ -165,20 +166,32 @@ async function execute(bx, orders, px, day, { stops = {}, wait = pause } = {}) {
   return { done, bought, traded, failed, restore };
 }
 
+// Puts one stop-loss in place of whatever stop the coin has. Used by the morning run and by the stop keeper (keeper.js).
+// Returns { at: its price, err, off: the old stop has been cancelled }.
+async function setStop(bx, s, rule, qty, i, { px, cfg, day, wait = pause }) {
+  let err = null, at = rule, off = false;
+  for (let k = 0; k < 3; k++) { // the coins can stay locked for a moment after the old stop is cancelled
+    try {
+      const now = await bx.ticker(pair(s)).catch(() => null) || px, avg = bx.avgPrice ? await bx.avgPrice(pair(s)).catch(() => 0) : 0; // Binance measures its limit from its 5-minute average, right now
+      at = safetyStop(rule, Math.max(now, avg || 0), cfg, i.stopLow).at; if (i.tick > 0) at = +(Math.floor(at / i.tick + 1e-9) * i.tick).toFixed(10);
+      if (bx.testStop) await bx.testStop(pair(s), qty, at); // would Binance take it? Asked before the old one is cancelled, so a refusal never leaves the coin bare
+      await bx.cancelStops(pair(s)).catch(() => {}); off = true; await bx.stopLoss(pair(s), qty, at, newId(day, 's' + s)); return { at, err: null, off };
+    } catch (e) { err = e; await wait(700); }
+  }
+  if (off && (await bx.openStops(pair(s)).catch(() => [])).length) off = false; // it did go on, or was never really cancelled
+  return { at, err, off };
+}
+
 // Stop-losses go on after the trades, sized to the coins actually held now.
-async function placeStops(bx, wanted, inst, day, px, wait = pause) {
+async function placeStops(bx, wanted, inst, day, px, wait = pause, cfg = {}) {
   if (!wanted.length) return [];
   const bal = await bx.balances(), done = [];
   for (const w of wanted) {
     const i = inst[w.symbol] || {}, step = i.basePrecision > 0 ? i.basePrecision : 1e-8;
     const qty = +(Math.floor((bal[w.symbol] || 0) / step + 1e-9) * step).toFixed(10);
     if (!(qty > 0) || qty < (i.minQty || 0) || qty * (px[w.symbol] || 0) < (i.minAmt || 0)) continue; // nothing bought, or dust Binance won't take
-    let err = null;
-    for (let k = 0; k < 3; k++) { // the coins can stay locked for a moment after the old stop is cancelled
-      try { await bx.cancelStops(pair(w.symbol)).catch(() => {}); await bx.stopLoss(pair(w.symbol), qty, w.trigger, newId(day, 's' + w.symbol)); err = null; break; }
-      catch (e) { err = e; await wait(700); }
-    }
-    done.push(err ? `❌ Couldn't set the ${w.symbol} stop-loss (${err.message}). Set it by hand at $${w.trigger}.` : `🛡️ Stop-loss for ${w.symbol} at $${w.trigger}`);
+    const { err, at, off } = await setStop(bx, w.symbol, w.rule || w.trigger, qty, i, { px: px[w.symbol], cfg: Object.assign({}, DEFAULTS, cfg), day, wait });
+    done.push(err ? `❌ Couldn't set the ${w.symbol} stop-loss (${err.message}). ${!off && (await bx.openStops(pair(w.symbol)).catch(() => [])).length ? 'The one already on Binance is still there' : `Set it by hand at $${at}`}.` : `🛡️ Stop-loss for ${w.symbol} at $${at}`);
   }
   return done;
 }
@@ -204,13 +217,24 @@ async function recheck(bx, x, wait) {
 const readState = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return {}; } };
 const writeState = (f, st) => { try { fs.writeFileSync(f, JSON.stringify(st), { mode: 0o600 }); } catch (e) { log("Couldn't save the state file:", e.message); } };
 
+// Your Telegram commands, read by the morning run and by the stop keeper (so they work within 5 minutes, all day).
+async function readCommands({ st, env, send, updates, tag }) {
+  try {
+    const cmds = commands(await updates(st.offset || 0).then(u => { if (u.length) st.offset = u[u.length - 1].update_id + 1; return u; }), env.TG_CHAT, env.TG_OWNER);
+    for (const c of cmds) {
+      if (c === 'stop') { st.paused = 'you sent /stop'; await send(`${tag}\n⏸️ Paused by your /stop. No trades until you send /resume. Stop-losses already on Binance stay in place.`).catch(() => {}); }
+      if (c === 'resume') { st.paused = null; st.lastValue = null; await send(`${tag}\n▶️ Resumed. Trading restarts on the next run.`).catch(() => {}); }
+      if (c === 'status') await send(`${tag}\n${st.paused ? `⏸️ Paused (${st.paused}). Send /resume to restart.` : '▶️ Running.'}${st.lastValue ? ` Last managed value ≈ ${usd(st.lastValue)}.` : ''}${st.check ? `\nLast check (${st.check.day}): ${st.check.red.length ? '🔴 ' + st.check.red.join('\n🔴 ') : '🟢 the account matches the plan'}${st.check.minor.length ? '\n🟡 ' + st.check.minor.join('\n🟡 ') : ''}` : ''}`).catch(() => {});
+    }
+  } catch (e) { log("Couldn't read Telegram commands:", e.message); }
+}
+
 async function main({ env = process.env, fetchFn = fetch, send, updates, now = Date.now(), wait = pause,
   scanFile = env.AT_SCAN_FILE || path.join(__dirname, '..', 'site', 'data', 'scan.json'),
   stateFile = env.AT_STATE || path.join(__dirname, 'state.json') } = {}) {
   const mode = (env.AUTOTRADE || 'off').toLowerCase();
   if (!['testnet', 'live', 'check'].includes(mode)) { log('Auto-trade is off.'); return { done: false, reason: 'off' }; }
-  const X = EXCHANGES[exchangeOf(env)]; if (!X) { log(`AT_EXCHANGE must be binance or bybit, not "${env.AT_EXCHANGE}".`); process.exitCode = 1; return { done: false, reason: 'unknown exchange' }; }
-  onName = X.name;
+  const X = exchange(env); if (!X) { log(`AT_EXCHANGE must be binance or bybit, not "${env.AT_EXCHANGE}".`); process.exitCode = 1; return { done: false, reason: 'unknown exchange' }; }
   const tg = telegram(env), raw = send || tg.send; send = t => raw(named(t)); updates = updates || tg.updates;
   const tag = mode === 'live' ? '🤖 AUTO-TRADE (LIVE)' : mode === 'check' ? '🔎 CHECK ONLY (no trading)' : '🧪 AUTO-TRADE (TESTNET, fake money)';
   const day = new Date(now).toISOString().slice(0, 10).replace(/-/g, '');
@@ -225,14 +249,7 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
   };
 
   // 1. your Telegram commands: /stop pauses everything, /resume restarts it (also after the circuit breaker), /status replies
-  try {
-    const cmds = commands(await updates(st.offset || 0).then(u => { if (u.length) st.offset = u[u.length - 1].update_id + 1; return u; }), env.TG_CHAT, env.TG_OWNER);
-    for (const c of cmds) {
-      if (c === 'stop') { st.paused = 'you sent /stop'; await send(`${tag}\n⏸️ Paused by your /stop. No trades until you send /resume. Stop-losses already on Binance stay in place.`).catch(() => {}); }
-      if (c === 'resume') { st.paused = null; st.lastValue = null; await send(`${tag}\n▶️ Resumed. Trading restarts on the next run.`).catch(() => {}); }
-      if (c === 'status') await send(`${tag}\n${st.paused ? `⏸️ Paused (${st.paused}). Send /resume to restart.` : '▶️ Running.'}${st.lastValue ? ` Last managed value ≈ ${usd(st.lastValue)}.` : ''}${st.check ? `\nLast check (${st.check.day}): ${st.check.red.length ? '🔴 ' + st.check.red.join('\n🔴 ') : '🟢 the account matches the plan'}${st.check.minor.length ? '\n🟡 ' + st.check.minor.join('\n🟡 ') : ''}` : ''}`).catch(() => {});
-    }
-  } catch (e) { log("Couldn't read Telegram commands:", e.message); }
+  await readCommands({ st, env, send, updates, tag });
   if (st.paused) return halt(`paused (${st.paused}). Send /resume in Telegram to restart`);
 
   let scan;
@@ -242,7 +259,7 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
   if (mode === 'check') { // one report a day, or one each time you ask with `payzone-check`
     if (!env.AT_CHECK_NOW && st.checkedOn === day) { log('Check-only run: already done today.'); save(); return { done: true, reason: 'already checked today' }; }
     if (!env.AT_CHECK_NOW && !(Date.parse(scan.ranAt) >= Date.UTC(+day.slice(0, 4), day.slice(4, 6) - 1, +day.slice(6), 0, 5))) return halt("today's scan hasn't run yet"); // the next run this morning looks again
-    let c; try { c = await checkOnly({ bx, scan, cfg, gather, now }); } catch (e) { return halt(`the check-only run failed: ${e.message}`, true); }
+    let c; try { c = await checkOnly({ bx, scan, cfg, gather, now, keptAt: st.keep && st.keep.at }); } catch (e) { return halt(`the check-only run failed: ${e.message}`, true); }
     const sent = await send(c.text).then(x => !/skipped/.test(x), () => false); if (sent) st.checkedOn = day; save(); // amounts go to Telegram only, never to the log
     log(`Check-only run: ${c.ok ? 'passed' : c.bad.length + ' problem(s)'}, ${c.warn.length} note(s). ${sent ? 'Report sent to Telegram.' : "The report could NOT be sent to Telegram: check TG_TOKEN and TG_CHAT."}`);
     if (!c.ok || !sent) process.exitCode = 1; return { done: c.ok, reason: c.ok ? 'checked' : c.bad[0], check: c };
@@ -275,7 +292,10 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
     const heldBefore = st.picks.slice(), ex = await execute(bx, p.orders, px, day, { stops, wait });
     st.buys.n += ex.bought.length; st.picks = [...new Set([...st.picks, ...ex.bought])]; save(); // saved at once, so a crash later in the run can't lose the day's count
     // stop-losses always go on, even after a failed order: coins just bought must never be left without one
-    const done = [...redeem, ...ex.done, ...await placeStops(bx, [...p.stops, ...ex.restore], inst, day, px, wait)];
+    const done = [...redeem, ...ex.done, ...await placeStops(bx, [...p.stops, ...ex.restore], inst, day, px, wait, cfg)];
+    { const after = await bx.balances().catch(() => bal); st.guard = {}; ex.restore.forEach(w => { st.guard[w.symbol] = { rule: w.trigger, low: (inst[w.symbol] || {}).stopLow || 0 }; }); Object.assign(st.guard, p.guard); // what the stop keeper looks after until tomorrow
+      Object.keys(st.guard).forEach(s => { if ((after[s] || 0) * (px[s] || 0) >= 1) st.guard[s].qty = after[s]; else delete st.guard[s]; }); save(); }
+    if (Object.keys(st.guard).length && st.keep && Date.now() - st.keep.at > 45 * 60000) p.notes.push("🔴 CHECK: the 5-minute stop keeper hasn't run since " + new Date(st.keep.at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC. Stop-losses stay on Binance but are not being moved. Ask Claude to look.');
     if (!ex.failed.length) done.push(...await moveEarn(bx, p.earn.filter(m => m.type === 'stake'), earnOk && earnOk.product, day, st));
     // 5. look again: does the account now match the scan? (check.js)
     const date = new Date(now).toISOString().slice(0, 10); st.trades = Object.fromEntries(Object.entries(Object.assign({ [date]: [] }, st.trades)).sort().slice(-5));
@@ -297,6 +317,6 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
   } catch (e) { return halt(`Binance error: ${e.message}`, true); }
 }
 
-module.exports = { main, settings };
+module.exports = { main, settings, exchange, readState, writeState, readCommands, setStop, trade, log };
 if (require.main === module) main().catch(async e => { console.error(e); process.exitCode = 1; // a crash must never be silent
   await telegram(process.env).send(`🤖 PAY ZONE BOT CRASHED\n${String(e && e.message || e).slice(0, 200)}\nStop-losses already on Binance stay in place. It tries again on its next run. If this message keeps coming, check Binance and ask Claude to look.`).catch(() => {}); });

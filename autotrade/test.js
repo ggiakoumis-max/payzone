@@ -76,7 +76,7 @@ const { fakeBybit, TRADE_KEY, INST } = require('../dev/fakebybit'); // the prete
     const scan = scanOf({ picks: [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.1, safety: 85 }] });
     const p = plan({ scan, bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 101 }, inst: INST, now: NOW, cfg: { scope: 'core+picks' } });
     const sol = p.orders.find(o => o.symbol === 'SOL'), btc = p.orders.find(o => o.symbol === 'BTC');
-    assert.strictEqual(sol.usdt, 200); assert.strictEqual(btc.usdt, 1800); assert.deepStrictEqual(p.stops, [{ symbol: 'SOL', trigger: 85 }]);
+    assert.strictEqual(sol.usdt, 200); assert.strictEqual(btc.usdt, 1800); assert.deepStrictEqual(p.stops.map(w => [w.symbol, w.trigger]), [['SOL', 85]]);
   });
   await test('picks: a small pick is still bought when the core holds all the Bitcoin (sells just enough Bitcoin to pay for it)', () => {
     // the 12 Oct 2026 NEAR case: $986 account all in Bitcoin, $1 USDT, a $33 pick (under the 5% core band)
@@ -300,7 +300,7 @@ const { fakeBybit, TRADE_KEY, INST } = require('../dev/fakebybit'); // the prete
     const fx = fakeBybit({ bal: { BTC: 0.4, SOL: 50, ETH: 1 }, px: { BTC: 50000, SOL: 100, ETH: 3000 }, fail: b => b.symbol === 'SOLUSDT' && b.side === 'Sell' && !b.orderFilter }); fx.stops.SOLUSDT = [{ triggerPrice: '80', qty: '50' }];
     const { r, sent } = await run(scanOf({ market: { coreUp: false, btcUp: false }, coins: [{ sym: 'SOL', status: 'sell' }, { sym: 'ETH', status: 'sell' }] }), fx, { AT_EARN: 'off' }); process.exitCode = 0;
     assert(!r.done && /Order failed: sell SOL/.test(sent[0]), sent[0]); assert(fx.bal.BTC < 1e-3 && fx.bal.ETH < 1e-3, 'the other sells should go through');
-    assert.deepStrictEqual(fx.stops.SOLUSDT.map(x => [x.triggerPrice, x.qty]), [['80', '50']]);
+    assert.deepStrictEqual(fx.stops.SOLUSDT.map(x => [x.triggerPrice, x.qty]), [['81', '50']], 'back on, as far down as Binance takes');
   });
   await test('a failed core buy still leaves the new pick with its stop-loss', async () => {
     const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 100 }, fail: b => b.symbol === 'BTCUSDT' });
@@ -406,6 +406,7 @@ const { fakeBybit, TRADE_KEY, INST } = require('../dev/fakebybit'); // the prete
     const { r } = await run(cash(bear), fx, { AT_EARN: 'off' }); assert(r.done, r.reason); assert(!fx.calls.some(c => /earn/.test(c.p)));
   });
 
+  const st0 = fx => JSON.parse(fs.readFileSync(fx.stateFile, 'utf8'));
   // ---- the check after trading (autotrade/check.js): Bybit misbehaves on purpose, every fault must be caught ----
   const { dryRunCheck } = require('./check');
   const alarm = sent => sent.join('\n').split('\n').filter(l => /🔴 CHECK:/.test(l)).join('\n');
@@ -449,7 +450,6 @@ const { fakeBybit, TRADE_KEY, INST } = require('../dev/fakebybit'); // the prete
   });
 
   // ---- the check-only run (autotrade/checkonly.js): live Bybit, reading only ----
-  const st0 = fx => JSON.parse(fs.readFileSync(fx.stateFile, 'utf8'));
   const CHECK = { AUTOTRADE: 'check', AT_CHECK_NOW: '1', AT_EARN: 'off' }, LIVEKEY = Object.assign({}, TRADE_KEY, { permissions: Object.assign({}, TRADE_KEY.permissions, { Earn: [] }) });
   const real = o => Object.assign({ sym: 'SOL', status: 'out', top50: true, bybit: true, px: 100 }, o), CS = scanOf({ coins: [real(), { sym: 'BTC', status: 'out', px: 50000 }], picks: [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.1, safety: 85 }] });
   const mk = (o = {}) => fakeBybit(Object.assign({ bal: { USDT: 100, BTC: 0.04, SOL: 5 }, px: { BTC: 50000, SOL: 100 }, key: LIVEKEY }, o)), posts = fx => fx.calls.filter(c => c.body).length;
@@ -541,8 +541,80 @@ const { fakeBybit, TRADE_KEY, INST } = require('../dev/fakebybit'); // the prete
     assert(/IP address/.test(keyCheck(Object.assign({}, ok, { ipRestrict: false }), L))); assert(/read-only/.test(keyCheck(Object.assign({}, ok, { enableSpotAndMarginTrading: false }), L)));
     assert(/couldn't read/.test(keyCheck({ exchange: 'binance' }, L))); assert(/couldn't read/.test(keyCheck({ exchange: 'binance', testnet: true }, L)), 'the practice shortcut must never work in live mode');
   });
+  // ---- Binance refuses a stop-loss more than 20% below the price ----
+  const WIDE = (safety = 60, status = 'buy') => scanOf({ picks: status === 'buy' ? [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.3, safety }] : [], coins: [{ sym: 'SOL', status, safety }] }), at = fx => (fx.stops.SOLUSDT || []).map(x => +x.triggerPrice);
+  await test('far stops: a safety stop too far away goes to 19% below the price, and the check after trading agrees', async () => {
+    const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 100 } }), a = await run(WIDE(), fx, { AT_EARN: 'off' }); assert(a.r.done && fx.bal.SOL > 0, a.r.reason); assert.deepStrictEqual(at(fx), [81]); assert(!alarm(a.sent), alarm(a.sent)); assert(/Stop-loss for SOL at \$81/.test(a.sent.join()), a.sent.join());
+  });
+  await test('far stops: at the limit it follows the price, not on every small move, and gives way to the rule once that is closer', async () => {
+    const px = { BTC: 50000, SOL: 100 }, fx = fakeBybit({ bal: { USDT: 0, BTC: 0.04, SOL: 5 }, px }), go = async (p, safety) => { px.SOL = p; const x = await run(WIDE(safety, 'in'), fx, { AT_EARN: 'off' }); assert(x.r.done && !alarm(x.sent), x.r.reason + alarm(x.sent)); return at(fx); };
+    assert.deepStrictEqual(await go(100, 60), [81]); assert.deepStrictEqual(await go(102, 60), [81], 'moved for 2%'); assert.deepStrictEqual(await go(110, 60), [89.1]); assert.deepStrictEqual(await go(100, 60), [81]); assert.deepStrictEqual(await go(100, 88), [88], 'the rule is closer'); assert.deepStrictEqual(await go(104, 89), [89]);
+  });
+  await test('far stops: the price jumps between the plan and the order', async () => {
+    const px = { BTC: 50000, SOL: 100 }, fx = twist(fakeBybit({ bal: { USDT: 2000 }, px }), (u, b, j) => { if (b && b.side === 'Buy' && b.symbol === 'SOLUSDT' && j) px.SOL = 109; return j; }), { sent } = await run(WIDE(), fx, { AT_EARN: 'off' }); assert.deepStrictEqual(at(fx), [88.29]); assert(!/Couldn't set/.test(sent.join()), sent.join());
+    const p2 = { BTC: 50000, SOL: 100 }, f2 = twist(fakeBybit({ bal: { USDT: 2000 }, px: p2 }), (u, b, j) => { if (b && b.side === 'Buy' && b.symbol === 'SOLUSDT' && j) p2.SOL = 96; return j; }); await run(WIDE(), f2, { AT_EARN: 'off' }); assert.deepStrictEqual(at(f2), [77.76], 'a fall lowers it too');
+  });
+  // ---- the stop keeper (autotrade/keeper.js), every 5 minutes ----
+  const { keeper } = require('./keeper');
+  const keep = async (fx, env = {}, o = {}) => { const sent = [], code = process.exitCode, r = await keeper({ env: Object.assign({ AUTOTRADE: 'live', AT_EXCHANGE: EX, BYBIT_KEY: 'k', BYBIT_SECRET: 's', BINANCE_KEY: 'k', BINANCE_SECRET: 's', TG_CHAT: '42', AT_EARN: 'off' }, env), fetchFn: o.fetch || (ON_BINANCE ? asBinance(fx) : fx.fetch), send: async t => sent.push(t), updates: async () => o.updates || [], wait: async () => {}, now: o.now || NOW + 36e5, stateFile: fx.stateFile }); process.exitCode = code; return { r, sent }; };
+  const KEY = Object.assign({}, TRADE_KEY, { permissions: Object.assign({}, TRADE_KEY.permissions, { Earn: [] }) });
+  const held = (rule = 60, o = {}) => { const px = { BTC: 50000, SOL: 100 }, fx = fakeBybit(Object.assign({ bal: { USDT: 0, BTC: 0.04, SOL: 5 }, px, key: KEY }, o)); fx.px = px; fx.stops.SOLUSDT = [{ triggerPrice: '81', qty: '5' }]; fs.writeFileSync(fx.stateFile, JSON.stringify({ guard: { SOL: { rule, low: ON_BINANCE ? 0.8 : 0, qty: 5 } } })); return fx; };
+  await test('stop keeper: follows a fall down in steps, never below the rule, never up, and says nothing about it', async () => {
+    const fx = held(60), seen = []; for (const p of [100, 99, 96, 90, 95, 105, 84, 78, 72, 70, 66]) { fx.px.SOL = p; const { r, sent } = await keep(fx); assert(r.done, r.reason); assert(!sent.length, sent.join()); seen.push(at(fx)[0]); }
+    assert.deepStrictEqual(seen, [81, 81, 77.76, 72.9, 72.9, 72.9, 68.04, 63.18, 60, 60, 60]);
+  });
+  await test('stop keeper: the morning run tells it what to keep, and an exited coin is dropped', async () => {
+    const px = { BTC: 50000, SOL: 100 }, fx = fakeBybit({ bal: { USDT: 2000 }, px }); await run(WIDE(60), fx, { AT_EARN: 'off' }); const g = st0(fx).guard; assert(g.SOL.rule === 60 && Math.abs(g.SOL.qty - fx.bal.SOL) < 1e-9, JSON.stringify(g));
+    fx.key = KEY; px.SOL = 90; const { r } = await keep(fx); assert(r.moved === 1, JSON.stringify(r)); assert.deepStrictEqual(at(fx), [72.9]);
+    await run(scanOf({ coins: [{ sym: 'SOL', status: 'sell' }] }), fx, { AT_EARN: 'off' }); assert.deepStrictEqual(st0(fx).guard, {});
+  });
+  await test('stop keeper: a missing stop is put back, and Telegram hears about it once', async () => {
+    const fx = held(60); fx.stops.SOLUSDT = []; const a = await keep(fx), b = await keep(fx); assert.deepStrictEqual(at(fx), [81]); assert(/no full stop-loss.*Put back at \$81/.test(a.sent.join()), a.sent.join()); assert(!b.sent.length);
+    fx.stops.SOLUSDT = [{ triggerPrice: '81', qty: '2' }]; await keep(fx); assert.deepStrictEqual(fx.stops.SOLUSDT.map(x => +x.qty), [5], 'half covered');
+  });
+  await test('stop keeper: a coin its stop has sold is reported once and forgotten; nothing is bought back', async () => {
+    const fx = held(60); fx.bal.SOL = 0; fx.stops.SOLUSDT = []; const a = await keep(fx), b = await keep(fx); assert(/SOL is no longer in the account/.test(a.sent.join())); assert(!b.sent.length && !Object.keys(st0(fx).guard).length); assert(!fx.calls.some(c => c.p === '/v5/order/create'));
+  });
+  await test('stop keeper: the price falls through the rule while there is no stop, so the coin is sold', async () => {
+    const fx = held(60); fx.stops.SOLUSDT = []; fx.px.SOL = 58; const { r, sent } = await keep(fx); assert(r.done, r.reason); assert(fx.bal.SOL < 0.01, 'still held: ' + fx.bal.SOL); assert(/Sold SOL: the price fell through/.test(sent.join()), sent.join());
+  });
+  await test('stop keeper: it crashes to below the rule in the instant between taking the old stop off and putting the new one on', async () => {
+    if (!ON_BINANCE) return; const fx = held(60); fx.px.SOL = 84; const { r, sent } = await keep(twist(fx, (u, b, j) => { if (j && u.pathname === '/v5/order/cancel-all') fx.px.SOL = 55; return j; })); assert(r.done, r.reason); assert(fx.bal.SOL < 0.01, 'still held'); assert(/Sold SOL/.test(sent.join()), sent.join());
+  });
+  await test('stop keeper: a new stop is refused every time: the coin is reported at once, and covered again as soon as it can be', async () => {
+    let on = true; const fx = held(60, { fail: b => on && b.orderFilter === 'tpslOrder' }); fx.px.SOL = 90; const a = await keep(fx), b = await keep(fx); assert(!a.r.done && /🔴 CHECK: SOL may have NO stop-loss/.test(a.sent.join()), a.sent.join()); assert(!b.sent.length, 'told twice'); on = false; const c = await keep(fx); assert.deepStrictEqual(at(fx), [72.9]); assert(/Put back at \$72\.9/.test(c.sent.join()));
+  });
+  await test('stop keeper: Binance unreachable: the old stop stays, one message after 15 minutes, one a day', async () => {
+    const fx = held(60); fx.px.SOL = 90; const down = async () => { throw new Error('network down'); }, n = []; for (let i = 0; i < 6; i++) n.push((await keep(fx, {}, { fetch: down })).sent.length); assert.deepStrictEqual(n, [0, 0, 1, 0, 0, 0]); assert.deepStrictEqual(at(fx), [81]); assert((await keep(fx)).r.done); assert.deepStrictEqual(at(fx), [72.9]);
+  });
+  await test('stop keeper: one coin in trouble does not stop the others', async () => {
+    const fx = held(60); fx.bal.ZZZ = 5; const s = st0(fx); s.guard = { ZZZ: { rule: 1, qty: 5 }, SOL: s.guard.SOL }; fs.writeFileSync(fx.stateFile, JSON.stringify(s)); fx.px.SOL = 90; const { r } = await keep(fx); assert(!r.done); assert.deepStrictEqual(at(fx), [72.9]);
+  });
+  await test('stop keeper: /stop is read within 5 minutes and leaves the stops alone; check-only and off do nothing; a key that can withdraw is refused', async () => {
+    const fx = held(60); fx.px.SOL = 90; const a = await keep(fx, {}, { updates: [msg(1, '/stop')] }); assert(/Paused by your \/stop/.test(a.sent.join())); assert.deepStrictEqual(at(fx), [81]); assert(st0(fx).paused); await keep(fx, {}, { updates: [msg(2, '/resume')] }); assert.deepStrictEqual(at(fx), [72.9]);
+    for (const m of ['check', 'off']) { const f2 = held(60); f2.px.SOL = 90; await keep(f2, { AUTOTRADE: m }); assert.deepStrictEqual(at(f2), [81]); assert(!f2.calls.length); }
+    const f3 = held(60, { key: Object.assign({}, KEY, { permissions: Object.assign({}, KEY.permissions, { Wallet: ['Withdraw'] }) }) }); f3.px.SOL = 90; const c = await keep(f3); assert(!c.r.done && /can't be moved: .*must never have/.test(c.sent.join()), c.sent.join()); assert.deepStrictEqual(at(f3), [81]);
+  });
+  await test('stop keeper: every look leaves a time stamp, also with nothing to keep and in check-only mode', async () => {
+    for (const [o, g] of [[{}, null], [{ AUTOTRADE: 'check' }, 1]]) { const fx = held(60); fs.writeFileSync(fx.stateFile, JSON.stringify({ keep: { at: 5 }, guard: {} })); await keep(fx, o, { now: NOW + 7 }); assert.strictEqual(st0(fx).keep.at, NOW + 7, String(g)); }
+  });
+  await test('stop keeper: the new stop goes on but the reply is lost: it is found on Binance, with no false alarm', async () => {
+    const fx = held(60); fx.px.SOL = 90; const real = ON_BINANCE ? asBinance(fx) : fx.fetch, sentAll = []; const a = await keep(fx, {}, { fetch: async (u, o) => { const r = await real(u, o); if (/order(\/create)?(\?|$)/.test(String(u).replace(/^https:\/\/[^/]+/, '')) && o.method === 'POST' && !/test/.test(u) && !/cancel/.test(u)) throw new Error('reply lost'); return r; } }); sentAll.push(...a.sent);
+    assert.deepStrictEqual(at(fx), [72.9]); assert(!/NO stop-loss/.test(sentAll.join()), sentAll.join());
+  });
+  await test('stop keeper: if it stops running, the morning run says so', async () => {
+    const fx = held(60), s = st0(fx); s.keep = { at: Date.now() - 3 * 36e5 }; fs.writeFileSync(fx.stateFile, JSON.stringify(s)); const { sent } = await run(WIDE(60, 'in'), fx, { AT_EARN: 'off' }); assert(/stop keeper hasn't run since/.test(sent.join()), sent.join());
+  });
+  await test('Binance far stops: a coin with a tighter limit of its own (10%)', async () => {
+    if (!ON_BINANCE) return; const fx = fakeBybit({ bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 100 } }); fx.stopLow = 0.9; const { sent } = await run(WIDE(), fx); assert.deepStrictEqual(at(fx), [91.12]); assert(!alarm(sent), alarm(sent));
+  });
+  await test('Binance far stops: if a new stop is refused, the old one is still there, and Telegram says so', async () => {
+    if (!ON_BINANCE) return; const fx = fakeBybit({ bal: { USDT: 0, BTC: 0.04, SOL: 5 }, px: { BTC: 50000, SOL: 100 } }); fx.stops.SOLUSDT = [{ triggerPrice: '70', qty: '5' }]; fx.avgOff = 1.2; // Binance's average is far above the last price
+    const { sent } = await run(WIDE(60, 'in'), fx); assert.deepStrictEqual(at(fx), [70], 'the old stop was lost'); assert(/Couldn't set the SOL stop-loss .*PERCENT_PRICE_BY_SIDE.*still there/.test(sent.join()), sent.join()); assert(/should be near \$81/.test(alarm(sent)), alarm(sent));
+  });
   await test('Binance check-only: reports if Binance would refuse a far-away stop-loss', async () => {
-    if (!ON_BINANCE) return; const fx = mk({ key: LIVEKEY }); fx.farStops = false; const x = await run(CS, fx, CHECK); assert(!x.r.done && /❌ Test orders: .*PERCENT_PRICE_BY_SIDE/.test(x.sent[0]), x.sent[0]); assert.strictEqual(posts(fx), 0);
+    if (!ON_BINANCE) return; const good = await run(CS, mk({ key: LIVEKEY }), CHECK); assert(/✅ Test orders: Binance would accept a buy and a stop-loss for all 1 coins/.test(good.sent[0]), good.sent[0]);
+    const fx = mk({ key: LIVEKEY }); fx.avgOff = 1.2; const x = await run(CS, fx, CHECK); assert(!x.r.done && /❌ Test orders: .*PERCENT_PRICE_BY_SIDE/.test(x.sent[0]), x.sent[0]); assert.strictEqual(posts(fx), 0);
   });
   await test('Binance: a coin closed to this account is not bought, and the other buys still go ahead', async () => {
     if (!ON_BINANCE) return; const P = sym => ({ sym, type: 'buy', entry: sym === 'SOL' ? 100 : 3000, risk: 0.2, safety: sym === 'SOL' ? 70 : 2100 }), C = sym => ({ sym, status: 'buy', top50: true, listed: true });

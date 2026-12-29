@@ -44,6 +44,7 @@ function client({ mode, key, secret, fetchFn = fetch, recvWindow = 10000, now = 
     // the key's own permissions and IP lock, checked by autotrade/guard.js before every run (the practice exchange has no such page)
     apiKeyInfo: async () => Object.assign({ exchange: 'binance' }, mode === 'testnet' ? { testnet: true } : await call('GET', '/sapi/v1/account/apiRestrictions')),
     ticker: async symbol => { const t = await missing(call('GET', '/api/v3/ticker/price', { symbol }, false)); return t ? +t.price : null; },
+    avgPrice: async symbol => { const t = await missing(call('GET', '/api/v3/avgPrice', { symbol }, false)); return t ? +t.price : null; }, // the average Binance measures its stop-loss limit from
     turnover: async symbol => { const t = await missing(call('GET', '/api/v3/ticker/24hr', { symbol }, false)); return t ? +t.quoteVolume || 0 : 0; },
     instrument: async symbol => {
       const r = await missing(call('GET', '/api/v3/exchangeInfo', { symbol }, false)), i = r && r.symbols[0]; if (!i) return null;
@@ -51,7 +52,8 @@ function client({ mode, key, secret, fetchFn = fetch, recvWindow = 10000, now = 
       if (sets.length && key && groups == null) await wallet();
       const open = i.status === 'TRADING' && i.isSpotTradingAllowed !== false && i.orderTypes.includes('STOP_LOSS'), mine = !groups || !groups.length || sets.every(s => s.some(g => groups.includes(g))); // one group from every set
       return { symbol, status: open && mine ? 'Trading' : open ? 'not open to this account' : i.status + ' (no spot trading or no stop-loss)',
-        basePrecision: +lot.stepSize, minQty: +lot.minQty, minAmt: +least.minNotional, maxQty: Math.min(+most.maxQty || Infinity, +lot.maxQty || Infinity), tick: +f('PRICE_FILTER').tickSize }; },
+        basePrecision: +lot.stepSize, minQty: +lot.minQty, minAmt: +least.minNotional, maxQty: Math.min(+most.maxQty || Infinity, +lot.maxQty || Infinity), tick: +f('PRICE_FILTER').tickSize,
+        stopLow: +(f('PERCENT_PRICE_BY_SIDE').askMultiplierDown || f('PERCENT_PRICE').multiplierDown) || 0 }; }, // a stop-loss below this share of the price is refused
     // holdings: everything, including coins locked by our own stop-losses · free: what can be spent or sold right now
     balances: async () => (await wallet()).total,
     freeBalances: async () => (await wallet()).free,

@@ -20,6 +20,9 @@ const DEFAULTS = {
   driftPct: 0.05,       // only rebalance the core when it is this far from target
   priceTol: 0.05,       // Binance price must be within this of the scan's price, or the data is treated as wrong
   stopMove: 0.005,      // move a resting stop-loss only when it is this far from where it should be
+  stopFar: 0.19,        // furthest a safety stop may sit below today's price: Binance refuses one more than 20% below. A rule that asks for further gets this
+  stopFarMove: 0.03,    // a stop held at that limit follows the price, so it is moved only when it is this far off (not on every run)
+  stopKeep: 0.02,       // during the day keeper.js lowers a stop that is this far above where it could be
   earn: true,           // park waiting USDT in Binance Earn (Flexible Savings) by the Earn recall rule in engine/earn.js
   rules: 'Pay Zone v1.3' // the model version this auto-trader was built and tested for
 };
@@ -75,6 +78,14 @@ function planPicks(scan, bal, px, value, V, cfg, coins, turnover, own, inst) {
     });
   }
   return { sells, buys, stops, used };
+}
+
+// Where a coin's safety stop goes: the rule's price, or the furthest Binance accepts if that is further away.
+// low: the lowest stop Binance takes for this coin, as a share of its price (0.8 for ordinary coins); 1.25% is kept spare
+// because Binance measures from its own 5-minute average price. Used by the plan, by run.js at the moment of placing, and by the dry run.
+function safetyStop(rule, price, cfg, low) {
+  const at = price * Math.max(1 - cfg.stopFar, low > 0 ? low * 1.0125 : 0);
+  return at > rule ? { at, limit: true } : { at: rule, limit: false };
 }
 
 // 3. Bitcoin core: Bitcoin while it is above its 150-day average, USDT below. Returns a sell or buy, or null.
@@ -163,13 +174,14 @@ function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, earn = nu
   const orders = [...sells, ...buys].map(o => applyLimits(o, inst, px, cfg)).filter(Boolean);
   // stop prices rounded DOWN to the coin's price step (Binance refuses others); a resting stop close enough is left alone
   const toTick = (v, tick) => tick > 0 ? +(Math.floor(v / tick + 1e-9) * tick).toFixed(10) : v;
-  const stopChanges = P.stops.map(w => Object.assign(w, { trigger: toTick(w.trigger, (inst[w.symbol] || {}).tick) }))
-    .filter(w => { const at = (stops[w.symbol] || []).filter(h => Math.abs(+h.triggerPrice / w.trigger - 1) <= cfg.stopMove);
+  const guard = {}; // every pick's rule price, for the stop keeper
+  const stopChanges = P.stops.map(w => { const i = inst[w.symbol] || {}, s = safetyStop(w.trigger, px[w.symbol], cfg, i.stopLow); guard[w.symbol] = { rule: w.trigger, low: i.stopLow || 0 }; return { symbol: w.symbol, rule: w.trigger, trigger: toTick(s.at, i.tick), limit: s.limit }; })
+    .filter(w => { const at = (stops[w.symbol] || []).filter(h => Math.abs(+h.triggerPrice / w.trigger - 1) <= (w.limit ? cfg.stopFarMove : cfg.stopMove));
       const covered = at.reduce((a, h) => a + (+h.qty || 0), 0); // and it must cover the coins held, not just be at the right price
       return w.trigger > 0 && !(at.length && (!at.some(h => h.qty != null) || covered >= (bal[w.symbol] || 0) * 0.98)); });
   const n = orders.length + earnMoves.length;
   return { ok: true, reason: n ? `${orders.length} order${orders.length === 1 ? '' : 's'}${earnMoves.length ? ', 1 Earn move' : ''}` : 'already in line with the model',
-    orders, stops: stopChanges, earn: earnMoves, notes, earnStage: scan.market.earn ? scan.market.earn.stage : null, value: V, account, coreUp: scan.market.coreUp };
+    orders, stops: stopChanges, guard, earn: earnMoves, notes, earnStage: scan.market.earn ? scan.market.earn.stage : null, value: V, account, coreUp: scan.market.coreUp };
 }
 
-module.exports = { plan, DEFAULTS };
+module.exports = { plan, safetyStop, DEFAULTS };

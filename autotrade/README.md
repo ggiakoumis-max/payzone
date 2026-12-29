@@ -13,6 +13,7 @@ Places the model's orders on Binance spot after the daily scan. It runs on a sma
 | `binance.js` | Talks to Binance (practice or live): prices, volumes, lot rules, balances, orders, stop-losses, the key's permissions, and which coins your account may trade. |
 | `bybit.js` | The same for Bybit (`AT_EXCHANGE=bybit`). Not in use: Bybit's terms exclude Australia since Sept 2026. Talks to Bybit (testnet or live): prices, volumes, lot rules, balances, orders, stop-losses, Earn, the key's permissions. |
 | `telegram.js` | Reports to your Telegram chat and reads your commands. |
+| `keeper.js` | The stop keeper, every 5 minutes, all day. Binance refuses a stop-loss more than 20% below the price, so a wider safety stop starts at 19% and is lowered as the price falls, never below the rule's price. Puts back a missing stop. Never buys. |
 | `run.js` | Joins them: reads the scan, checks the key, asks Binance, places orders, sets stop-losses, reports. |
 | `test.js` | Tests against a pretend Binance and a pretend Bybit that behave like the real ones (no keys, no internet): `node autotrade/test.js` |
 | `server/` | Setting up and hardening the server, installing an approved version, the daily schedule. |

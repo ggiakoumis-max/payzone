@@ -7,7 +7,7 @@ const usd = v => '$' + (Math.round(v * 100) / 100).toLocaleString('en-US');
 
 // before / after: { bal, stops } before and after trading · px: prices · open: every order still resting on Binance
 // own: coins this bot bought · other: USDT in Earn or on its way back · value: managed value before trading (after any cap)
-function accountCheck({ scan, before, after, px, open = [], own = [], other = 0, value, cfg, buys = 0, maxBuys = 3 }) {
+function accountCheck({ scan, before, after, px, inst = {}, open = [], own = [], other = 0, value, cfg, buys = 0, maxBuys = 3 }) {
   const red = [], minor = [], coins = new Map([...(scan.followed || []), ...(scan.coins || [])].map(c => [c.sym, c])), mine = new Set(own);
   const worth = (bal, s) => (bal[s] || 0) * (px[s] || 0), all = (bal, extra) => (bal.USDT || 0) + extra + Object.keys(bal).filter(s => s !== 'USDT').reduce((a, s) => a + worth(bal, s), 0);
   const picksOn = /picks/.test(cfg.scope), held = c => c && (c.status === 'in' || c.status === 'buy');
@@ -25,7 +25,9 @@ function accountCheck({ scan, before, after, px, open = [], own = [], other = 0,
     if (!st.length) red.push(`${s} (${usd(w)}) has NO stop-loss on Binance`);
     else if (cover < after.bal[s] * 0.97) red.push(`the stop-loss for ${s} covers only ${Math.round(cover / after.bal[s] * 100)}% of the coins`);
     else if (cover > after.bal[s] * 1.03) red.push(`${s} has more stop-loss orders than coins`);
-    if (held(c) && c.safety > 0 && st.some(x => Math.abs(+x.triggerPrice / c.safety - 1) > 0.012)) red.push(`the stop-loss for ${s} is at $${st[0].triggerPrice}, but should be near $${c.safety}`);
+    // the rule's price, or the furthest below today's price that Binance accepts (just under 20% for ordinary coins) when that is closer
+    const far = px[s] * Math.max(0.81, ((inst[s] || {}).stopLow || 0) * 1.0125), want = held(c) && c.safety > 0 ? Math.max(c.safety, far) : 0;
+    if (want && st.some(x => Math.abs(+x.triggerPrice / want - 1) > (want > c.safety ? 0.05 : 0.012))) red.push(`the stop-loss for ${s} is at $${st[0].triggerPrice}, but should be near $${+want.toPrecision(5)}`);
   });
   // a kept pick that shrank without a reason
   if (picksOn) Object.keys(before.bal).forEach(s => { const c = coins.get(s);

@@ -2,14 +2,14 @@
 // every request that isn't a plain read, so nothing here, or in anything it calls, can trade, cancel or move money.
 // It goes through everything a live morning needs and sends one report. Run it with `payzone-check`, or set AUTOTRADE=check.
 'use strict';
-const { plan, DEFAULTS } = require('./plan');
+const { plan, safetyStop, DEFAULTS } = require('./plan');
 const { keyCheck, coreCheck } = require('./guard');
 
 const usd = v => '$' + (Math.round(v * 100) / 100).toLocaleString('en-US');
 const pretendUsd = 500; // an empty account is planned as if it held this much, so the orders can still be looked at
 
 // gather: run.js's own reader, so the real thing is tested · returns { ok, text, plan }
-async function checkOnly({ bx, scan, cfg, gather, now = Date.now() }) {
+async function checkOnly({ bx, scan, cfg, gather, keptAt, now = Date.now() }) {
   const good = [], warn = [], bad = [];
   const step = async (name, fn) => { try { const r = await fn(); if (r !== false) good.push(name + (r ? `: ${r}` : '')); } catch (e) { bad.push(`${name}: ${String(e.message || e).slice(0, 160)}`); } };
   const must = (c, why) => { if (!c) throw new Error(why); };
@@ -38,11 +38,20 @@ async function checkOnly({ bx, scan, cfg, gather, now = Date.now() }) {
   if (odd.length) warn.push(`don't look right, have Claude check: ${odd.slice(0, 6).join(', ')}${odd.length > 6 ? ` and ${odd.length - 6} more` : ''}`);
   if (large.length) warn.push(`smallest order is above ${usd(DEFAULTS.minUsd)}: ${large.slice(0, 6).join(', ')}`);
 
-  // Binance can say whether it would accept an order without creating it. The one that matters: a safety stop far below the price
-  if (bx.testStop) await step('Test orders', async () => { const c = list.find(x => x.sym !== 'BTC') || list[0], S = c.sym + 'USDT', px = await bx.ticker(S), i = await bx.instrument(S);
-    const qty = Math.ceil(30 / px / i.basePrecision) * i.basePrecision, at = Math.floor(px * 0.5 / i.tick) * i.tick;
-    try { await bx.testBuy(S, 20); await bx.testStop(S, qty, at > 0 ? at : px * 0.5); } catch (e) { if (e.code === -2015) { warn.push('test orders need a key with Spot trading'); return false; } throw e; }
-    return `a market buy and a stop-loss 50% below the price would be accepted (${c.sym}, nothing was created)`; });
+  // Binance can say whether it would accept an order without creating it. The one that matters: every coin's safety stop, as far below
+  // the price as the bot would ever ask for
+  if (bx.testStop) await step('Test orders', async () => { const refused = []; let n = 0;
+    for (const c of list.filter(x => x.sym !== 'BTC' && !gone.includes(x.sym))) {
+      const S = c.sym + 'USDT';
+      try {
+        const px = await bx.ticker(S), i = await bx.instrument(S), qty = +(Math.ceil(30 / px / i.basePrecision) * i.basePrecision).toFixed(10), s = safetyStop(0, Math.max(px, bx.avgPrice && await bx.avgPrice(S) || 0), Object.assign({}, DEFAULTS, cfg), i.stopLow);
+        await bx.testBuy(S, 20); await bx.testStop(S, qty, +(Math.floor(s.at / i.tick + 1e-9) * i.tick).toFixed(10)); n++;
+      } catch (e) { if (e.code === -2015) { warn.push('test orders need a key with Spot trading'); return false; } refused.push(`${c.sym} (${String(e.message || e).replace(/^.*test: /, '')})`); }
+    }
+    must(!refused.length, `Binance would refuse ${refused.slice(0, 4).join(', ')}${refused.length > 4 ? ` and ${refused.length - 4} more` : ''}`);
+    return `Binance would accept a buy and a stop-loss for all ${n} coins (nothing was created)`; });
+
+  if (keptAt && now - keptAt < 20 * 60000) good.push('Stop keeper: running every 5 minutes'); else warn.push(`the 5-minute stop keeper ${keptAt ? 'last ran ' + new Date(keptAt).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : "hasn't run yet"}. Normal in the first 10 minutes after installing; otherwise have Claude look`);
 
   // what a live run would do now, planned by the bot's own code from the real account
   let p = null; const would = [];
