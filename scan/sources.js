@@ -50,6 +50,11 @@ async function binanceKlines(pair, { pages = 5, tries = 2 } = {}) {
   const seen = new Set();
   return k.filter(x => !seen.has(x[0]) && seen.add(x[0])).sort((x, y) => x[0] - y[0]);
 }
+// one day of 5-minute candles as [open, low, close], for the days when the bot's stop keeper had to work (engine/botsim.js)
+async function dayCandles(sym, t) {
+  const a = await getJSON(`${BINANCE}/api/v3/klines?symbol=${encodeURIComponent(sym)}USDT&interval=5m&limit=1000&startTime=${t}&endTime=${t + 864e5 - 1}`, { tries: 3 });
+  return a.length ? a.map(x => [+x[1], +x[3], +x[4]]) : null;
+}
 async function okxKlines(sym) { // fallback where Binance is blocked: about 4 years of UTC daily candles
   let k = [], after = '';
   for (let n = 0; n < 15; n++) {
@@ -85,4 +90,4 @@ async function funding() {
   return { fund7: r.reduce((a, x) => a + x, 0) / r.length * 3 * 365, src: 'Bybit', asOf: new Date(+L[0].fundingRateTimestamp).toISOString() };
 }
 
-module.exports = { getJSON, coinList, klines, binanceKlines, binancePairs, funding, state, sleep };
+module.exports = { getJSON, coinList, klines, binanceKlines, dayCandles, binancePairs, funding, state, sleep };

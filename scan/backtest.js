@@ -233,6 +233,7 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
 // itself then fills at the next open, skips what the bot would skip, and sells at the safety stop when the day's low reaches it.
 // Binance's own prices, volumes and coin list, delisted coins included. Its USDT earns no interest, as in the real bot. Breadth needs at
 // least 10 coins with 200 days of history; before that (early 2018) no new picks are bought.
+const MIN = new Map(), NEED = new Set(); // 5-minute candles for the days when the bot's stop keeper had to work, by 'SYM|day number'
 let BOT_TR = null;
 function botTrades(M) {
   if (BOT_TR) return BOT_TR;
@@ -261,10 +262,11 @@ function botRun(M, from, to, over = {}) { // over: { start: capital, noTurnover:
       open: i => { const k = j(i); return k < 0 ? null : c.d.o ? c.d.o[k] : k > 0 ? c.d.c[k - 1] : null; },
       low: i => { const k = j(i); return k < 0 ? null : c.d.l[k]; }, close: i => { const k = j(i); return k < 0 ? null : c.d.c[k]; },
       safety: i => over.noSafety ? (tr.sf.get(G0 + g0 + i) > 0 ? 1e-12 : undefined) : tr.sf.get(G0 + g0 + i),
+      candles: i => { const key = c.sym + '|' + (G0 + g0 + i); if (!MIN.has(key)) NEED.add(key); return MIN.get(key); },
       turnover: i => { const k = over.noTurnover ? -1 : j(i - 1); return k < 0 ? null : c.d.v[k] * (over.share || 1); } };
     xs.set(tr, x); return x; };
   const start = over.start || DRY_START;
-  const r = botSim({ n, start, cfg: Object.assign({}, BOT, over.cfg || {}), cost: over.cost || FIX.cost, cashYield: 0, label: i => iso(G0 + g0 + i),
+  const r = botSim({ n, start, cfg: Object.assign({}, BOT, over.noSafety ? { stopFar: 1 } : {}, over.cfg || {}), cost: over.cost || FIX.cost, cashYield: 0, label: i => iso(G0 + g0 + i),
     btcOpen: i => { const k = btc.idx[g0 + i]; return k >= 0 && btc.d.o ? btc.d.o[k] : null; },
     btcClose: i => { const k = bi(i); return k >= 0 ? btc.d.c[k] : null; },
     coreUp: i => { const k = bi(i); return k >= 0 && isFinite(btc.sma150[k]) && btc.d.c[k] > btc.sma150[k]; },
@@ -350,6 +352,7 @@ function summary(eq, closed, g0, start = 1000) { // start: the capital the run b
   const BOTSTARTS = [['2018-02-01', 'Feb 2018 (just after the 2017 top)'], [S19, 'Jan 2019 (near a bottom)'], [S22, 'Jan 2022 (into a crash)'], [B0, 'Jan 2023 (in a recovery)']];
   const coreE = Object.assign({}, BASE, { earn: 'none' }); // no interest here either, so the comparison is fair
   const k = DRY_START / 1000, scale = x => Object.assign({}, x, { final: Math.round(x.final * k), monthly: x.monthly.map(([d, v]) => [d, Math.round(v * k)]) }); // core and Bitcoin scale exactly
+  const botTests = () => {
   const botHist = BOTSTARTS.map(([from, label]) => { const b = botRun(M, from, end), c = scale(run(coreE, from, end, false)), h = scale(btcHold(M, from, end));
     return { from, label, start: DRY_START, bot: Object.assign(slim(b), { safety: b.safety, years: b.years }), core: slim(c), btc: slim(h), botCurve: b.monthly, coreCurve: c.monthly, btcCurve: h.monthly }; });
 
@@ -358,7 +361,7 @@ function summary(eq, closed, g0, start = 1000) { // start: the capital the run b
   const half = x => Math.round(x / (DRY_START / 1000));
   const botModel = Object.assign({}, BASE, { risk: BOT.risk, exec: 'nextOpen', earn: 'none' });
   const GAP = [['The bot, as it trades', {}], ['Without the 3-buys-a-day cap', { cfg: { maxBuys: BOT.maxPicks } }], ['Without the Binance safety stop', { noSafety: true }],
-    ['Binance safety stop never lowered', { cfg: { ratchetStop: true } }],
+    ['If Binance had no 20% limit on stops', { cfg: { stopFar: 1 } }], ['Without the 5-minute stop keeper', { cfg: { stopKeep: null } }], ['Binance safety stop never lowered', { cfg: { ratchetStop: true } }], ['Safety stops sell 10% below their price', { cfg: { stopSlip: 0.1 } }],
     ['Without the 5% core band', { cfg: { driftPct: 0, minUsd: 0.01 } }], ['Without the 5% price check', { cfg: { priceTol: 1 } }],
     ['Without the Binance volume limits ($2m a day, 1% of it)', { noTurnover: true }],
     ['All of these off', { noTurnover: true, cfg: { maxBuys: BOT.maxPicks, driftPct: 0, minUsd: 0.01, priceTol: 1 }, noSafety: true }]];
@@ -375,6 +378,13 @@ function summary(eq, closed, g0, start = 1000) { // start: the capital the run b
     const old = botRun(M, from, end, Object.assign({ start }, OLD)), now = botRun(M, from, end, { start }), free = botRun(M, from, end, { start, noTurnover: true });
     const m = run(botModel, from), s = r => ({ final: r.final, dd: r.dd, trades: r.trades }); return { start, label, old: s(old), now: s(now), noVolumeLimit: s(free), model: { final: Math.round(m.final * start / 1000), dd: m.dd, trades: m.trades } }; }));
   { const a = run(botModel, S19), b = run(botModel, S22); botGap.push({ label: 'Model at the bot\'s settings (for comparison)', s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, model: true }); }
+
+  return { botHist, botGap, botFees, botSizes }; };
+  let bt; for (let k = 0; ; k++) { // run, fetch the 5-minute candles it turned out to need, run again
+    NEED.clear(); bt = botTests(); if (!NEED.size || process.env.BT_FAKE || k === 8) break; log('5-minute candles for', NEED.size, 'coin days…');
+    await pool([...NEED], 4, async key => { const [sym, g] = key.split('|'); MIN.set(key, await src.dayCandles(sym, g * DAY).catch(() => null)); });
+  }
+  const { botHist, botGap, botFees, botSizes } = bt;
 
   // the checks behind the rules in use (scan/experiments.js)
   const { exec, tilt, breadth, earn, catchup, usdtDom, daxx, pizzino } = runExperiments({ M, run, tradesFor, BASE, S19, S22, end });
