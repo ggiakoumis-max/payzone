@@ -59,11 +59,7 @@ sudo -u payzone /opt/payzone/daily.sh check; tail -n 3 /var/lib/payzone/bot.log
 CMD
 chmod 755 /usr/local/bin/payzone-check
 
-echo "== Daily schedule: checks at 00:20, 00:40 ... 02:40 UTC (10:20 am to 12:40 pm Brisbane) =="
-cat > /etc/cron.d/payzone <<'CRON'
-20,40 0-2 * * * payzone /opt/payzone/daily.sh
-CRON
-chmod 644 /etc/cron.d/payzone
+# the schedule is put in place by payzone-update, together with the bot
 
 echo
 echo "Done. Next:"

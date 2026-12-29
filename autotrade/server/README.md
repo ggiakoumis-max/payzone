@@ -38,10 +38,18 @@ The scan, the page and the alerts stay on GitHub. Each morning the server downlo
    what a live run would do now. It works at any time of day, once the day's scan is done.
 6. **Go live**: after several clean mornings on `check`, set `AUTOTRADE=live` with a small `AT_CAP_USD`.
 
+## The schedule
+
+- 10:20 am to 12:40 pm Brisbane, every 20 minutes: the bot. It trades once and then only checks.
+- Every 5 minutes, all day: the stop keeper (`autotrade/keeper.js`). It moves safety stops down as the price falls, because Binance
+  refuses one more than 20% below the price, and puts back a missing one. If this server stops, the last stop stays on Binance.
+
+`payzone-update` puts this schedule in place.
+
 ## Everyday use
 
 - `payzone-check` on the server: a full test without trading, whatever `AUTOTRADE` is set to.
-- Telegram: `/status` for the state, `/stop` to pause, `/resume` to restart.
+- Telegram: `/status` for the state, `/stop` to pause, `/resume` to restart. When the bot is live they are answered within 5 minutes.
 - `payzone-keys` on the server: enter or change a key. Press Enter to keep one as it is.
 - Updates: `payzone-update <commit> <fingerprint>` with the two values Claude gives you.
 - Emergency: delete the API key on Binance. The bot can do nothing without it.
