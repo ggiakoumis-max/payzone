@@ -25,21 +25,15 @@ The scan, the page and the alerts stay on GitHub. Each morning the server downlo
 
 1. **Create the server** (you): Ubuntu 24.04, the smallest size, Sydney region, with your SSH key added when you create
    it. Turn on two-factor login for the server provider account.
-2. **Log in** as root and run (Claude gives you the exact commit id):
-   ```
-   C=<commit>
-   for f in setup.sh update.sh env.example; do curl -fsSO https://raw.githubusercontent.com/ggiakoumis-max/payzone/$C/autotrade/server/$f; done
-   bash setup.sh
-   payzone-update $C
-   ```
-   Before `bash setup.sh`, check the downloaded files with `sha256sum setup.sh update.sh env.example` against the
-   values Claude gives you. `payzone-update` then shows a fingerprint. Type YES only if it matches the one Claude gives you.
+2. **Paste one script**: in the "startup script" (user data) box on the same page, paste the script Claude gives you, then create the
+   server. It sets up, locks down and installs everything by itself in about 5 minutes, checking every file against its fingerprint.
+   (Claude makes it with `node dev/boot.js <commit>` from `boot.sh`. It holds no keys.)
 3. **Binance** (you): keep only the money to automate in the account, or in a sub-account if yours has them. Under API
    Management create a key (system-generated, HMAC). Choose "Restrict access to trusted IPs only" and enter the IP address
-   `setup.sh` printed. Then tick only **Enable Reading** and **Enable Spot & Margin Trading**. Leave withdrawals, transfers,
+   `payzone-keys` shows (it is the server's own address). Then tick only **Enable Reading** and **Enable Spot & Margin Trading**. Leave withdrawals, transfers,
    margin loans and futures off.
-4. **Settings**: `nano /etc/payzone/env` and fill in the key, its secret and your Telegram token and chat id. Leave
-   `AUTOTRADE=check`: it reads live Binance and reports, but can't place an order.
+4. **Keys**: log in as root and run `payzone-keys`. It asks for your Telegram token, chat id, Binance key and secret, one at a
+   time, and shows none of them. The server starts in check-only mode (`AUTOTRADE=check` in `/etc/payzone/env`): it reads live Binance and reports, but can't place an order.
 5. **Check it**: run `payzone-check`. One report arrives in Telegram: the key, the clock, every coin's trading rules and
    what a live run would do now. It works at any time of day, once the day's scan is done.
 6. **Go live**: after several clean mornings on `check`, set `AUTOTRADE=live` with a small `AT_CAP_USD`.
@@ -48,5 +42,6 @@ The scan, the page and the alerts stay on GitHub. Each morning the server downlo
 
 - `payzone-check` on the server: a full test without trading, whatever `AUTOTRADE` is set to.
 - Telegram: `/status` for the state, `/stop` to pause, `/resume` to restart.
-- Updates: `payzone-update <commit>` with the commit and fingerprint Claude gives you.
+- `payzone-keys` on the server: enter or change a key. Press Enter to keep one as it is.
+- Updates: `payzone-update <commit> <fingerprint>` with the two values Claude gives you.
 - Emergency: delete the API key on Binance. The bot can do nothing without it.

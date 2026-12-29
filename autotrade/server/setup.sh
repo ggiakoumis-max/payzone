@@ -41,7 +41,7 @@ PermitRootLogin prohibit-password
 MaxAuthTries 3
 X11Forwarding no
 CONF
-sshd -t && systemctl reload ssh
+sshd -t && systemctl try-reload-or-restart ssh   # on a fresh server ssh may not be running yet: it starts with these settings
 systemctl enable --now fail2ban
 
 echo "== The bot's own user (cannot log in, cannot change the bot's code) =="
@@ -51,6 +51,7 @@ install -d -m 750 -o root -g payzone /etc/payzone
 install -d -m 700 -o payzone -g payzone /var/lib/payzone
 [ -f /etc/payzone/env ] || install -m 640 -o root -g payzone "$here/env.example" /etc/payzone/env
 install -m 755 -o root -g root "$here/update.sh" /usr/local/bin/payzone-update
+install -m 755 -o root -g root "$here/keys.sh" /usr/local/bin/payzone-keys
 cat > /usr/local/bin/payzone-check <<'CMD'
 #!/usr/bin/env bash
 # Check-only run on live Binance: tests the key, prices, rules and today's plan. It can't place an order.
@@ -67,6 +68,6 @@ chmod 644 /etc/cron.d/payzone
 echo
 echo "Done. Next:"
 echo "  1. Install the bot at the version Claude gives you:   payzone-update <commit>"
-echo "  2. Put your keys in the settings file:                 nano /etc/payzone/env"
-echo "  3. This server's IP address (lock your Binance key to it): $(curl -fsS --max-time 10 https://api.ipify.org || echo 'see your server provider')"
+echo "  2. Enter your keys (it asks for them one by one):      payzone-keys"
+echo "  3. This server's IP address (lock your Binance key to it): $(curl -4 -fsS --max-time 10 https://api.ipify.org || echo 'see your server provider')"
 echo "  4. Test it all without trading:                        payzone-check"
