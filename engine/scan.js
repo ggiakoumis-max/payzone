@@ -112,7 +112,7 @@ function summarise(a) {
 // replayed from there. Without that, a coin leaving today's top 50 would vanish from the past record, taking its result with it.
 // extra = coins with a remembered signal or an open position that are no longer in the scan's list; they never count towards
 // rankings or breadth. prevLive = the previous scan's record.
-function liveRecord(rows, btcMap, extra = [], prevLive = null) {
+function liveRecord(rows, btcMap, extra = [], prevLive = null, minutes = new Map()) { // minutes: 5-minute candles by 'SYM|day', for the bot dry run's stop keeper days
   const btc = rows.find(r => r.sym === 'BTC'); if (!btc || !btc.rec.t.length) return null;
   const days = btc.rec.t, cost = P.cost, risk = P.risk;
   const elig = rows.filter(r => r.pickable);
@@ -162,14 +162,14 @@ function liveRecord(rows, btcMap, extra = [], prevLive = null) {
   function bot(withPicks) {
     const at = (r, k, t) => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec[k][i] : null; };
     const adapt = tr => tr.x || (tr.x = { sym: tr.sym, ep: tr.ep, risk: tr.risk, xp: tr.xp, exitAt: i => tr.xt === days[i],
-      open: i => at(tr.row, 'o', days[i]), low: i => at(tr.row, 'l', days[i]), close: i => pxOn(tr.row, days[i]), safety: i => tr.sf[days[i]], safetyNow: tr.row.safety,
+      open: i => at(tr.row, 'o', days[i]), low: i => at(tr.row, 'l', days[i]), close: i => pxOn(tr.row, days[i]), safety: i => tr.sf[days[i]], safetyNow: tr.row.safety, candles: i => minutes.get(tr.sym + '|' + days[i]),
       turnover: i => { const v = i > 0 ? at(tr.row, 'v', days[i - 1]) : null; return v; } });
     const r = botSim({ n: days.length, cfg: BOT, cost, cashYield: 0, label: i => day(days[i]),
       btcOpen: i => btc.rec.o[i], btcClose: i => i >= 0 ? btc.rec.c[i] : null,
       coreUp: i => btc.rec.c[i] > btc.rec.s150[i], picksOn: i => btc.rec.c[i] > btc.rec.s200[i] && (signals(i).length > 0 || breadthOn(days[i])),
       earnShare: () => 0,
       cands: i => withPicks ? signals(i).map(x => ({ x: adapt(x.tr), size: x.size, sc: x.sc })) : [] });
-    r.fills = r.fills.slice(-30);
+    r.fills = r.fills.slice(-30); r.need = r.need.map(x => [x.sym, days[x.day]]);
     return r;
   }
   const main = sim('trs', true), noRS = sim('trsNoRS', true), core = sim('trs', false);
@@ -278,7 +278,15 @@ async function scan(TOP, opts) {
   const picks = paused ? [] : ranked;
   const watch = paused ? ranked.map(k => k.sym) : [];
 
-  let live; try { live = liveRecord(rows, btcMap, extra, prev && prev.live); } catch (e) { live = { error: String(e).slice(0, 120) }; }
+  let live; const minutes = new Map();
+  try {
+    live = liveRecord(rows, btcMap, extra, prev && prev.live);
+    for (let k = 0; k < 5 && opts.candles && live && live.bot && (live.bot.need || []).length; k++) { // a coin fell far in one day: fetch that day and work out what the stop keeper would have done
+      for (const [s, t] of live.bot.need) minutes.set(s + '|' + t, await opts.candles(s, t).catch(() => null));
+      if (!live.bot.need.some(([s, t]) => minutes.get(s + '|' + t))) break; live = liveRecord(rows, btcMap, extra, prev && prev.live, minutes);
+    }
+    if (live && live.bot) { if ((live.bot.need || []).length) live.bot.unsure = live.bot.need.length; delete live.bot.need; } // unsure: days counted as the worse case
+  } catch (e) { live = { error: String(e).slice(0, 120) }; }
   const out = r => ({
     sym: r.sym, name: r.name, rank: r.rank, mcap: Math.round(r.mcap), px: rd(r.px, 6), chg7d: rd(r.chg7d, 3), src: r.src, days: r.days, asOf: r.asOf,
     trend: r.trend, vs200: rd(r.vs200, 3), status: r.status, sellRet: rd(r.sellRet, 3),

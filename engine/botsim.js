@@ -16,7 +16,11 @@
 //   5. Earn (Bybit only, so switched off now: earnShare 0): the Earn recall rule's share of the waiting USDT earns interest,
 //      moved only when 5% off target; Earn is drawn on first when the buys need it
 //   6. during the day: each pick's Binance safety stop-loss sells if the price trades down to it (at the stop, or at the
-//      open if it opened below)
+//      open if it opened below). Binance refuses a stop too far below the price, so it goes where the bot would put it that
+//      morning (safetyStop in autotrade/plan.js, the bot's own function), and during the day the stop keeper (autotrade/keeper.js)
+//      lowers it as the price falls. On the few days when that matters the day's 5-minute candles decide (keepStop below); without
+//      them the stop is taken as hit, the worse case, and the day is listed in `need` so the caller can fetch them and run again
+// cfg.stopSlip (stress test only): the safety stop sells this much below its price, as it might in a crash.
 // cfg.ratchetStop (stress test only): the Binance safety stop may only move up. By default it also widens when the coin's daily
 // swings grow; the exit stop, which decides the sale at the daily close, never falls in either case.
 // cfg.dayCapUsd (stress test only): the bot before 28 Dec 2026, which traded at most this much per coin per day, sells included.
@@ -29,17 +33,32 @@
 //   cands(i)                 the picks signalled at day i's close, best first: [{ x, size }] where x describes the trade:
 //                            { sym, ep (signal price), risk, xp (exit price), exitAt(i) (exit signalled at day i's close),
 //                              open(i), low(i), close(i), safety(i) (the Binance safety stop resting during day i), safetyNow,
+//                              candles(i) (optional: day i's 5-minute candles [[open, low, close], ...], or null),
 //                              turnover(i) (optional: Binance's traded value known on the morning of day i) }
 //   label(i)                 the date of day i, for the fills list
 'use strict';
+const { safetyStop } = require('../autotrade/plan');
 
 const DRY_START = 2000; // the dry run's starting capital (daily dry run and the stress test's history)
 const rd = (x, n = 4) => x == null || !isFinite(x) ? null : +(+x).toPrecision(n);
 
+// One day of the stop keeper on 5-minute candles. stop: where it rests in the morning · rule: the rule's price, never gone below.
+// After each candle the stop may come down to the furthest Binance takes, if that is at least cfg.stopKeep lower; it counts one candle
+// later, and the limit is measured from the higher of the close and the candle's middle, as Binance uses an average. Returns { hit: the price it sold at, or null, stop }.
+function keepStop(candles, stop, rule, cfg) {
+  let next = null;
+  for (const [o, l, c] of candles) {
+    if (l <= stop) return { hit: Math.min(o, stop), stop };
+    if (next != null) { stop = next; next = null; if (l <= stop) return { hit: stop, stop }; }
+    const at = safetyStop(rule, Math.max(c, (o + c) / 2), cfg).at; if (stop > at * (1 + cfg.stopKeep)) next = at;
+  }
+  return { hit: null, stop };
+}
+
 function botSim({ n, btcOpen, btcClose, coreUp, picksOn, earnShare, cands, label, cfg: B, cost, cashYield, start = DRY_START }) {
   let usdt = start, earn = 0, btcQ = 0, pend = null;
   const dayCap = B.dayCapUsd || Infinity;
-  const pos = [], eq = [], closed = [], fills = [];
+  const need = [], pos = [], eq = [], closed = [], fills = [];
   const fill = (i, order, ref, px) => fills.push({ date: label(i), order, ref: rd(ref, 6), fill: rd(px, 6), slip: rd(px / ref - 1, 4) });
   const sellPick = (p, i, px, why, ref) => {
     if (why === 'exit' && p.q * px > dayCap) { const q = dayCap / px, v = q * px * (1 - cost); usdt += v; p.q -= q; p.got = (p.got || 0) + v; p.exiting = true; return; } // old bot: one part a day
@@ -97,7 +116,13 @@ function botSim({ n, btcOpen, btcClose, coreUp, picksOn, earnShare, cands, label
     earn *= 1 + cashYield / 365; // interest on any USDT in Earn
     if (pend) morning(i, pend);
     // during the day: Binance safety stop-losses
-    pos.slice().forEach(p => { let st = p.x.safety(i); if (B.ratchetStop && st > 0) st = p.best = Math.max(p.best || 0, st); const l = p.x.low(i); if (st > 0 && l != null && l <= st) { const o = p.x.open(i); sellPick(p, i, o != null ? Math.min(o, st) : st, 'safety', st); } });
+    pos.slice().forEach(p => { let st = p.x.safety(i);
+      if (st > 0) { const s = safetyStop(st, p.x.open(i) || p.last, B); st = p.st = s.limit && p.st > 0 && Math.abs(p.st / s.at - 1) <= B.stopFarMove ? p.st : s.at; } // resting at Binance's limit: moved only when it is well off
+      const rule = p.x.safety(i), low0 = p.x.low(i);
+      if (rule > 0 && st > rule && low0 != null && low0 <= st && B.stopKeep != null) { // the keeper's kind of day
+        const k = p.x.candles ? p.x.candles(i) : null; if (!k) need.push({ sym: p.x.sym, day: i });
+        else { const r = keepStop(k, st, rule, B); if (r.hit == null) { p.st = r.stop; return; } sellPick(p, i, r.hit * (1 - (B.stopSlip || 0)), 'safety', st); return; } }
+      if (B.ratchetStop && st > 0) st = p.best = Math.max(p.best || 0, st); const l = p.x.low(i); if (st > 0 && l != null && l <= st) { const o = p.x.open(i); sellPick(p, i, (o != null ? Math.min(o, st) : st) * (1 - (B.stopSlip || 0)), 'safety', st); } });
     // after the close: what the scan tells the bot for tomorrow
     pos.forEach(p => { const c = p.x.close(i); if (c != null) p.last = c; });
     const on = picksOn(i);
@@ -110,15 +135,15 @@ function botSim({ n, btcOpen, btcClose, coreUp, picksOn, earnShare, cands, label
   if (pend) {
     pend.sells.forEach(p => orders.push({ order: 'Sell all ' + p.x.sym, share: rd(p.q * p.last / total, 3) }));
     if (pend.picksOn) pend.buys.slice(0, Math.max(0, Math.min(B.maxPicks - pos.length + pend.sells.length, B.maxBuys))).forEach(({ x, size }) =>
-      orders.push({ order: 'Buy ' + x.sym + ' at market', share: rd(Math.min(B.maxWeight, (size ?? 1) * B.risk / x.risk), 3), stop: rd(x.safetyNow != null ? x.safetyNow : x.ep * (1 - x.risk), 6) }));
+      orders.push({ order: 'Buy ' + x.sym + ' at market', share: rd(Math.min(B.maxWeight, (size ?? 1) * B.risk / x.risk), 3), stop: rd(safetyStop(x.safetyNow != null ? x.safetyNow : x.ep * (1 - x.risk), x.ep, B).at, 6) }));
     const drift = Math.max(B.minUsd, B.driftPct * total), coreGap = (pend.coreUp ? total - pos.reduce((a, p) => a + p.q * p.last, 0) : 0) - btcNow;
     if (coreGap < -drift) orders.push({ order: 'Sell the core BTC to USDT', share: rd(-coreGap / total, 3) });
     else if (coreGap > drift) orders.push({ order: 'Buy BTC with the core cash (USDT)', share: rd(coreGap / total, 3) });
   }
-  return { start, eq, closed, fills, orders, inBtc: btcNow > Math.max(B.minUsd, B.driftPct * total), risk: B.risk, earn: pend ? pend.earn : null,
+  return { start, eq, closed, fills, need, orders, inBtc: btcNow > Math.max(B.minUsd, B.driftPct * total), risk: B.risk, earn: pend ? pend.earn : null,
     cash: { usdt: Math.round(usdt * 100) / 100, earn: Math.round(earn * 100) / 100, btc: Math.round(btcNow * 100) / 100 },
-    open: pos.map(p => ({ sym: p.x.sym, in: p.inDay, entry: rd(p.q ? p.cost / p.q : 0, 6), now: rd(p.last, 6), ret: rd(p.q * p.last / p.cost - 1, 3), stop: rd(p.x.safetyNow, 6) })),
+    open: pos.map(p => ({ sym: p.x.sym, in: p.inDay, entry: rd(p.q ? p.cost / p.q : 0, 6), now: rd(p.last, 6), ret: rd(p.q * p.last / p.cost - 1, 3), stop: p.x.safetyNow == null ? null : rd(safetyStop(p.x.safetyNow, p.last, B).at, 6) })),
     avgSlip: fills.length ? rd(fills.reduce((a, f) => a + Math.abs(f.slip || 0), 0) / fills.length, 4) : null };
 }
 
-module.exports = { botSim, DRY_START };
+module.exports = { botSim, keepStop, DRY_START };
