@@ -5,10 +5,11 @@
 //   OFFLINE=1                   skips part 4 (live data)
 // 1. both test suites, planted faults included      2. thousands of random accounts on a pretend Binance, with orders that fail, part-fill or vanish
 // 3. 200 mornings of scan + bot on a made-up market where coins keep dropping out of the list, every stop recalculated
+// 3b. the 5-minute stop keeper through 1,200 random days with crashes and failing orders, compared with the dry run
 // 4. the live public data still has the shape Pay Zone expects, and two exchanges agree on the prices
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path'), { execFileSync } = require('child_process');
-const { main } = require('../autotrade/run'), { scan } = require('../engine/scan'), { checkScan } = require('../scan/check');
+const { main } = require('../autotrade/run'), { keeper } = require('../autotrade/keeper'), { keepStop } = require('../engine/botsim'), { scan } = require('../engine/scan'), { checkScan } = require('../scan/check');
 const { fakeBybit, TRADE_KEY } = require('./fakebybit'), { asBinance } = require('./fakebinance'), { fakeMarket, scanInputs, DAY } = require('./fake'), src = require('../scan/sources');
 const ROOT = path.join(__dirname, '..'), items = [], bad = (level, text) => { items.push({ level, text }); console.log(level === 'red' ? '🔴' : '🟡', text); };
 const NO_EARN = Object.assign({}, TRADE_KEY, { permissions: Object.assign({}, TRADE_KEY.permissions, { Earn: [] }) });
@@ -69,10 +70,38 @@ async function part3(N = 200) {
     for (const s of Object.keys(held)) { const w = mine(by.get(s), held[s], g), left = fx.bal[s] * px[s] > 10, st = (fx.stops[s + 'USDT'] || [])[0];
       if (w.out) { if (left) flag('not sold at the exit stop', [s, g - w.out]); else { T.exits++; delete held[s]; } continue; }
       if (!left) { flag('sold too early', s); delete held[s]; continue; }
-      T.stops++; if (!st) flag('no stop-loss', s); else if (Math.abs(+st.triggerPrice / w.safety - 1) > 0.0052) flag('stop at the wrong price', [s, +st.triggerPrice, w.safety]); else if (+st.qty < fx.bal[s] * 0.98) flag('stop covers too little', s); }
+      T.stops++; if (!st) flag('no stop-loss', s); else if (Math.abs(+st.triggerPrice / Math.max(w.safety, 0.81 * px[s]) - 1) > (0.81 * px[s] > w.safety ? 0.0301 : 0.0052)) flag('stop at the wrong price', [s, +st.triggerPrice, w.safety, px[s]]); else if (+st.qty < fx.bal[s] * 0.98) flag('stop covers too little', s); }
   } });
   if (T.buys < 10 || T.exits < 10 || !T.followed) bad('yellow', 'the 200-morning rehearsal made too few trades to prove anything');
   console.log(`200 mornings: ${JSON.stringify(T)}, ${faults('200 mornings', F)}`);
+}
+
+// the stop keeper, candle by candle: random days with crashes, half of them with a misbehaving Binance. Checks after every healthy look
+// that the coin has its stop in the right place, and on the calm half that the dry run (engine/botsim.js) sells at the same price
+async function part3b(N = 1200) {
+  let seed = +(process.env.SEED || Math.floor(Date.now() / DAY)) + 5; const R = () => (seed = seed * 16807 % 2147483647) / 2147483647, F = {}, flag = (k, v) => (F[k] = F[k] || []).push(v), T = { days: 0, looks: 0, sold: 0, moved: 0, compared: 0, same: 0, faults: 0 };
+  const cfg = require('../autotrade/plan').DEFAULTS;
+  await quiet(async () => { for (let t = 0; t < N; t++) {
+    const rule = 45 + R() * 40, rough = t % 2 === 1, px = { BTC: 50000, SOL: 100 }, vol = 0.002 + R() * 0.012, crashAt = R() < 0.6 ? Math.floor(R() * 60) : -1, crash = 0.03 + R() * 0.25, start = Math.max(rule, 81), candles = []; let bad = false, soldAt = null;
+    const fx = fakeBybit({ bal: { USDT: 100, SOL: 5 }, px, key: NO_EARN, fail: b => { const x = bad && R() < 0.3; if (x) T.faults++; return x; } }), real = asBinance(fx); fx.stops.SOLUSDT = [{ triggerPrice: String(+start.toFixed(2)), qty: '5' }];
+    fs.writeFileSync(fx.stateFile, JSON.stringify({ guard: { SOL: { rule, low: 0.8, qty: 5 } } })); let p = 100; T.days++;
+    for (let i = 0; i < 60; i++) {
+      const o = p, c = +(p * (1 + (R() - 0.5) * 2 * vol) * (i === crashAt ? 1 - crash : 1)).toFixed(2), l = +(Math.min(o, c) * (1 - R() * vol)).toFixed(2); candles.push([o, l, c]); p = c;
+      const s = (fx.stops.SOLUSDT || [])[0]; if (s && l <= +s.triggerPrice) { soldAt = Math.min(o, +s.triggerPrice); fx.bal.USDT += +s.qty * soldAt; fx.bal.SOL -= +s.qty; fx.stops.SOLUSDT = []; } // Binance triggers it inside the candle
+      px.SOL = c; bad = rough && R() < 0.4; const usdt = fx.bal.USDT, was = fx.bal.SOL, sent = []; let r;
+      try { r = await keeper({ env: { AUTOTRADE: 'testnet', BINANCE_KEY: 'k', BINANCE_SECRET: 's', TG_CHAT: '42' }, fetchFn: async (u, q) => { if (bad && R() < 0.08) { T.faults++; throw new Error('network down'); } return real(u, q); }, send: async x => sent.push(x), updates: async () => [], wait: async () => {}, stateFile: fx.stateFile }); } catch (e) { flag('the stop keeper crashed', e.message); break; }
+      T.looks++; T.moved += r.moved || 0; if (fx.bal.SOL > was + 1e-9 || Object.values(fx.bal).some(v => v < -1e-6)) flag('it bought something, or a balance went negative', t);
+      if (soldAt == null && fx.bal.SOL < 0.01) { soldAt = c; if (c > rule * 1.0001) flag('sold above the rule price without a stop', [c, rule]); }
+      if (fx.bal.SOL < 0.01) { if (!bad && sent.length > 1) flag('more than one message for one sale', sent.length); break; }
+      if (!bad) { const st = fx.stops.SOLUSDT || [], cover = st.reduce((a, x) => a + +x.qty, 0), at = +((st[0] || {}).triggerPrice), most = Math.max(rule, 0.81 * c);
+        if (!r.done) flag('a healthy look failed', r.reason); else if (st.length !== 1 || cover < 4.99) flag('no full stop after a healthy look', [t, i]); else if (at < rule - 0.011) flag('stop below the rule price', [at, rule]); else if (at > most * 1.0201) flag('stop left too high', [at, most]); }
+    }
+    if (soldAt != null) T.sold++;
+    if (!rough) { const k = keepStop(candles, start, rule, cfg); T.compared++; if ((k.hit == null) === (soldAt == null) && (k.hit == null || Math.abs(k.hit / soldAt - 1) < 0.03)) T.same++; }
+    try { fs.unlinkSync(fx.stateFile); } catch { /* never written */ }
+  } });
+  if (T.same < T.compared * 0.97) flag('the dry run and the stop keeper disagree', `${T.same} of ${T.compared}`); if (T.sold < N / 10 || T.faults < N / 10) flag('too little happened to prove anything', T);
+  console.log(`stop keeper: ${JSON.stringify(T)}, ${faults('stop keeper', F)}`);
 }
 
 async function part4() {
@@ -86,12 +115,12 @@ async function part4() {
   await look('coin list by market cap', 'red', async () => { const c = await src.coinList(100, process.env.CG_KEY); must(c.length >= 100 && c.slice(0, 50).every(x => x.symbol && x.name && x.current_price > 0 && x.market_cap > 0), 'the format changed'); must(c.some(x => String(x.symbol).toUpperCase() === 'BTC'), 'Bitcoin is missing'); return c.length + ' coins'; });
   await look('Bitcoin funding rate', 'yellow', async () => { const f = await src.funding(); must(Math.abs(f.fund7) < 5, 'impossible value'); });
   await look("Binance's trading rules", 'red', async () => { const j = await src.getJSON('https://data-api.binance.vision/api/v3/exchangeInfo?symbol=BTCUSDT'), i = j.symbols[0], f = t => i.filters.find(x => x.filterType === t) || {}; // the same fields autotrade/binance.js reads
-    must(+f('LOT_SIZE').stepSize > 0 && +f('PRICE_FILTER').tickSize > 0 && +f('NOTIONAL').minNotional > 0 && i.orderTypes.includes('STOP_LOSS') && i.orderTypes.includes('MARKET') && Array.isArray(i.permissionSets), 'the format changed'); });
+    must(+f('LOT_SIZE').stepSize > 0 && +f('PRICE_FILTER').tickSize > 0 && +f('NOTIONAL').minNotional > 0 && i.orderTypes.includes('STOP_LOSS') && i.orderTypes.includes('MARKET') && Array.isArray(i.permissionSets) && +f('PERCENT_PRICE_BY_SIDE').askMultiplierDown > 0, 'the format changed'); must(+f('PERCENT_PRICE_BY_SIDE').askMultiplierDown <= 0.8, 'Binance now wants stop-losses closer to the price than the dry run assumes'); });
 }
 
 (async () => {
   const t0 = Date.now(); const step = async (name, fn) => { try { await fn(); } catch (e) { bad('red', `${name} didn't finish: ${String(e.message || e).slice(0, 140)}`); } };
-  await step('the automatic tests', part1); await step('the random accounts', part2); await step('the 200 mornings', part3); if (!process.env.OFFLINE) await step('the live data check', part4);
+  await step('the automatic tests', part1); await step('the random accounts', part2); await step('the 200 mornings', part3); await step('the stop keeper', part3b); if (!process.env.OFFLINE) await step('the live data check', part4);
   const level = items.some(i => i.level === 'red') ? 'red' : items.length ? 'yellow' : 'green', now = new Date().toISOString();
   console.log(`Deep check: ${level}, ${Math.round((Date.now() - t0) / 1000)}s`);
   if (process.env.HEALTH) {

@@ -165,14 +165,39 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     }
   });
   await test('bot engine: the Binance safety stop sells at the stop, or at the open when the coin opens below it', () => {
-    const mk = (openDay2) => { const x = { sym: 'AAA', ep: 10, risk: 0.2, xp: null, exitAt: () => false, safetyNow: 7,
-      open: i => i === 1 ? 10 : i === 2 ? openDay2 : 6, low: i => i === 2 ? 5 : 9.5, close: i => i >= 2 ? 6 : 10, safety: () => 7 };
+    const mk = (openDay2) => { const x = { sym: 'AAA', ep: 10, risk: 0.2, xp: null, exitAt: () => false, safetyNow: 7.5,
+      open: i => i === 1 ? 10 : i === 2 ? openDay2 : 6, low: i => i === 2 ? 5 : 9.5, close: i => i >= 2 ? 6 : 10, safety: () => 7.5 };
       return botSim(simBase({ n: 4, picksOn: () => true, cands: i => i === 0 ? [{ x, size: 1 }] : [] })); };
     const a = mk(9), b = mk(6.5);
     const sa = a.fills.find(f => /safety/.test(f.order)), sb = b.fills.find(f => /safety/.test(f.order));
-    ok(sa && sa.fill === 7 && sa.date === 'd2', 'stop fill: ' + JSON.stringify(sa));
+    ok(sa && sa.fill === 7.5 && sa.date === 'd2', 'stop fill: ' + JSON.stringify(sa));
     ok(sb && sb.fill === 6.5, 'gap below the stop fills at the open: ' + JSON.stringify(sb));
     ok(a.closed.length === 1 && a.closed[0].why === 'safety' && a.open.length === 0, 'position not closed');
+  });
+  await test('bot engine: a safety stop beyond Binance\'s 20% limit rests exactly where the bot itself puts it, over 400 random price paths', () => {
+    const { plan, DEFAULTS } = require('../autotrade/plan'); let seed = 7, hits = 0, limits = 0; const R = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    for (let t = 0; t < 400; t++) {
+      const n = 40, o = [100], rule = [], low = []; for (let i = 0; i < n; i++) { rule.push(o[i] * (0.55 + 0.4 * R())); low.push(o[i] * (1 - 0.24 * R() ** 2)); o.push(o[i] * (0.9 + 0.2 * R())); }
+      // the bot: one plan each morning, its stop kept between days
+      let rest = null, sold = null; for (let i = 1; i < n && !sold; i++) {
+        const scan = { rules: 'Pay Zone v1.3', ranAt: new Date(Date.UTC(2026, 11, 23, 0, 15)).toISOString(), market: { coreUp: false, btcUp: false, btcPx: 5e4 }, picks: [], coins: [{ sym: 'AAA', status: 'in', safety: rule[i] }, ...Array.from({ length: 60 }, (_, k) => ({ sym: 'F' + k, status: 'out' }))] };
+        const p = plan({ scan, bal: { USDT: 100, AAA: 1 }, px: { BTC: 5e4, AAA: o[i] }, stops: { AAA: rest ? [{ triggerPrice: rest, qty: 1 }] : [] }, now: Date.UTC(2026, 11, 23, 0, 20) }); ok(p.ok, p.reason);
+        if (p.stops[0]) { rest = p.stops[0].trigger; if (p.stops[0].limit) limits++; } if (low[i] <= rest) sold = [i, Math.min(o[i], rest)]; }
+      const x = { sym: 'AAA', ep: 100, risk: 0.2, xp: null, exitAt: () => false, safetyNow: null, open: i => o[i], low: i => low[i], close: i => o[i + 1], safety: i => rule[i] };
+      const f = botSim(simBase({ n, picksOn: () => true, cfg: Object.assign({}, DEFAULTS, { priceTol: 1, stopMove: 0 }), cands: i => i === 0 ? [{ x, size: 1 }] : [] })).fills.find(f => /safety/.test(f.order));
+      if (!sold && !f) continue; hits++; ok(sold && f && f.date === 'd' + sold[0] && Math.abs(f.fill / sold[1] - 1) < 0.006, `path ${t}: bot ${sold}, dry run ${JSON.stringify(f)}`);
+    }
+    ok(hits > 100 && limits > 1000, `too few to prove anything: ${hits} stops hit, ${limits} at the limit`);
+  });
+  await test('bot engine: the stop keeper day by day: follows the fall, stops at the rule price, and a lowered stop carries over to the next day', () => {
+    const { keepStop } = require('../engine/botsim'), cfg = require('../autotrade/plan').DEFAULTS, near = (a, b) => Math.abs(a - b) < 1e-6;
+    let r = keepStop([[100, 89, 90], [90, 84, 84], [84, 83, 84]], 81, 60, cfg); ok(r.hit == null && near(r.stop, 0.81 * 87), JSON.stringify(r)); // each move counts one candle later: 0.81 x 95, then 0.81 x 87
+    r = keepStop([[100, 95, 95], [95, 85, 85], [85, 80, 80], [80, 73.5, 73.5], [73.5, 69, 69]], 81, 70, cfg); ok(r.hit === 70 || near(r.hit, 70), 'must sell at the rule price, not lower: ' + JSON.stringify(r));
+    r = keepStop([[100, 70, 75]], 81, 60, cfg); ok(r.hit === 81, 'a crash inside one candle sells at the resting stop'); r = keepStop([[78, 77, 78]], 81, 60, cfg); ok(r.hit === 78, 'opening below it sells at the open');
+    // day 2 falls slowly from 100 to 86: the keeper leaves the stop at 68.4. Day 3 opens at 86, where the limit is 69.7: within 3%, so 68.4 stays
+    const mk = c3 => { const x = { sym: 'AAA', ep: 100, risk: 0.2, xp: null, exitAt: () => false, safetyNow: null, open: i => i < 2 ? 100 : i === 2 ? 100 : 86, low: i => i === 2 ? 80 : i === 3 ? 68 : 99, close: i => i < 2 ? 100 : 86, safety: () => 50, candles: i => i === 2 ? [[100, 95, 95], [95, 90, 90], [90, 85, 85], [85, 80, 84], [84, 84, 86]] : c3 }; return botSim(simBase({ n: 5, cfg: Object.assign({}, cfg, { priceTol: 1 }), picksOn: () => true, cands: i => i === 0 ? [{ x, size: 1 }] : [] })); };
+    const s = mk([[86, 68, 80]]).fills.find(f => /safety/.test(f.order)); ok(s && s.date === 'd3' && Math.abs(s.fill - 0.81 * 84.5) < 0.01, 'the lowered stop was forgotten overnight: ' + JSON.stringify(s));
+    ok(mk(null).need.some(x => x.sym === 'AAA' && x.day === 3), 'a day without candles must be asked for');
   });
   await test('scan: picks on a day with buy signals (made-up market cut 1,200 days earlier)', async () => {
     const cut = LAST - 1200;
@@ -206,8 +231,8 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(r.botHist[1].core.final === r.earn.runs[2].core2019 * 2 && r.botHist[2].core.final === r.earn.runs[2].core22 * 2 && r.botHist.every(x => x.start === 2000), 'the historic run\'s Bitcoin core should be the core without interest at $2,000');
     ok(r.botHist.every(x => Math.abs(Object.values(x.bot.years).reduce((a, v) => a * (1 + v), x.start) / x.bot.final - 1) < 0.005), 'the yearly returns should multiply out to the final value');
     ok(r.botHist[0].bot.trades > 0 && r.botHist[0].bot.safety >= 0 && r.botHist[0].botCurve.length > 90, 'historic bot dry run from 2018 made no trades');
-    ok(Array.isArray(r.botGap) && r.botGap.length === 9 && Math.abs(r.botGap[0].s2019 * 2 - r.botHist[1].bot.final) <= 1 && r.botGap.every(x => isFinite(x.s2019) && isFinite(x.s2022)), 'bot rule-cost table missing, or its first row differs from the historic run');
-    ok(r.botGap[8].model && r.botGap[8].s2019 === r.earn.runs[2].s2019, 'the model row should be the no-interest run at next-open fills');
+    ok(Array.isArray(r.botGap) && r.botGap.length === 12 && Math.abs(r.botGap[0].s2019 * 2 - r.botHist[1].bot.final) <= 1 && r.botGap.every(x => isFinite(x.s2019) && isFinite(x.s2022)), 'bot rule-cost table missing, or its first row differs from the historic run');
+    ok(r.botGap[11].model && r.botGap[11].s2019 === r.earn.runs[2].s2019, 'the model row should be the no-interest run at next-open fills');
     ok(r.botSizes.length === 4 && Math.abs(r.botSizes[1].now.final - r.botHist[1].bot.final) <= 1 && r.botSizes.every(x => [x.old, x.now, x.noVolumeLimit, x.model].every(y => y.final > 0)), 'account-size table missing, or it differs from the historic run');
     ok(r.botFees.length === 4 && r.botFees.every((x, i) => isFinite(x.s2019) && x.core2019 > 0 && (!i || x.core2019 <= r.botFees[i - 1].core2019)), 'exchange-fee table missing, or a higher fee gave a better result');
     delete r.usdtDom; delete r.daxx; delete r.pizzino; delete r.botHist; delete r.botGap; delete r.botFees; delete r.botSizes;
