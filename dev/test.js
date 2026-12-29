@@ -367,6 +367,13 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
   });
 
   // ---- the page ----
+  await test('server: the one-paste script is complete, pinned to one version, and holds no keys', () => {
+    const { print, text } = require('./boot').build('a'.repeat(40)), srv = f => fs.readFileSync(path.join(ROOT, 'autotrade', 'server', f));
+    ok(!text.includes('@') && text.includes('C=' + 'a'.repeat(40)) && text.includes('F=' + print) && /^[0-9a-f]{16}$/.test(print), 'a value was not filled in');
+    for (const f of ['setup.sh', 'update.sh', 'keys.sh', 'env.example']) ok(text.includes(`${crypto.createHash('sha256').update(srv(f)).digest('hex')}  ${f}`), 'no fingerprint for ' + f);
+    ok(text.startsWith('#!') && text.length < 16000 && /^AUTOTRADE=check$/m.test(srv('env.example').toString()), 'must start as a script, fit the box, and start in check-only mode');
+    ok(/^BINANCE_KEY=$/m.test(srv('env.example').toString()) && /^BINANCE_SECRET=$/m.test(srv('env.example').toString()), 'the settings file must ship empty');
+  });
   await test('page: scripts are valid', () => {
     for (const f of ['app.js', 'data-github.js']) execFileSync(process.execPath, ['--check', path.join(ROOT, 'site', f)]);
   });
