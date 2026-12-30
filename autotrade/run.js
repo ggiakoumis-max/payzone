@@ -130,7 +130,7 @@ async function setStop(bx, s, rule, qty, i, { px, cfg, day, wait = pause }) {
   for (let k = 0; k < 3; k++) { // the coins can stay locked for a moment after the old stop is cancelled
     try {
       const now = await bx.ticker(pair(s)).catch(() => null) || px, avg = await bx.avgPrice(pair(s)).catch(() => 0); // Binance measures its limit from its 5-minute average, right now
-      at = safetyStop(rule, Math.max(now, avg || 0), cfg, i.stopLow).at; if (i.tick > 0) at = +(Math.floor(at / i.tick + 1e-9) * i.tick).toFixed(10);
+      at = safetyStop(rule, Math.max(now, avg || 0), cfg, i.stopLow, i.tick).at;
       await bx.testStop(pair(s), qty, at); // would Binance take it? Asked before the old one is cancelled, so a refusal never leaves the coin bare
       await bx.cancelStops(pair(s)).catch(() => {}); off = true; await bx.stopLoss(pair(s), qty, at, newId(day, 's' + s)); return { at, err: null, off };
     } catch (e) { err = e; await wait(700); }
@@ -244,7 +244,7 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
     st.buys.n += ex.bought.length; st.picks = [...new Set([...st.picks, ...ex.bought])]; save(); // saved at once, so a crash later in the run can't lose the day's count
     // stop-losses always go on, even after a failed order: coins just bought must never be left without one
     const done = [...ex.done, ...await placeStops(bx, [...p.stops, ...ex.restore], inst, day, px, wait, cfg)];
-    { const after = await bx.balances().catch(() => bal); st.guard = {}; ex.restore.forEach(w => { st.guard[w.symbol] = { rule: w.trigger, low: (inst[w.symbol] || {}).stopLow || 0 }; }); Object.assign(st.guard, p.guard); // what the stop keeper looks after until tomorrow
+    { const after = await bx.balances().catch(() => bal); st.guard = {}; ex.restore.forEach(w => { st.guard[w.symbol] = { rule: w.trigger, low: (inst[w.symbol] || {}).stopLow || 0, tick: (inst[w.symbol] || {}).tick || 0 }; }); Object.assign(st.guard, p.guard); // what the stop keeper looks after until tomorrow
       Object.keys(st.guard).forEach(s => { if ((after[s] || 0) * (px[s] || 0) >= 1) st.guard[s].qty = after[s]; else delete st.guard[s]; }); save(); }
     if (Object.keys(st.guard).length && st.keep && Date.now() - st.keep.at > 45 * 60000) p.notes.push("🔴 CHECK: the 5-minute stop keeper hasn't run since " + new Date(st.keep.at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC. Stop-losses stay on Binance but are not being moved. Ask Claude to look.');
     // 5. look again: does the account now match the scan? (check.js)

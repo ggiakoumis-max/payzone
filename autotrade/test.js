@@ -537,11 +537,23 @@ const { fakeAccount, KEY, INST } = require('../dev/fakeaccount'); // the account
     const fx = held(60), s = st0(fx); s.keep = { at: Date.now() - 3 * 36e5 }; fs.writeFileSync(fx.stateFile, JSON.stringify(s)); const { sent } = await run(WIDE(60, 'in'), fx, {}); assert(/stop keeper hasn't run since/.test(sent.join()), sent.join());
   });
   await test('Binance far stops: a coin with a tighter limit of its own (10%)', async () => {
-    const fx = fakeAccount({ bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 100 } }); fx.stopLow = 0.9; const { sent } = await run(WIDE(), fx); assert.deepStrictEqual(at(fx), [91.12]); assert(!alarm(sent), alarm(sent));
+    const fx = fakeAccount({ bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 100 } }); fx.stopLow = 0.9; const { sent } = await run(WIDE(), fx); assert.deepStrictEqual(at(fx), [91.13]); assert(!alarm(sent), alarm(sent));
   });
   await test('Binance far stops: if a new stop is refused, the old one is still there, and Telegram says so', async () => {
     const fx = fakeAccount({ bal: { USDT: 0, BTC: 0.04, SOL: 5 }, px: { BTC: 50000, SOL: 100 } }); fx.stops.SOLUSDT = [{ triggerPrice: '70', qty: '5' }]; fx.avgOff = 1.2; // Binance's average is far above the last price
     const { sent } = await run(WIDE(60, 'in'), fx); assert.deepStrictEqual(at(fx), [70], 'the old stop was lost'); assert(/Couldn't set the SOL stop-loss .*PERCENT_PRICE_BY_SIDE.*still there/.test(sent.join()), sent.join()); assert(/should be near \$81/.test(alarm(sent)), alarm(sent));
+  });
+  await test('far stops: a coin whose price step is over 1% (WLFI, 30 Dec 2026): Binance takes the stop at every price, it stays put, and no false alarm', async () => {
+    const { safetyStop, DEFAULTS } = require('./plan'), W = o => scanOf({ picks: o ? [] : [{ sym: 'WLFI', type: 'buy', entry: 0.0064, risk: 0.3, safety: 0.004 }], coins: [{ sym: 'WLFI', status: o || 'buy', safety: 0.004 }] });
+    for (const p of [0.0061, 0.0062, 0.0063, 0.0064, 0.0065, 0.0066, 0.0067]) {
+      const px = { BTC: 50000, WLFI: p }, fx = fakeAccount({ bal: { USDT: 2000 }, px }), a = await run(W(), fx), st = () => +fx.stops.WLFIUSDT[0].triggerPrice; assert(a.r.done && !/❌/.test(a.sent.join()) && !alarm(a.sent), `${p}: ${a.sent}`);
+      assert(st() >= 0.8 * p && st() < 0.83 * p, `${p}: stop at ${st()}`); const n = fx.calls.length, at0 = st(); const b = await run(W('in'), fx, {}, NOW); assert(b.r.done && b.r.actions === 0, `${p}: ${b.sent}`);
+      const k = await keep(fx); assert(k.r.done && k.r.moved === 0, `${p}: the stop keeper moved it for nothing`); assert.strictEqual(st(), at0); assert(!fx.calls.slice(n).some(c => c.body));
+      const c = await run(W(), fakeAccount({ bal: {}, px, key: KEY }), CHECK); assert(!/WLFI/.test(c.sent[0].split('\n').filter(l => /❌/.test(l)).join()), c.sent[0]);
+    }
+    let seed = 3; const R = () => (seed = seed * 16807 % 2147483647) / 2147483647; // any price, any step up to 2.5%, any rule
+    for (let i = 0; i < 20000; i++) { const tick = 10 ** -Math.floor(2 + R() * 6), p = Math.round(40 + R() * 5000) * tick, low = R() < 0.2 ? 0.9 : 0.8, rule = p * (0.3 + R() * 0.65), s = safetyStop(rule, p, DEFAULTS, low, tick);
+      assert(s.at >= p * low && s.at < p && Math.abs(s.at / tick - Math.round(s.at / tick)) < 1e-3, JSON.stringify([p, tick, low, rule, s])); assert(s.at <= Math.max(rule, p * Math.max(0.81, low * 1.0125)) + tick * 1.001, 'more than one step too high'); }
   });
   await test('Binance check-only: reports if Binance would refuse a far-away stop-loss', async () => {
     const good = await run(CS, mk({ key: KEY }), CHECK); assert(/✅ Test orders: Binance would accept a buy and a stop-loss for all 1 coins/.test(good.sent[0]), good.sent[0]);

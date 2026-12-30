@@ -81,10 +81,13 @@ function planPicks(scan, bal, px, value, V, cfg, coins, turnover, own, inst) {
 
 // Where a coin's safety stop goes: the rule's price, or the furthest Binance accepts if that is further away.
 // low: the lowest stop Binance takes for this coin, as a share of its price (0.8 for ordinary coins); 1.25% is kept spare
-// because Binance measures from its own 5-minute average price. Used by the plan, by run.js at the moment of placing, and by the dry run.
-function safetyStop(rule, price, cfg, low) {
-  const at = price * Math.max(1 - cfg.stopFar, low > 0 ? low * 1.0125 : 0);
-  return at > rule ? { at, limit: true } : { at: rule, limit: false };
+// because Binance measures from its own 5-minute average price. tick: the coin's price step. The stop is rounded down to it, unless
+// that would take it past the limit: a cheap coin's step can be over 1%. Used by the plan, by run.js at the moment of placing, and by the dry run.
+function safetyStop(rule, price, cfg, low, tick) {
+  const far = price * Math.max(1 - cfg.stopFar, low > 0 ? low * 1.0125 : 0), limit = far > rule, at = limit ? far : rule;
+  if (!(tick > 0)) return { at, limit };
+  const down = Math.floor(at / tick + 1e-9) * tick;
+  return { at: +(down >= far * (1 - 1e-9) ? down : Math.ceil(far / tick - 1e-9) * tick).toFixed(10), limit };
 }
 
 // 3. Bitcoin core: share (0 to 1, from the scan) of the money not in picks is held in Bitcoin, the rest in USDT. Returns a sell or buy, or null.
@@ -153,10 +156,9 @@ function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, own = [],
   const buys = wanted.map(o => { const u = Math.min(o.usdt, usdt); usdt -= u; return Object.assign(o, { usdt: u }); });
 
   const orders = [...sells, ...buys].map(o => applyLimits(o, inst, px, cfg)).filter(Boolean);
-  // stop prices rounded DOWN to the coin's price step (Binance refuses others); a resting stop close enough is left alone
-  const toTick = (v, tick) => tick > 0 ? +(Math.floor(v / tick + 1e-9) * tick).toFixed(10) : v;
+  // a resting stop close enough to where it should be is left alone
   const guard = {}; // every pick's rule price, for the stop keeper
-  const stopChanges = P.stops.map(w => { const i = inst[w.symbol] || {}, s = safetyStop(w.trigger, px[w.symbol], cfg, i.stopLow); guard[w.symbol] = { rule: w.trigger, low: i.stopLow || 0 }; return { symbol: w.symbol, rule: w.trigger, trigger: toTick(s.at, i.tick), limit: s.limit }; })
+  const stopChanges = P.stops.map(w => { const i = inst[w.symbol] || {}, s = safetyStop(w.trigger, px[w.symbol], cfg, i.stopLow, i.tick); guard[w.symbol] = { rule: w.trigger, low: i.stopLow || 0, tick: i.tick || 0 }; return { symbol: w.symbol, rule: w.trigger, trigger: s.at, limit: s.limit }; })
     .filter(w => { const at = (stops[w.symbol] || []).filter(h => Math.abs(+h.triggerPrice / w.trigger - 1) <= (w.limit ? cfg.stopFarMove : cfg.stopMove));
       const covered = at.reduce((a, h) => a + (+h.qty || 0), 0); // and it must cover the coins held, not just be at the right price
       return w.trigger > 0 && !(at.length && (!at.some(h => h.qty != null) || covered >= (bal[w.symbol] || 0) * 0.98)); });

@@ -30,7 +30,7 @@ async function keeper({ env = process.env, fetchFn = fetch, send, updates, now =
       if (g.qty > 0 && sold(held)) { gone(); continue; }
       const read = async () => bx.ticker(pair(s)), px = await read(); if (!(px > 0)) throw new Error(`no price for ${s}`);
       const cover = stops[s].reduce((a, x) => a + (+x.qty || 0), 0) >= held * 0.98, top = Math.max(0, ...stops[s].map(x => +x.triggerPrice)), ref = Math.max(px, await bx.avgPrice(pair(s)) || 0);
-      if (cover && top <= safetyStop(g.rule, ref, cfg, g.low).at * (1 + cfg.stopKeep)) continue; // in place, and low enough
+      if (cover && top <= safetyStop(g.rule, ref, cfg, g.low, g.tick).at * (1 + cfg.stopKeep)) continue; // in place, and low enough
       if (badKey == null) badKey = keyCheck(await bx.apiKeyInfo(), mode) || ''; if (badKey) { once(`🔴 CHECK: the stop-losses can't be moved: ${badKey}`); throw new Error('the key was refused'); }
       const inst = await bx.instrument(pair(s)), step = inst.basePrecision > 0 ? inst.basePrecision : 1e-8, qty = +(Math.floor(held / step + 1e-9) * step).toFixed(10), least = Math.max(inst.minQty || 0, (inst.minAmt || 0) / px);
       if (!(qty > 0) || qty < least) continue; // too little left for Binance to take an order

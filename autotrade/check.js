@@ -27,7 +27,7 @@ function accountCheck({ scan, before, after, px, inst = {}, open = [], own = [],
     else if (cover > after.bal[s] * 1.03) red.push(`${s} has more stop-loss orders than coins`);
     // the rule's price, or the furthest below today's price that Binance accepts (just under 20% for ordinary coins) when that is closer
     const far = px[s] * Math.max(0.81, ((inst[s] || {}).stopLow || 0) * 1.0125), want = held(c) && c.safety > 0 ? Math.max(c.safety, far) : 0;
-    if (want && st.some(x => Math.abs(+x.triggerPrice / want - 1) > (want > c.safety ? 0.05 : 0.012))) red.push(`the stop-loss for ${s} is at $${st[0].triggerPrice}, but should be near $${+want.toPrecision(5)}`);
+    if (want && st.some(x => Math.abs(+x.triggerPrice / want - 1) > (want > c.safety ? 0.05 : 0.012) + ((inst[s] || {}).tick || 0) / px[s])) red.push(`the stop-loss for ${s} is at $${st[0].triggerPrice}, but should be near $${+want.toPrecision(5)}`);
   });
   // a kept pick that shrank without a reason
   if (picksOn) Object.keys(before.bal).forEach(s => { const c = coins.get(s);

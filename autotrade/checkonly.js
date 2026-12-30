@@ -44,8 +44,8 @@ async function checkOnly({ bx, scan, cfg, gather, keptAt, now = Date.now() }) {
     for (const c of list.filter(x => x.sym !== 'BTC' && !gone.includes(x.sym))) {
       const S = c.sym + 'USDT';
       try {
-        const px = await bx.ticker(S), i = await bx.instrument(S), qty = +(Math.ceil(30 / px / i.basePrecision) * i.basePrecision).toFixed(10), s = safetyStop(0, Math.max(px, await bx.avgPrice(S) || 0), Object.assign({}, DEFAULTS, cfg), i.stopLow);
-        await bx.testBuy(S, 20); await bx.testStop(S, qty, +(Math.floor(s.at / i.tick + 1e-9) * i.tick).toFixed(10)); n++;
+        const px = await bx.ticker(S), i = await bx.instrument(S), qty = +(Math.ceil(30 / px / i.basePrecision) * i.basePrecision).toFixed(10), s = safetyStop(0, Math.max(px, await bx.avgPrice(S) || 0), Object.assign({}, DEFAULTS, cfg), i.stopLow, i.tick);
+        await bx.testBuy(S, 20); await bx.testStop(S, qty, s.at); n++;
       } catch (e) { if (e.code === -2015) { warn.push('test orders need a key with Spot trading'); return false; } refused.push(`${c.sym} (${String(e.message || e).replace(/^.*test: /, '')})`); }
     }
     must(!refused.length, `Binance would refuse ${refused.slice(0, 4).join(', ')}${refused.length > 4 ? ` and ${refused.length - 4} more` : ''}`);
