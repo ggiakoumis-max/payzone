@@ -16,6 +16,7 @@ const { RULES, VERSION, DAY, indicators, walk, tierOf } = require('../engine/rul
 const { earnStages } = require('../engine/earn');
 const { runAccount } = require('../engine/account');
 const { runExperiments } = require('./experiments');
+const { early50 } = require('./watch');
 const { botSim, DRY_START } = require('../engine/botsim');
 const { DEFAULTS: BOT } = require('../autotrade/plan'); // the auto-trader's own settings
 const src = require('./sources');
@@ -389,6 +390,8 @@ function summary(eq, closed, g0, start = 1000) { // start: the capital the run b
   // the checks behind the rules in use (scan/experiments.js)
   const { exec, tilt, breadth, earn, catchup, usdtDom, daxx, pizzino } = runExperiments({ M, run, tradesFor, BASE, S19, S22, end });
 
+  const watch = { early50: early50({ c: M.btc.d.c, sma50: M.btc.sma50, sma150: M.btc.sma150, day: M.btc.d.t.map(iso) }) }; // ideas being watched, not rules (scan/watch.js)
+
   let ref = null; try { const s = JSON.parse(fs.readFileSync(STRAT, 'utf8')); const row = l => s.rows.find(r => r.label.startsWith(l));
     ref = { v11: { s2019: row('Pay Zone v1.1')?.s2019?.[0], s2022: row('Pay Zone v1.1')?.s2022?.[0] }, core: { s2019: row('Bitcoin core')?.s2019?.[0], s2022: row('Bitcoin core')?.s2022?.[0] } }; } catch {}
 
@@ -398,13 +401,14 @@ function summary(eq, closed, g0, start = 1000) { // start: the capital the run b
     warn: M.coins.filter(c => c.delisted).length < 60 && !process.env.BT_FAKE ? 'Few delisted coins could be downloaded, so this test may look better than reality.' : null,
     main: { s2019: { v11: slim(v11), core: slim(core), btc: slim(btc), noRS: slim(noRS) }, s2022: { v11: slim(v11b), core: slim(coreb), btc: slim(btcb), noRS: slim(noRSb) } },
     curve: { v11: v11.monthly, core: core.monthly, btc: btc.monthly },
-    botHist, botGap, botFees, botSizes, exec, tilt, breadth, earn, catchup, usdtDom, daxx, pizzino, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
+    watch, botHist, botGap, botFees, botSizes, exec, tilt, breadth, earn, catchup, usdtDom, daxx, pizzino, years, grid: { entry: ENTRY, stop: STOPM, cells, core: { s2019: core.final, s2022: coreb.final } }, wf, sizing, ref,
     verdict: { picksWon, fullYears: fullYears.length, beatBoth, cells: cells.length,
       tunedBeatV11: wf.tuned.b > wf.v11.b, v11BeatCoreB: wf.v11.b > wf.core.b }
   };
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
   fs.writeFileSync(OUT, JSON.stringify(out));
   log(`Done in ${out.seconds}s.`);
+  { const w = watch.early50; [['2019', w.s2019], ['2022', w.s2022], ['30 Dec 2026 (unseen)', w.unseen]].forEach(([l, x]) => log(`Watch, sell early below the 50-day, from ${l}: $${x.early.final} (worst ${Math.round(x.early.dd * 100)}%) against $${x.now.final} (${Math.round(x.now.dd * 100)}%), helped ${x.helped} of ${x.times}, gain ${x.gain}, without its best two ${x.gainWithoutBest2}`)); }
   [['Bot fills', exec.picks], ['Sizing by strength', tilt], ['Breadth', breadth], ['Catch-up buys', catchup]].forEach(([n, rows]) => rows.forEach(r => log(`${n}, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`)));
   if (usdtDom.rows) usdtDom.rows.forEach(r => log(`USDT dominance, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)${r.core2019 ? `; core only $${r.core2019} / $${r.core2022}` : ''}`));
   pizzino.rows.forEach(r => log(`Pizzino, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)${r.core2019 ? `; core only $${r.core2019} / $${r.core2022}` : ''}`));
