@@ -6,6 +6,9 @@ const price = v => { if (v == null) return '—'; const a = Math.abs(v); if (a >
 const { cycleLine } = require('../engine/cycle');
 const { heatLine } = require('../engine/heat');
 const { earnLine } = require('../engine/earn');
+// the Bitcoin core in plain words: the light, and what it means
+const LIGHT = { up: '🟢 Uptrend', choppy: '🟡 Choppy', down: '🔴 Downtrend' };
+const coreHead = M => `${LIGHT[M.light] || '⚪ Trend unknown'}: Bitcoin core ${M.coreUp ? `HOLD ${Math.round(M.coreShare * 100)}%` : 'in USDT'}`;
 const day = s => new Date(s + 'T00:00:00Z').toLocaleDateString('en-AU', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 
 // v2: your own trades, from the MY_TRADES secret: [{"s":"LINK","d":"2026-11-02","p":14.2,"st":11.6}]
@@ -50,14 +53,14 @@ function buildAlert(scan, prev, siteUrl, mine, opts) {
   const why = M.btcUp === false ? `Bitcoin below its 200-day average (${price(M.sma200)})` : `only ${Math.round((M.breadth || 0) * 100)}% of the top-50 coins above their 200-day average, picks need ${Math.round((M.breadthMin || 0) * 100)}%`;
   const btc = c.find(x => x.sym === 'BTC'), L = [];
   const pm = prev && prev.market;
-  if (pm && pm.coreUp !== M.coreUp) L.push(M.coreUp ? '🟢 ACTION: Bitcoin closed back above its 150-day average. Move idle cash into Bitcoin.' : '🔴 ACTION: Bitcoin closed below its 150-day average. Move the Bitcoin core to cash (Binance Earn).');
+  if (pm && pm.coreUp !== M.coreUp) L.push(M.coreUp ? `🟢 ACTION: Bitcoin is back above both its 50-day and 150-day averages. Move ${Math.round(M.coreShare * 100)}% of the idle cash into Bitcoin.` : `${M.light === 'choppy' ? '🟡' : '🔴'} ACTION: Bitcoin closed below its ${M.btcPx <= M.sma50 ? (M.btcPx <= M.sma150 ? '50-day and 150-day averages' : '50-day average') : '150-day average'}. Move the Bitcoin core to USDT.`);
   if (pm && pm.btcUp !== M.btcUp) L.push(M.btcUp ? '🟢 Picks resume: Bitcoin closed back above its 200-day average.' : '🔴 No new picks: Bitcoin closed below its 200-day average.');
   if (pm && pm.breadthOk != null && M.breadthOk != null && pm.breadthOk !== M.breadthOk) L.push(M.breadthOk ? `🟢 Breadth back to ${Math.round(M.breadth * 100)}%: enough coins are in uptrends for new picks.` : `🔴 Breadth filter: only ${Math.round(M.breadth * 100)}% of the top-50 coins are above their 200-day average. New picks pause.`);
   const TL = tradeLines(scan, prev, mine);
   if (TL.length) L.push('YOUR TRADES', ...TL, '');
   L.push(`📅 ${day(btc.asOf)} daily close · ${c.filter(x => x.trend).length}/${c.length} coins in uptrend${M.breadth != null ? ` · breadth ${Math.round(M.breadth * 100)}% (picks need ${Math.round(M.breadthMin * 100)}%)` : ''}`);
-  L.push(`${core ? 'THE PLAN · ' : ''}${M.coreUp ? '🟢 Bitcoin core: HOLD' : '🟡 Bitcoin core: CASH (Binance Earn)'} · BTC ${price(M.btcPx)} vs 150-day ${price(M.sma150)}`);
-  if (core) L.push(M.coreUp ? `Hold Bitcoin. Move to cash if a daily close is below ${price(M.sma150)}.` : `Hold USDT in Binance Earn. Buy Bitcoin back if a daily close is above ${price(M.sma150)}.`);
+  L.push(`${core ? 'THE PLAN · ' : ''}${coreHead(M)} · BTC ${price(M.btcPx)} (50-day ${price(M.sma50)}, 150-day ${price(M.sma150)})`);
+  if (core) L.push(M.coreUp ? `Hold ${Math.round(M.coreShare * 100)}% in Bitcoin, the rest in USDT. Move it all to USDT if a daily close is below ${price(Math.max(M.sma50, M.sma150))}.` : `Hold USDT. Buy Bitcoin back when a daily close is above both averages, today ${price(Math.max(M.sma50, M.sma150))}.`);
   if (off) {
     L.push((core ? 'No optional picks today' : 'No new picks today') + ` (${why}).` + ((scan.watch || []).length ? ' Watching: ' + scan.watch.join(', ') + '.' : '') + ' Open positions follow their own stops.');
   } else if (!P.length) {
@@ -70,7 +73,7 @@ function buildAlert(scan, prev, siteUrl, mine, opts) {
       L.push(`${i + 1}. ${k.sym}: ${k.type === 'pending' ? 'wait, buy above ' + price(k.entry) : 'buy now ~' + price(k.entry)} · exit stop ${price(k.stop)} (${pct(-k.risk)}) · Binance safety ${price(k.safety)} · similar coins win ${Math.round(win * 100)}% · ${usd(amt)}`);
       const src = k.peer && k.peer.n >= 30 && k.peer.r1 != null ? k.peer : (scan.stats || {}).all || {};
       if (k.risk > 0) L.push(`   milestones (guide, not sell orders): ${[1, 2, 3].map(n => `+${n}R ${price(k.entry * (1 + n * k.risk))}${src['r' + n] != null ? ` (${Math.round(src['r' + n] * 100)}%)` : ''}`).join(' · ')}`); });
-    L.push(core ? `Anything not in optional picks stays in the Bitcoin core plan.` : `${M.coreUp ? 'Bitcoin core' : 'Cash in Binance Earn'}: ${usd(left)}`);
+    L.push(core ? `Anything not in optional picks stays in the Bitcoin core plan.` : `${M.coreUp ? `Bitcoin core (${Math.round(M.coreShare * 100)}% in Bitcoin)` : 'USDT'}: ${usd(left)}`);
   }
   const sells = c.filter(x => x.status === 'sell' && x.top50);
   if (sells.length) L.push('', 'Exits today: ' + sells.map(x => `${x.sym} ${pct(x.sellRet)}`).join(', ') + '. If you hold any, sell on Binance.');
@@ -85,7 +88,7 @@ function buildAlert(scan, prev, siteUrl, mine, opts) {
   const text = `PAY ZONE · ${day(btc.asOf)}\n` + L.join('\n');
   const html = `<div style="font-family:-apple-system,Segoe UI,sans-serif;font-size:15px;line-height:1.5;color:#131722">${text.split('\n').map(x => x ? x.replace(/&/g, '&amp;').replace(/</g, '&lt;') : '&nbsp;').join('<br>')}</div>`;
   const sellN = TL.filter(x => x.startsWith('🔴')).length;
-  const subject = `${sellN ? `SELL ${sellN} · ` : ''}Pay Zone ${day(btc.asOf)}: ${off ? 'no new picks' : P.length + ' pick' + (P.length === 1 ? '' : 's')} · core ${M.coreUp ? 'HOLD' : 'CASH'}`;
+  const subject = `${sellN ? `SELL ${sellN} · ` : ''}Pay Zone ${day(btc.asOf)}: ${off ? 'no new picks' : P.length + ' pick' + (P.length === 1 ? '' : 's')} · core ${M.coreUp ? `HOLD ${Math.round(M.coreShare * 100)}%` : 'USDT'}`;
 
   // Quiet day: nothing to do, so one short line instead of the full summary (you still get a message, so silence means a problem)
   const prevBuys = new Set(((prev && prev.picks) || []).filter(k => k.type !== 'pending').map(k => k.sym));
@@ -94,14 +97,14 @@ function buildAlert(scan, prev, siteUrl, mine, opts) {
   if (!opts.full && !action) {
     const holdN = TL.filter(x => x.startsWith('🟢')).length, otherN = TL.length - holdN;
     const q = [`PAY ZONE · ${day(btc.asOf)} · ✅ no action today`,
-      `${M.coreUp ? '🟢 Bitcoin core: HOLD' : '🟡 Bitcoin core: CASH (Binance Earn)'} · BTC ${price(M.btcPx)} (150-day ${price(M.sma150)})`,
+      `${coreHead(M)} · BTC ${price(M.btcPx)} (50-day ${price(M.sma50)}, 150-day ${price(M.sma150)})`,
       off ? `No ${core ? 'optional ' : 'new '}picks: ${why}.` : P.length ? `${core ? 'Optional picks' : 'Picks'} unchanged: ${P.map(k => k.sym).join(', ')}.` : `No ${core ? 'optional ' : ''}picks today.`];
     q.push(cyc); if (hl) q.push(hl); if (el) q.push(el); if (bot) q.push(bot);
     if (TL.length) q.push(`Your trades: ${holdN ? holdN + ' on hold' : ''}${holdN && otherN ? ', ' : ''}${otherN ? otherN + ' to check on the page' : ''}.`);
     q.push(`Full summary on Mondays${siteUrl ? ' · ' + siteUrl : ''}`);
     const qt = q.join('\n');
     return { text: qt, html: `<div style="font-family:-apple-system,Segoe UI,sans-serif;font-size:15px;line-height:1.5;color:#131722">${q.map(x => x.replace(/&/g, '&amp;').replace(/</g, '&lt;')).join('<br>')}</div>`,
-      subject: `Pay Zone ${day(btc.asOf)}: no action · core ${M.coreUp ? 'HOLD' : 'CASH'}`, quiet: true };
+      subject: `Pay Zone ${day(btc.asOf)}: no action · core ${M.coreUp ? `HOLD ${Math.round(M.coreShare * 100)}%` : 'USDT'}`, quiet: true };
   }
   return { text, html, subject, quiet: false };
 }

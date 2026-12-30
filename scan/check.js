@@ -7,13 +7,14 @@
 //           keeps any it holds, with its stop-loss on Binance, and warns
 //   level   'red' = Telegram · 'yellow' = shown on the page only
 'use strict';
+const { SAME_PICKS } = require('../engine/rules'); // only the list of version names, none of the calculations
 const DAY = 864e5;
 const iso = t => new Date(t).toISOString().slice(0, 10);
 const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
 const near = (a, b, tol = 2e-4) => a == null || b == null ? a == null && b == null : Math.abs(a - b) <= tol * Math.max(Math.abs(a), Math.abs(b), 1e-12);
 const isOpen = c => c.status === 'in' || c.status === 'buy';
 
-// The rulebook (v1.3), written out a second time. k: raw candles · btc: Bitcoin's close by day · returns today's reading
+// The rulebook (v1.4), written out a second time. k: raw candles · btc: Bitcoin's close by day · returns today's reading
 function secondOpinion(k, btc, isBtc, now) {
   const d = k.filter(x => +x[6] < now).map(x => ({ t: +x[0], h: +x[2], l: +x[3], c: +x[4], q: +x[7] })), n = d.length;
   if (n < 220) return null;
@@ -34,7 +35,10 @@ function secondOpinion(k, btc, isBtc, now) {
     if (c < stop) { on = false; soldToday = true; }
   }
   const i = n - 1, vol = d.slice(-30);
-  return { asOf: iso(d[i].t), px: d[i].c, sma200: avg(i, 200), sma150: avg(i, 150), status: on ? (since === i ? 'buy' : 'in') : soldToday ? 'sell' : 'out',
+  // Bitcoin core: above both averages, and full size only while its yearly swing over 60 days is 50% or less
+  const moves = d.slice(-60).map((x, j) => Math.log(x.c / d[n - 61 + j].c)), swing = Math.sqrt(365 * (mean(moves.map(x => x * x)) - mean(moves) ** 2));
+  const hold = d[i].c > avg(i, 150) && d[i].c > avg(i, 50) ? (swing > 0.5 ? 0.5 / swing : 1) : 0;
+  return { asOf: iso(d[i].t), px: d[i].c, sma200: avg(i, 200), sma150: avg(i, 150), sma50: avg(i, 50), hold, status: on ? (since === i ? 'buy' : 'in') : soldToday ? 'sell' : 'out',
     entryDate: on ? iso(d[since].t) : null, stop: on ? stop : null, safety: on ? stop - 2 * atr[i] : null, vol30: mean(vol.map(x => x.q)) };
 }
 
@@ -65,8 +69,8 @@ function checkScan(scan, prev, raw, now = Date.now()) {
   // 1. Bitcoin first: everything else is measured against it
   const kb = get('BTC'), btcBad = kb ? badCandles(kb, now, want) : 'no prices', b = btcBad ? null : secondOpinion(kb, null, true, now);
   if (!b) stopAll(`Bitcoin's prices are damaged (${btcBad || 'too short'})`);
-  else if (!near(M.btcPx, b.px) || !near(M.sma150, b.sma150) || !near(M.sma200, b.sma200) || M.coreUp !== b.px > b.sma150 || M.btcUp !== b.px > b.sma200)
-    stopAll(`Bitcoin's trend doesn't match the second calculation (scan: ${M.coreUp ? 'above' : 'below'} its 150-day average at $${M.sma150}, check: ${b.px > b.sma150 ? 'above' : 'below'} at $${+b.sma150.toPrecision(6)})`);
+  else if (!near(M.btcPx, b.px) || !near(M.sma150, b.sma150) || !near(M.sma200, b.sma200) || !near(M.sma50, b.sma50) || !near(M.coreShare, b.hold, 2e-3) || M.coreUp !== b.hold > 0 || M.light !== (b.hold > 0 ? 'up' : b.px > b.sma150 || b.px > b.sma50 ? 'choppy' : 'down') || M.btcUp !== b.px > b.sma200)
+    stopAll(`Bitcoin's trend doesn't match the second calculation (scan: ${M.light}, ${Math.round(M.coreShare * 100)}% in Bitcoin, averages $${M.sma50} and $${M.sma150}; check: ${Math.round(b.hold * 100)}%, $${+b.sma50.toPrecision(6)} and $${+b.sma150.toPrecision(6)})`);
   if (block) return { block, aside: [], items: [{ level: 'red', text: block }], checked: 0 };
 
   // 2. every coin: clean candles, then the rules worked out a second time
@@ -98,7 +102,7 @@ function checkScan(scan, prev, raw, now = Date.now()) {
     if (!(p.stop < p.entry && p.safety < p.stop && p.safety > 0 && p.risk > 0 && p.risk <= 0.35) || p.type === 'buy' && (c.status !== 'buy' || !near(p.stop, c.stop) || !near(p.safety, c.safety)) || !c.top50 || c.listed === false) drop(c, "its pick details don't add up"); });
 
   // 4. against the previous scan: nothing may vanish, and an exit stop only ever rises
-  if (prev && Array.isArray(prev.coins) && prev.rules === scan.rules) {
+  if (prev && Array.isArray(prev.coins) && SAME_PICKS.includes(prev.rules)) {
     const now1 = new Map(all.map(c => [c.sym, c])), follow = new Set((scan.follow || []).map(f => f.sym));
     [...prev.coins, ...(prev.followed || [])].filter(p => p.sym !== 'BTC' && isOpen(p) && (p.top50 || (prev.followed || []).includes(p))).forEach(p => {
       const c = now1.get(p.sym);
@@ -136,4 +140,4 @@ function setAside(scan, syms) {
 const dayOf = d => typeof d === 'number' ? iso(d) : d;
 
 const levelOf = items => items.some(i => i.level === 'red') ? 'red' : items.length ? 'yellow' : 'green';
-module.exports = { checkScan, setAside, secondOpinion, badCandles, levelOf };
+module.exports = { checkScan, setAside, levelOf };
