@@ -4,7 +4,7 @@
 const assert = require('assert');
 
 const KEY = { readOnly: 0, ips: ['203.0.113.7'], permissions: { ContractTrade: [], Spot: ['SpotTrade'], Wallet: [], Options: [], Derivatives: [], BlockTrade: [] } };
-const INST = { BTC: { basePrecision: 0.000001, minQty: 0.000048, minAmt: 1 }, SOL: { basePrecision: 0.001, minQty: 0.01, minAmt: 1 }, ETH: { basePrecision: 0.0001, minQty: 0.0001, minAmt: 1 } };
+const INST = { BTC: { basePrecision: 0.000001, minQty: 0.000048, minAmt: 1 }, SOL: { basePrecision: 0.001, minQty: 0.01, minAmt: 1 }, ETH: { basePrecision: 0.0001, minQty: 0.0001, minAmt: 1 }, WLFI: { basePrecision: 0.1, minQty: 0.1, minAmt: 5, tick: 0.0001 } }; // WLFI: a cheap coin whose price step is over 1%
 
 // Keeps balances, fills market orders at the ticker price, refuses repeated order ids, and (like the real
 // Binance) locks a coin as soon as a spot stop-loss is placed on it, so locked coins can't be sold or stopped twice.
@@ -16,7 +16,7 @@ function fakeAccount({ bal, px, fail = null, partial = null, lost = null, key = 
   state.fetch = async (url, opt) => {
     const u = new URL(url), p = u.pathname, body = opt.body ? JSON.parse(opt.body) : null; state.calls.push({ p, body, headers: opt.headers, signal: opt.signal });
     if (p === '/v5/market/tickers') { const s = u.searchParams.get('symbol').replace('USDT', ''); return px[s] ? ok({ list: [{ lastPrice: String(px[s]), turnover24h: String((state.turnover || {})[s] ?? 5e7) }] }) : ok({ list: [] }); }
-    if (p === '/v5/market/instruments-info') { const s = u.searchParams.get('symbol').replace('USDT', ''); const i = INST[s] || (anyCoin ? { basePrecision: 1e-6, minQty: 1e-6, minAmt: 1 } : null); return ok({ list: i ? [{ status: 'Trading', lotSizeFilter: { basePrecision: String(i.basePrecision), minOrderQty: String(i.minQty), minOrderAmt: String(i.minAmt) }, priceFilter: { tickSize: anyCoin ? '0' : '0.01' } }] : [] }); }
+    if (p === '/v5/market/instruments-info') { const s = u.searchParams.get('symbol').replace('USDT', ''); const i = INST[s] || (anyCoin ? { basePrecision: 1e-6, minQty: 1e-6, minAmt: 1 } : null); return ok({ list: i ? [{ status: 'Trading', lotSizeFilter: { basePrecision: String(i.basePrecision), minOrderQty: String(i.minQty), minOrderAmt: String(i.minAmt) }, priceFilter: { tickSize: anyCoin ? '0' : String(i.tick || 0.01) } }] : [] }); }
     if (p === '/v5/market/time') return ok({ timeSecond: String(Math.floor((Date.now() + (state.skew || 0)) / 1000)), timeNano: String(Math.floor((Date.now() + (state.skew || 0)) / 1000)) + String(Date.now() % 1000).padStart(3, '0') + '000000' });
     if (p === '/v5/user/query-api') return ok(state.key);
     if (p === '/v5/market/kline') { const c = state.klines || Array.from({ length: 200 }, (_, i) => 40000 + i * 50), t0 = Date.now() - (c.length + 1) * 864e5;
