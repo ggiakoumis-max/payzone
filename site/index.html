@@ -42,6 +42,7 @@
       <h2 class="sec" id="planTitle">The plan: Bitcoin core</h2>
       <span class="fine" id="planNote">Since the 8 Dec 2026 stress test: since 2022 the Bitcoin core alone made more than with coin picks, with smaller falls</span>
     </div>
+    <div id="light"></div>
     <div class="core" id="core"></div>
   </section>
 
@@ -105,7 +106,7 @@
     </div>
     <div class="key"><b>Colour key</b><span class="sw"><i></i>Strong</span><span class="sw"><i></i>Good</span><span class="sw"><i></i>Fair</span><span class="sw"><i></i>Weak</span><span class="fine">Applied to win rate, average trade, stop width, profit/loss and room to the stop.</span></div>
     <div class="picks" id="picks"><div class="empty">Loading…</div></div>
-    <div class="expect"><b>What to expect.</b> The plan is the Bitcoin core: Bitcoin while it closes above its 150-day average, USDT in Binance Earn below it. It beat buy-and-hold in every period tested, with about a third of the worst fall. The coin picks are optional: they win about 4 trades in 10 and depend on a few big winners, which mostly came in altcoin booms like 2020–21. If you take them, keep them small and stick to the stops.</div>
+    <div class="expect"><b>What to expect.</b> The plan is the Bitcoin core: Bitcoin while the market light is green, USDT the rest of the time. Aim: smaller falls than holding Bitcoin. Expect it to buy back a month or more after a low, to have many small false starts, and to lag in the strongest rallies. Falls of 30–40% have happened in testing, and a worse one is possible. The coin picks are optional: they win about 4 trades in 10 and depend on a few big winners, which mostly came in altcoin booms like 2020–21. If you take them, keep them small and stick to the stops.</div>
     <p class="note"><b>Score</b> ranks today's setups against each other (60% 90-day momentum, 20% trend strength, 20% closeness to entry). It sets the order and which picks get funded first; it is not a win chance. <b>Similar coins</b> is how past signals on coins with a similar daily swing worked out; <b>All</b> pools every past signal. These are past averages, not predictions. <b>Price milestones</b> are 1, 2 and 3 times the trade's risk above the entry, with how often past trades on similar coins got there. They are a guide, not sell orders: the trailing stop decides the exit and follows about 1R behind the best close, so each milestone reached locks in more profit. Selling at targets instead cut returns by 20–45% in testing, because a few big winners pay for all the small losses.</p>
   </section>
 
@@ -120,14 +121,14 @@
     <div class="tbl" id="lvMonthsWrap" hidden><table><thead><tr><th class="l nosort">Monthly review</th><th class="nosort">Pay Zone</th><th class="nosort">Bitcoin core only</th><th class="nosort">Bitcoin</th><th class="nosort">Coin picks added</th></tr></thead><tbody id="lvMonths"></tbody></table></div>
     <div class="tbl" id="lvTradesWrap" hidden><table><thead><tr><th class="l nosort">Model trades</th><th class="nosort">In</th><th class="nosort">Out</th><th class="nosort">Result</th></tr></thead><tbody id="lvTrades"></tbody></table></div>
     <div class="bot" id="bot" hidden></div>
-    <p class="note">Replayed each day from the scan's own data with the v1.3 rules: 1.5% risk (1.5× for the strongest picks, 0.5× for the weakest), new picks only while 40% of the top-50 coins are in uptrends, up to 8 picks, the Bitcoin core, 0.2% cost per trade and 4% a year on cash. It shows what following the signals exactly would have done, with no hindsight. <b>Without the beat-Bitcoin filter</b> runs the same rules minus that filter, so after a few months we can see whether the filter earns its place. A few weeks of results mean little; judge it after 2–3 months.</p>
+    <p class="note">Replayed each day from the scan's own data with the v1.4 rules: 1.5% risk (1.5× for the strongest picks, 0.5× for the weakest), new picks only while 40% of the top-50 coins are in uptrends, up to 8 picks, the Bitcoin core, 0.2% cost per trade and 4% a year on cash. It shows what following the signals exactly would have done, with no hindsight. <b>Without the beat-Bitcoin filter</b> runs the same rules minus that filter, so after a few months we can see whether the filter earns its place. A few weeks of results mean little; judge it after 2–3 months.</p>
   </section>
 
   <section class="card" id="howSec">
-    <h2 class="sec">How it works <span class="v11">Rules v1.3 · 26 Dec 2026</span></h2>
+    <h2 class="sec">How it works <span class="v11">Rules v1.4 · 30 Dec 2026</span></h2>
     <ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;color:var(--ink-2);font-size:14px;max-width:80ch">
       <li><b>The plan (since 8 Dec 2026):</b> the Bitcoin core below. Coin picks are optional at 1% risk, because the stress test found they made less than the core alone since 2022.</li>
-      <li><b>Bitcoin core:</b> money not in picks sits in Bitcoin while it closes above its 150-day average, and as USDT in Binance Earn below it. This is the base of the system.</li>
+      <li><b>Bitcoin core and the market light:</b> 🟢 <b>uptrend</b> = Bitcoin closes above both its 50-day and 150-day averages: money not in picks sits in Bitcoin, less of it when the price is swinging a lot. 🟡 <b>choppy</b> = above only one, and 🔴 <b>downtrend</b> = below both: it all waits in USDT. This is the base of the system.</li>
       <li><b>Bitcoin filter:</b> no new picks while Bitcoin is below its 200-day average. Coins you hold keep following their stops.</li>
       <li><b>Breadth filter:</b> no new picks unless at least 40% of the 50 most-traded coins close above their own 200-day average. In tests it skipped about 30 weak picks and cut the worst fall since 2022 from 38% to 32%.</li>
       <li><b>Which coins:</b> the 50 most-traded coins (30-day volume) that you can buy on Binance spot, and only coins beating Bitcoin (their price in Bitcoin is above its 50-day average).</li>

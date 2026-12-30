@@ -1,12 +1,12 @@
 body{margin:0;color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.5;background:radial-gradient(1200px 420px at 50% -120px,var(--wash),transparent 70%),var(--bg)}
 [hidden]{display:none!important}
 /* hidden always wins over a display rule (claude.ai does the same) */
-:root{--bg:#f3f4f6;--surface:#ffffff;--surface-2:#f7f8fa;--ink:#131722;--ink-2:#4a5061;--ink-3:#7b8193;--rule:#dde0e7;--grid:#eceef2;--accent:#2a5bd7;--accent-soft:rgba(42,91,215,.09);--buy:#0f7a3d;--buy-soft:rgba(15,122,61,.11);--sell:#c0392b;--sell-soft:rgba(192,57,43,.1);--hold:#1a7f95;--hold-soft:rgba(26,127,149,.11);--cash:#6b7183;--cash-soft:rgba(107,113,131,.1);--warn:#a86500;/* brand: a well log. Petrol-blue casing, rock strata, and the gold pay zone the drill is looking for */
+:root{--bg:#f3f4f6;--surface:#ffffff;--surface-2:#f7f8fa;--ink:#131722;--ink-2:#4a5061;--ink-3:#7b8193;--rule:#dde0e7;--grid:#eceef2;--accent:#2a5bd7;--buy:#0f7a3d;--buy-soft:rgba(15,122,61,.11);--sell:#c0392b;--sell-soft:rgba(192,57,43,.1);--hold:#1a7f95;--hold-soft:rgba(26,127,149,.11);--cash:#6b7183;--cash-soft:rgba(107,113,131,.1);--warn:#a86500;/* brand: a well log. Petrol-blue casing, rock strata, and the gold pay zone the drill is looking for */
   --brand:#0e2b3d;--brand-2:#17425c;--on-brand:#f3f0e6;--on-brand-2:#a9bfcc;--gold:#e3a624;--gold-ink:#946600;--gold-soft:rgba(227,166,36,.14);--st1:#cdb88f;--st2:#a57d55;--st3:#6f5240;--st4:#3f4d58;--wash:rgba(23,66,92,.07);--violet:#6a4fb3;--violet-soft:rgba(106,79,179,.1);--shadow:rgba(14,43,61,.14);--g1:#0f7a3d;--g2:#4f8a10;--g3:#a86b00;--g4:#c0392b;--g1s:rgba(15,122,61,.13);--g2s:rgba(79,138,16,.13);--g3s:rgba(227,166,36,.18);--g4s:rgba(192,57,43,.12);--display:"Barlow Semi Condensed","Arial Narrow",Arial,sans-serif;--sans:"Source Sans 3",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;--lv1:#946600;--lv2:#6a4fb3;--lv3:#0a85a8}
 @media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){color-scheme:dark;--bg:#0f1116;--surface:#171a21;--surface-2:#1c2029;--ink:#eef0f4;--ink-2:#b7bcc9;--ink-3:#848a9a;--rule:#2a2f3a;--grid:#222631;--accent:#6d93f2;--accent-soft:rgba(109,147,242,.13);--buy:#4cc47f;--buy-soft:rgba(76,196,127,.14);--sell:#ef7466;--sell-soft:rgba(239,116,102,.13);--hold:#4fc1d6;--hold-soft:rgba(79,193,214,.14);--cash:#9aa0b0;--cash-soft:rgba(154,160,176,.12);--warn:#e0a142;--brand:#0b2231;--brand-2:#123649;--on-brand:#f3f0e6;--on-brand-2:#93acba;--gold:#f0b73e;--gold-ink:#f0b73e;--gold-soft:rgba(240,183,62,.14);--st1:#8f7d5c;--st2:#7a5c3f;--st3:#553f31;--st4:#2f3b45;--wash:rgba(79,193,214,.06);--violet:#a78bfa;--violet-soft:rgba(167,139,250,.13);--shadow:rgba(0,0,0,.4);--g1:#4cc47f;--g2:#a3d95b;--g3:#f0b73e;--g4:#ef7466;--g1s:rgba(76,196,127,.16);--g2s:rgba(163,217,91,.14);--g3s:rgba(240,183,62,.16);--g4s:rgba(239,116,102,.15);--lv1:#c08a1c;--lv2:#8a6fe0;--lv3:#2a9ab4}
+  :root:not([data-theme="light"]){color-scheme:dark;--bg:#0f1116;--surface:#171a21;--surface-2:#1c2029;--ink:#eef0f4;--ink-2:#b7bcc9;--ink-3:#848a9a;--rule:#2a2f3a;--grid:#222631;--accent:#6d93f2;--buy:#4cc47f;--buy-soft:rgba(76,196,127,.14);--sell:#ef7466;--sell-soft:rgba(239,116,102,.13);--hold:#4fc1d6;--hold-soft:rgba(79,193,214,.14);--cash:#9aa0b0;--cash-soft:rgba(154,160,176,.12);--warn:#e0a142;--brand:#0b2231;--brand-2:#123649;--on-brand:#f3f0e6;--on-brand-2:#93acba;--gold:#f0b73e;--gold-ink:#f0b73e;--gold-soft:rgba(240,183,62,.14);--st1:#8f7d5c;--st2:#7a5c3f;--st3:#553f31;--st4:#2f3b45;--wash:rgba(79,193,214,.06);--violet:#a78bfa;--violet-soft:rgba(167,139,250,.13);--shadow:rgba(0,0,0,.4);--g1:#4cc47f;--g2:#a3d95b;--g3:#f0b73e;--g4:#ef7466;--g1s:rgba(76,196,127,.16);--g2s:rgba(163,217,91,.14);--g3s:rgba(240,183,62,.16);--g4s:rgba(239,116,102,.15);--lv1:#c08a1c;--lv2:#8a6fe0;--lv3:#2a9ab4}
 }
-:root[data-theme="dark"]{color-scheme:dark;--bg:#0f1116;--surface:#171a21;--surface-2:#1c2029;--ink:#eef0f4;--ink-2:#b7bcc9;--ink-3:#848a9a;--rule:#2a2f3a;--grid:#222631;--accent:#6d93f2;--accent-soft:rgba(109,147,242,.13);--buy:#4cc47f;--buy-soft:rgba(76,196,127,.14);--sell:#ef7466;--sell-soft:rgba(239,116,102,.13);--hold:#4fc1d6;--hold-soft:rgba(79,193,214,.14);--cash:#9aa0b0;--cash-soft:rgba(154,160,176,.12);--warn:#e0a142;--brand:#0b2231;--brand-2:#123649;--on-brand:#f3f0e6;--on-brand-2:#93acba;--gold:#f0b73e;--gold-ink:#f0b73e;--gold-soft:rgba(240,183,62,.14);--st1:#8f7d5c;--st2:#7a5c3f;--st3:#553f31;--st4:#2f3b45;--wash:rgba(79,193,214,.06);--violet:#a78bfa;--violet-soft:rgba(167,139,250,.13);--shadow:rgba(0,0,0,.4);--g1:#4cc47f;--g2:#a3d95b;--g3:#f0b73e;--g4:#ef7466;--g1s:rgba(76,196,127,.16);--g2s:rgba(163,217,91,.14);--g3s:rgba(240,183,62,.16);--g4s:rgba(239,116,102,.15);--lv1:#c08a1c;--lv2:#8a6fe0;--lv3:#2a9ab4}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0f1116;--surface:#171a21;--surface-2:#1c2029;--ink:#eef0f4;--ink-2:#b7bcc9;--ink-3:#848a9a;--rule:#2a2f3a;--grid:#222631;--accent:#6d93f2;--buy:#4cc47f;--buy-soft:rgba(76,196,127,.14);--sell:#ef7466;--sell-soft:rgba(239,116,102,.13);--hold:#4fc1d6;--hold-soft:rgba(79,193,214,.14);--cash:#9aa0b0;--cash-soft:rgba(154,160,176,.12);--warn:#e0a142;--brand:#0b2231;--brand-2:#123649;--on-brand:#f3f0e6;--on-brand-2:#93acba;--gold:#f0b73e;--gold-ink:#f0b73e;--gold-soft:rgba(240,183,62,.14);--st1:#8f7d5c;--st2:#7a5c3f;--st3:#553f31;--st4:#2f3b45;--wash:rgba(79,193,214,.06);--violet:#a78bfa;--violet-soft:rgba(167,139,250,.13);--shadow:rgba(0,0,0,.4);--g1:#4cc47f;--g2:#a3d95b;--g3:#f0b73e;--g4:#ef7466;--g1s:rgba(76,196,127,.16);--g2s:rgba(163,217,91,.14);--g3s:rgba(240,183,62,.16);--g4s:rgba(239,116,102,.15);--lv1:#c08a1c;--lv2:#8a6fe0;--lv3:#2a9ab4}
 .wrap{max-width:1180px;margin:0 auto;padding-inline:18px;padding-block:28px 60px;display:flex;flex-direction:column;gap:28px}
 h1,h2{font-family:var(--display);margin:0;text-wrap:balance;letter-spacing:.005em}
 h1{font-size:clamp(30px,5vw,42px);font-weight:700;line-height:1.05}
@@ -108,6 +108,25 @@ td.ph small{display:block;color:var(--ink-3);font-family:var(--mono);font-size:1
 .alloc small{display:block;color:var(--ink-3);font-size:11.5px}
 /* bitcoin core */
 .core{display:grid;grid-template-columns:auto 1fr auto;gap:6px 16px;align-items:center;background:linear-gradient(90deg,var(--gold-soft),var(--surface) 55%);border:1px solid var(--rule);border-left:4px solid var(--gold);border-radius:8px;padding:12px 16px}
+.light{display:grid;grid-template-columns:auto minmax(180px,1fr) auto;gap:8px 18px;align-items:center;background:var(--surface);border:1px solid var(--rule);border-left:4px solid var(--g3);border-radius:8px;padding:14px 16px;margin-bottom:10px}
+.light.up{border-left-color:var(--g1)}
+.light.down{border-left-color:var(--g4)}
+.light .lamps{display:flex;gap:7px;background:#1b1f27;border-radius:999px;padding:7px 9px}
+.light .lamps i{width:20px;height:20px;border-radius:50%;opacity:.2}
+.light .lamps i.down{background:#ff5a4d}
+.light .lamps i.choppy{background:#ffbe2e}
+.light .lamps i.up{background:#3ddc84}
+.light .lamps i.on{opacity:1;box-shadow:0 0 10px 1px currentColor}
+.light .lamps i.down.on{color:#ff5a4d}
+.light .lamps i.choppy.on{color:#ffbe2e}
+.light .lamps i.up.on{color:#3ddc84}
+.light .say b{display:block;font-family:var(--display);font-size:22px}
+.light .say span,.light .next{font-size:13.5px;color:var(--ink-2)}
+.light .lines{display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--ink-2)}
+.light .lines .ok{color:var(--g1)}
+.light .lines .no{color:var(--g4)}
+.light .next{grid-column:1/-1;border-top:1px solid var(--grid);padding-top:8px}
+@media(max-width:640px){.light{grid-template-columns:auto 1fr}.light .lines{grid-column:1/-1}}
 .core.cash{border-left-color:var(--hold);background:linear-gradient(90deg,var(--hold-soft),var(--surface) 55%)}
 .core .t{font-family:var(--display);font-size:20px;font-weight:700}
 .core .d{font-size:13px;color:var(--ink-2)}
