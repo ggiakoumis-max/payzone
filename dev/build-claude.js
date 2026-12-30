@@ -33,4 +33,4 @@ if (require.main === module) {
   fs.writeFileSync(out, doc);
   console.log('claude.ai copy written:', out, Math.round(doc.length / 1024) + ' KB');
 }
-module.exports = { build, SKELETON };
+module.exports = { build };

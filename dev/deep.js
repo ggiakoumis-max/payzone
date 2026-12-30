@@ -10,9 +10,8 @@
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path'), { execFileSync } = require('child_process');
 const { main } = require('../autotrade/run'), { keeper } = require('../autotrade/keeper'), { keepStop } = require('../engine/botsim'), { scan } = require('../engine/scan'), { checkScan } = require('../scan/check');
-const { fakeBybit, TRADE_KEY } = require('./fakebybit'), { asBinance } = require('./fakebinance'), { fakeMarket, scanInputs, DAY } = require('./fake'), src = require('../scan/sources');
+const { fakeAccount } = require('./fakeaccount'), { asBinance } = require('./fakebinance'), { fakeMarket, scanInputs, DAY } = require('./fake'), src = require('../scan/sources');
 const ROOT = path.join(__dirname, '..'), items = [], bad = (level, text) => { items.push({ level, text }); console.log(level === 'red' ? '🔴' : '🟡', text); };
-const NO_EARN = Object.assign({}, TRADE_KEY, { permissions: Object.assign({}, TRADE_KEY.permissions, { Earn: [] }) });
 const quiet = async fn => { const log = console.log; console.log = () => {}; try { return await fn(); } finally { console.log = log; process.exitCode = 0; } };
 const scanFile = path.join(os.tmpdir(), `pz-deep-${process.pid}.json`);
 const bot = async (s, fx, now) => { fs.writeFileSync(scanFile, JSON.stringify(s)); const sent = [];
@@ -31,17 +30,17 @@ function part1() {
 async function part2(count = 4000) {
   const NOW = Date.UTC(2026, 11, 23, 0, 20); let seed = +(process.env.SEED || Math.floor(Date.now() / DAY)); const R = () => (seed = seed * 16807 % 2147483647) / 2147483647, F = {}, flag = (k, v) => (F[k] = F[k] || []).push(v); let runs = 0;
   await quiet(async () => { for (let t = 0; t < count; t++) {
-    const V = 10 ** (2 + R() * 4.5), up = R() < 0.5, w = R(), mode = R(), px = { BTC: 50000, SOL: 100, ETH: 3000 }, solHeld = R() < 0.5, solOut = R() < 0.5; let k = 0;
+    const V = 10 ** (2 + R() * 4.5), up = R() < 0.5, share = up ? 0.2 + 0.8 * Math.min(1, R() * 1.5) : 0, w = R(), mode = R(), px = { BTC: 50000, SOL: 100, ETH: 3000 }, solHeld = R() < 0.5, solOut = R() < 0.5; let k = 0;
     const bal = { USDT: V * w, BTC: V * (1 - w) * 0.6 / 50000, SOL: solHeld ? V * (1 - w) * 0.25 / 100 : 0, ETH: R() < 0.4 ? V * (1 - w) * 0.15 / 3000 : 0 };
     const trouble = () => k < 3; // Binance misbehaves for the first three runs of the morning, then works again: the bot must recover by itself
-    const fx = fakeBybit({ bal, px, key: NO_EARN, partial: () => trouble() && mode < 0.3 && R() < 0.4 ? R() : 1, lost: () => trouble() && mode > 0.7 && R() < 0.1 && (R() < 0.5 ? 'silent' : true), fail: b => trouble() && mode > 0.3 && mode < 0.5 && !b.orderFilter && R() < 0.2 });
+    const fx = fakeAccount({ bal, px, partial: () => trouble() && mode < 0.3 && R() < 0.4 ? R() : 1, lost: () => trouble() && mode > 0.7 && R() < 0.1 && (R() < 0.5 ? 'silent' : true), fail: b => trouble() && mode > 0.3 && mode < 0.5 && !b.orderFilter && R() < 0.2 });
     if (solHeld) fx.stops.SOLUSDT = [{ triggerPrice: '80', qty: String(Math.floor(bal.SOL * 1000) / 1000) }];
-    const s = { rules: 'Pay Zone v1.3', ranAt: new Date(NOW - 3e5).toISOString(), market: { coreUp: up, btcUp: up, btcPx: 50000 }, coins: [{ sym: 'SOL', status: !solHeld ? 'buy' : solOut ? 'sell' : 'in', safety: solHeld ? 82 : 60 }, { sym: 'ETH', status: 'sell' }, ...Array.from({ length: 60 }, (_, i) => ({ sym: 'F' + i, status: 'out' }))],
+    const s = { rules: 'Pay Zone v1.4', ranAt: new Date(NOW - 3e5).toISOString(), market: { coreUp: up, coreShare: share, btcUp: up, btcPx: 50000 }, coins: [{ sym: 'SOL', status: !solHeld ? 'buy' : solOut ? 'sell' : 'in', safety: solHeld ? 82 : 60 }, { sym: 'ETH', status: 'sell' }, ...Array.from({ length: 60 }, (_, i) => ({ sym: 'F' + i, status: 'out' }))],
       picks: !solHeld && up ? [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.05 + R() * 0.28, safety: 60 }] : [] };
     let x; for (; k < 6; k++) { try { x = await bot(s, fx, NOW); } catch (e) { flag('the bot crashed', e.message); break; } runs++; if (Object.values(fx.bal).some(v => v < -1e-6)) flag('negative balance', V); if (x.r.done) break; }
     if (!x || !x.r.done) { flag('trades not finished after 6 runs', [Math.round(V), x && x.r.reason]); continue; }
     const sol = fx.bal.SOL * 100, B = fx.bal.BTC * 50000, total = fx.bal.USDT + B + sol, cover = (fx.stops.SOLUSDT || []).reduce((a, o) => a + +o.qty, 0) * 100;
-    const wrong = sol > 12 && cover < sol * 0.97 - 1 ? 'coin without a full stop-loss' : !up && B > 12 ? 'Bitcoin left after the sell signal' : fx.bal.ETH * 3000 > 12 || solHeld && solOut && sol > 12 ? 'exited coin still held' : up && fx.bal.USDT > Math.max(10, total * 0.05) + total * 0.02 + 10 ? 'cash left idle' : null;
+    const wrong = sol > 12 && cover < sol * 0.97 - 1 ? 'coin without a full stop-loss' : !up && B > 12 ? 'Bitcoin left after the sell signal' : fx.bal.ETH * 3000 > 12 || solHeld && solOut && sol > 12 ? 'exited coin still held' : up && Math.abs(B - (total - sol) * share) > Math.max(10, total * 0.05) + total * 0.02 + 10 ? 'the wrong amount of Bitcoin' : null;
     if (wrong) flag(wrong, Math.round(V)); if (x.alarms.length && !wrong && k === 0) flag("false alarm from the bot's own check", x.alarms[0]);
   } });
   console.log(`random accounts: ${count} accounts, ${runs} runs, ${faults('random accounts', F)}`);
@@ -55,7 +54,7 @@ async function part3(N = 200) {
   // the exit stop from the raw prices, day by day since the bot bought: a third calculation, separate from the scan and its check
   const atrOf = c => { if (c.atr) return c.atr; const { h, l, c: C } = c.d; let a = 0; return c.atr = C.map((x, i) => { const p = i ? C[i - 1] : null, t = p == null ? h[i] - l[i] : Math.max(h[i], p) - Math.min(l[i], p); a = i < 20 ? a + t / 20 : a + (t - a) / 20; return i < 19 ? null : a; }); };
   const mine = (c, from, to) => { const A = atrOf(c), C = c.d.c, a = at(c, from), b = at(c, to); let best = C[a], w = 3.5, st = C[a] - 3.5 * A[a]; for (let i = a + 1; i <= b; i++) { best = Math.max(best, C[i]); if (C[i] >= 2 * C[i - 15]) w = 2; st = Math.max(st, best - w * A[i]); if (C[i] < st) return { out: c.d.t[i] }; } return { safety: st - 2 * A[b] }; };
-  const px = {}, fx = fakeBybit({ bal: { USDT: 20000 }, px, key: NO_EARN, anyCoin: true }), held = {}; fx.turnover = new Proxy({}, { get: () => 1e9 }); let prev = null;
+  const px = {}, fx = fakeAccount({ bal: { USDT: 20000 }, px, anyCoin: true }), held = {}; fx.turnover = new Proxy({}, { get: () => 1e9 }); let prev = null;
   await quiet(async () => { for (let g = LAST - N; g <= LAST; g++) {
     for (const s of Object.keys(held)) { const i = at(by.get(s), g), st = (fx.stops[s + 'USDT'] || [])[0]; if (i >= 0 && st && by.get(s).d.l[i] <= +st.triggerPrice) { fx.bal.USDT += +st.qty * +st.triggerPrice * 0.999; fx.bal[s] -= +st.qty; fx.stops[s + 'USDT'] = []; T.safety++; delete held[s]; } }
     const cut = m.filter(c => c.live).map(c => { const n = c.d.t.filter(t => t <= g).length; return n < 250 ? null : { sym: c.sym, live: true, d: Object.fromEntries(Object.entries(c.d).map(([k, v]) => [k, v.slice(0, n)])) }; }).filter(Boolean);
@@ -83,12 +82,12 @@ async function part3b(N = 1200) {
   const cfg = require('../autotrade/plan').DEFAULTS;
   await quiet(async () => { for (let t = 0; t < N; t++) {
     const rule = 45 + R() * 40, rough = t % 2 === 1, px = { BTC: 50000, SOL: 100 }, vol = 0.002 + R() * 0.012, crashAt = R() < 0.6 ? Math.floor(R() * 60) : -1, crash = 0.03 + R() * 0.25, start = Math.max(rule, 81), candles = []; let bad = false, soldAt = null;
-    const fx = fakeBybit({ bal: { USDT: 100, SOL: 5 }, px, key: NO_EARN, fail: b => { const x = bad && R() < 0.3; if (x) T.faults++; return x; } }), real = asBinance(fx); fx.stops.SOLUSDT = [{ triggerPrice: String(+start.toFixed(2)), qty: '5' }];
+    const fx = fakeAccount({ bal: { USDT: 100, SOL: 5 }, px, fail: b => { const x = bad && R() < 0.3; if (x) T.faults++; return x; } }), real = asBinance(fx); fx.stops.SOLUSDT = [{ triggerPrice: String(+start.toFixed(2)), qty: '5' }];
     fs.writeFileSync(fx.stateFile, JSON.stringify({ guard: { SOL: { rule, low: 0.8, qty: 5 } } })); let p = 100; T.days++;
     for (let i = 0; i < 60; i++) {
       const o = p, c = +(p * (1 + (R() - 0.5) * 2 * vol) * (i === crashAt ? 1 - crash : 1)).toFixed(2), l = +(Math.min(o, c) * (1 - R() * vol)).toFixed(2); candles.push([o, l, c]); p = c;
       const s = (fx.stops.SOLUSDT || [])[0]; if (s && l <= +s.triggerPrice) { soldAt = Math.min(o, +s.triggerPrice); fx.bal.USDT += +s.qty * soldAt; fx.bal.SOL -= +s.qty; fx.stops.SOLUSDT = []; } // Binance triggers it inside the candle
-      px.SOL = c; bad = rough && R() < 0.4; const usdt = fx.bal.USDT, was = fx.bal.SOL, sent = []; let r;
+      px.SOL = c; bad = rough && R() < 0.4; const was = fx.bal.SOL, sent = []; let r;
       try { r = await keeper({ env: { AUTOTRADE: 'testnet', BINANCE_KEY: 'k', BINANCE_SECRET: 's', TG_CHAT: '42' }, fetchFn: async (u, q) => { if (bad && R() < 0.08) { T.faults++; throw new Error('network down'); } return real(u, q); }, send: async x => sent.push(x), updates: async () => [], wait: async () => {}, stateFile: fx.stateFile }); } catch (e) { flag('the stop keeper crashed', e.message); break; }
       T.looks++; T.moved += r.moved || 0; if (fx.bal.SOL > was + 1e-9 || Object.values(fx.bal).some(v => v < -1e-6)) flag('it bought something, or a balance went negative', t);
       if (soldAt == null && fx.bal.SOL < 0.01) { soldAt = c; if (c > rule * 1.0001) flag('sold above the rule price without a stop', [c, rule]); }

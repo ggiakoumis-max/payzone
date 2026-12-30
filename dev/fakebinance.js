@@ -1,6 +1,5 @@
-// A pretend Binance, for running the auto-trader's tests on both exchanges. It speaks Binance's language on the outside and keeps
-// its books in the pretend Bybit (fakebybit.js), so every test, planted faults included, runs unchanged on either exchange.
-//   asBinance(fx) -> a fetch function to hand to the bot. fx: what fakeBybit() returned
+// A pretend Binance, for the auto-trader's tests. It speaks Binance's language on the outside and keeps its books in fakeaccount.js.
+//   asBinance(fx) -> a fetch function to hand to the bot. fx: what fakeAccount() returned
 'use strict';
 const assert = require('assert');
 const DAY = 864e5;
@@ -8,7 +7,7 @@ const DAY = 864e5;
 function asBinance(fx) {
   const seen = fx.binance = fx.binance || [];
   const reply = (body, status = 200) => ({ ok: status < 400, status, json: async () => body }), fail = (code, msg, status = 400) => reply({ code, msg }, status);
-  const V5 = (method, path, params, opt) => { const q = method === 'GET' ? '?' + new URLSearchParams(params) : ''; return fx.fetch('https://api.bybit.com' + path + q, { method, headers: {}, signal: opt.signal, body: method === 'GET' ? undefined : JSON.stringify(params) }).then(r => r.json()); };
+  const V5 = (method, path, params, opt) => { const q = method === 'GET' ? '?' + new URLSearchParams(params) : ''; return fx.fetch('https://account.test' + path + q, { method, headers: {}, signal: opt.signal, body: method === 'GET' ? undefined : JSON.stringify(params) }).then(r => r.json()); };
   const tooFar = (stop, price) => stop < (fx.stopLow || 0.8) * price * (fx.avg || 1) * (fx.avgOff || 1); // Binance refuses a sell stop too far below its 5-minute average price
   return async (url, opt) => {
     const u = new URL(url), p = u.pathname, g = k => u.searchParams.get(k), S = g('symbol'), m = opt.method; seen.push({ m, p, q: Object.fromEntries(u.searchParams), headers: opt.headers, signal: opt.signal });

@@ -98,8 +98,8 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(B.risk === BOT.risk, 'dry run is not at the bot risk');
     ok(B.eq.length && B.eq[0] > 1900 && B.eq[0] < 2100 && L.botModel[0] > 1900, 'dry run and its comparison should start with $2,000');
     ok(Math.abs(B.eq.at(-1) / L.botModel.at(-1) - 1) < 0.001, `dry run ${B.eq.at(-1)} vs model at bot settings ${L.botModel.at(-1)}`); // within 0.1%: the bot moves cash only when 5% off target
-    ok(B.cash && B.cash.usdt + B.cash.earn + B.cash.btc > 0, 'dry run should report where its cash sits');
-    ok(B.cash.earn === 0 && L.botModel.at(-1) / L.botModel[0] < L.eq.at(-1) / L.eq[0], 'the dry run should earn no interest, unlike the plan model');
+    ok(B.cash && B.cash.usdt + B.cash.btc > 0, 'dry run should report where its cash sits');
+    ok(L.botModel.at(-1) / L.botModel[0] < L.eq.at(-1) / L.eq[0], 'the dry run should earn no interest, unlike the plan model');
   });
   await test('bot dry run: follows the bot protocol in a rising market (3 buys a day, 5% price check, Binance safety stop)', async () => {
     const LIVE0 = Date.UTC(2026, 9, 1) / DAY, G1 = LIVE0 - 260, m = fakeMarket({ last: Date.UTC(2026, 11, 20) / DAY });
@@ -132,35 +132,28 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
       const had = [...prev.live.closed, ...prev.live.open].map(t => t.sym + t.in), has = new Set([...r.live.closed, ...r.live.open].map(t => t.sym + t.in)); had.forEach(x => ok(has.has(x), 'the live record lost ' + x));
       prev = r; }
     ok(sold > 0, 'no exit was signalled for a followed coin');
+    { const up = prev.live; ok(up.botV13.length === up.bot.eq.length && up.botV13.at(-1) !== up.bot.eq.at(-1), 'the old v1.3 bot must be worked out by its own rule'); }
   });
   // ---- the shared bot engine (engine/botsim.js) on hand-made markets with known answers ----
-  const simBase = (o = {}) => Object.assign({ n: 365, start: 1000, cfg: BOT, cost: 0.001, cashYield: 0.04, label: i => 'd' + i,
-    btcOpen: () => 100, btcClose: i => i >= 0 ? 100 : null, coreUp: () => false, picksOn: () => false, earnShare: () => 0, cands: () => [] }, o);
-  await test('bot engine: cash in a bear market earns interest only on the 90% in Earn', () => {
-    const r = botSim(simBase({ earnShare: () => 0.9 }));
-    const want = 1000 + 900 * (Math.pow(1 + 0.04 / 365, 363) - 1); // moved into Earn on the first morning
-    ok(Math.abs(r.eq.at(-1) - want) < 0.5, `got ${r.eq.at(-1)}, expected about ${want.toFixed(2)}`);
-    ok(r.cash.btc === 0 && Math.abs(r.cash.earn / (r.cash.earn + r.cash.usdt) - 0.9) < 0.06, 'Earn share: ' + JSON.stringify(r.cash));
-  });
+  const simBase = (o = {}) => Object.assign({ n: 365, start: 1000, cfg: BOT, cost: 0.001, label: i => 'd' + i,
+    btcOpen: () => 100, btcClose: i => i >= 0 ? 100 : null, coreUp: () => false, picksOn: () => false, cands: () => [] }, o);
   await test('bot engine: any account size gets fully out of Bitcoin on the morning after the sell signal, and back in', () => {
     for (const start of [2000, 10000, 80000, 330000, 2000000]) {
       const r = botSim(simBase({ n: 60, start, coreUp: i => i < 20 || i >= 40 })), core = r.fills.filter(f => /BTC/.test(f.order)).map(f => f.date + f.order.slice(0, 4));
       ok(core.join() === 'd1Buy ,d21Sell,d41Buy ', `$${start}: ${core.join()}`);
     }
-    const old = botSim(simBase({ n: 60, start: 80000, coreUp: i => i < 20, cfg: Object.assign({}, BOT, { dayCapUsd: 5000 }) }));
-    ok(old.fills.filter(f => /^Sell BTC/.test(f.order)).length === 16, 'the old bot, kept for comparison, took 16 days');
   });
   await test('bot engine and the real bot agree on every order, for accounts from $2,000 to $2 million', () => {
     const { plan } = require('../autotrade/plan'), close = Date.UTC(2026, 11, 1), many = Array.from({ length: 60 }, (_, i) => ({ sym: 'F' + i, status: 'out' }));
     for (const V of [2000, 10000, 80000, 330000, 2000000]) for (const to of [1e6, 5e6, 1e9]) for (const risk of [0.05, 0.2, 0.3]) {
       const x = { sym: 'AAA', ep: 10, risk, xp: null, exitAt: i => i === 2, safetyNow: 7, open: () => 10, low: () => 10, close: () => 10, safety: () => 7, turnover: () => to };
-      const at = n => botSim(simBase({ n, start: V, cost: 0, cashYield: 0, picksOn: i => i === 1, coreUp: () => true, cands: i => i === 1 ? [{ x, size: 1 }] : [] }));
+      const at = n => botSim(simBase({ n, start: V, cost: 0, picksOn: i => i === 1, coreUp: () => true, cands: i => i === 1 ? [{ x, size: 1 }] : [] }));
       const h = at(2).cash, f = at(3), pick = f.open[0] ? f.fills.find(z => z.order === 'Buy AAA') : null, simPick = pick ? V - f.cash.btc - f.cash.usdt : 0; // day 1 core, day 2 pick
-      const p = plan({ scan: { rules: BOT.rules, ranAt: new Date(close + 6e5).toISOString(), market: { coreUp: true, btcUp: true, btcPx: 100 }, picks: [{ sym: 'AAA', type: 'buy', entry: 10, risk, safety: 7 }], coins: many },
+      const p = plan({ scan: { rules: BOT.rules, ranAt: new Date(close + 6e5).toISOString(), market: { coreUp: true, coreShare: 1, btcUp: true, btcPx: 100 }, picks: [{ sym: 'AAA', type: 'buy', entry: 10, risk, safety: 7 }], coins: many },
         bal: { BTC: h.btc / 100, USDT: h.usdt }, px: { BTC: 100, AAA: 10 }, turnover: { AAA: to }, now: close + 9e5 });
       const buy = p.orders.find(o => o.symbol === 'AAA'), real = buy ? buy.usdt : 0;
       ok(Math.abs(real - simPick) <= 0.02 + real * 0.0011, `$${V}, trading $${to}, risk ${risk}: bot buys $${real}, dry run $${simPick.toFixed(2)}`);
-      if (pick) { const out = at(4); ok(!out.open.length, 'dry run: exit not completed'); const q = plan({ scan: { rules: BOT.rules, ranAt: new Date(close + 6e5).toISOString(), market: { coreUp: true, btcUp: true, btcPx: 100 }, picks: [], coins: [{ sym: 'AAA', status: 'sell' }, ...many] },
+      if (pick) { const out = at(4); ok(!out.open.length, 'dry run: exit not completed'); const q = plan({ scan: { rules: BOT.rules, ranAt: new Date(close + 6e5).toISOString(), market: { coreUp: true, coreShare: 1, btcUp: true, btcPx: 100 }, picks: [], coins: [{ sym: 'AAA', status: 'sell' }, ...many] },
         bal: { AAA: real / 10, BTC: (V - real) / 100 }, px: { BTC: 100, AAA: 10 }, now: close + 9e5 }).orders.find(o => o.type === 'sell' && o.symbol === 'AAA'); ok(Math.abs(q.qty * 10 - real) < 0.01, 'real bot: exit not completed'); }
     }
   });
@@ -180,7 +173,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
       const n = 40, o = [100], rule = [], low = []; for (let i = 0; i < n; i++) { rule.push(o[i] * (0.55 + 0.4 * R())); low.push(o[i] * (1 - 0.24 * R() ** 2)); o.push(o[i] * (0.9 + 0.2 * R())); }
       // the bot: one plan each morning, its stop kept between days
       let rest = null, sold = null; for (let i = 1; i < n && !sold; i++) {
-        const scan = { rules: 'Pay Zone v1.3', ranAt: new Date(Date.UTC(2026, 11, 23, 0, 15)).toISOString(), market: { coreUp: false, btcUp: false, btcPx: 5e4 }, picks: [], coins: [{ sym: 'AAA', status: 'in', safety: rule[i] }, ...Array.from({ length: 60 }, (_, k) => ({ sym: 'F' + k, status: 'out' }))] };
+        const scan = { rules: 'Pay Zone v1.4', ranAt: new Date(Date.UTC(2026, 11, 23, 0, 15)).toISOString(), market: { coreUp: false, coreShare: 0, btcUp: false, btcPx: 5e4 }, picks: [], coins: [{ sym: 'AAA', status: 'in', safety: rule[i] }, ...Array.from({ length: 60 }, (_, k) => ({ sym: 'F' + k, status: 'out' }))] };
         const p = plan({ scan, bal: { USDT: 100, AAA: 1 }, px: { BTC: 5e4, AAA: o[i] }, stops: { AAA: rest ? [{ triggerPrice: rest, qty: 1 }] : [] }, now: Date.UTC(2026, 11, 23, 0, 20) }); ok(p.ok, p.reason);
         if (p.stops[0]) { rest = p.stops[0].trigger; if (p.stops[0].limit) limits++; } if (low[i] <= rest) sold = [i, Math.min(o[i], rest)]; }
       const x = { sym: 'AAA', ep: 100, risk: 0.2, xp: null, exitAt: () => false, safetyNow: null, open: i => o[i], low: i => low[i], close: i => o[i + 1], safety: i => rule[i] };
@@ -223,26 +216,23 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(Array.isArray(r.tilt) && r.tilt.length === 6 && r.tilt[3].s2019 === r.exec.picks[1].s2019, 'sizing-by-strength test missing, or its "now" row differs from next-open fills');
     ok(Array.isArray(r.breadth) && r.breadth.length === 4 && r.breadth[0].s2019 === r.tilt[3].s2019, 'breadth test missing, or its "now" row differs');
     ok(r.earn && r.earn.runs.length === 3 && r.earn.runs[0].s2019 === r.tilt[3].s2019 && r.earn.runs[1].s2019 <= r.earn.runs[0].s2019 && r.earn.runs[2].s2019 <= r.earn.runs[1].s2019 && r.earn.buys > 0, 'Earn test missing or out of order');
-    ok(Array.isArray(r.catchup) && r.catchup.length === 5 && r.catchup[0].s2019 === r.tilt[3].s2019 && r.catchup.every(x => isFinite(x.s2019)), 'catch-up test missing, or its first row differs');
-    ok(r.usdtDom && r.usdtDom.rows.length === 7 && r.usdtDom.rows[0].s2019 === r.tilt[3].s2019 && r.usdtDom.rows[0].core2019 === r.earn.runs[0].core2019 && r.usdtDom.rows.every(x => isFinite(x.s2019)) && r.usdtDom.lead.n >= 0, 'USDT dominance test missing, or its "now" row differs');
-    ok(r.daxx && r.daxx.rows.length === 9 && r.daxx.rows[0].s2019 === r.tilt[3].s2019 && r.daxx.rows.every(x => isFinite(x.s2019)) && r.daxx.rows.slice(6).every(x => x.filled > 0 && x.filled < 1), 'Daxx test missing, or its "now" row differs');
-    ok(r.pizzino && r.pizzino.rows.length === 8 && r.pizzino.rows[0].s2019 === r.tilt[3].s2019 && r.pizzino.rows.every(x => isFinite(x.s2019)) && r.pizzino.fngDays > 0, 'Pizzino test missing, or its "now" row differs');
     ok(Array.isArray(r.botHist) && r.botHist.length === 4 && r.botHist.every(x => isFinite(x.bot.final) && x.bot.final > 0 && x.bot.dd <= 0 && isFinite(x.core.final) && isFinite(x.btc.final)), 'historic bot dry run missing');
     ok(r.botHist[1].core.final === r.earn.runs[2].core2019 * 2 && r.botHist[2].core.final === r.earn.runs[2].core22 * 2 && r.botHist.every(x => x.start === 2000), 'the historic run\'s Bitcoin core should be the core without interest at $2,000');
     ok(r.botHist.every(x => Math.abs(Object.values(x.bot.years).reduce((a, v) => a * (1 + v), x.start) / x.bot.final - 1) < 0.005), 'the yearly returns should multiply out to the final value');
     ok(r.botHist[0].bot.trades > 0 && r.botHist[0].bot.safety >= 0 && r.botHist[0].botCurve.length > 90, 'historic bot dry run from 2018 made no trades');
-    ok(Array.isArray(r.botGap) && r.botGap.length === 12 && Math.abs(r.botGap[0].s2019 * 2 - r.botHist[1].bot.final) <= 1 && r.botGap.every(x => isFinite(x.s2019) && isFinite(x.s2022)), 'bot rule-cost table missing, or its first row differs from the historic run');
-    ok(r.botGap[11].model && r.botGap[11].s2019 === r.earn.runs[2].s2019, 'the model row should be the no-interest run at next-open fills');
-    ok(r.botSizes.length === 4 && Math.abs(r.botSizes[1].now.final - r.botHist[1].bot.final) <= 1 && r.botSizes.every(x => [x.old, x.now, x.noVolumeLimit, x.model].every(y => y.final > 0)), 'account-size table missing, or it differs from the historic run');
-    ok(r.botFees.length === 4 && r.botFees.every((x, i) => isFinite(x.s2019) && x.core2019 > 0 && (!i || x.core2019 <= r.botFees[i - 1].core2019)), 'exchange-fee table missing, or a higher fee gave a better result');
-    ok(r.watch && r.watch.early50.s2019.times > 0 && r.watch.early50.s2019.helped <= r.watch.early50.s2019.times && Math.abs(r.watch.early50.s2019.early.final / r.watch.early50.s2019.now.final - 1 - r.watch.early50.s2019.gain) < 0.01, 'watch list missing, or its stretches do not add up to the whole difference'); delete r.watch;
-    delete r.usdtDom; delete r.daxx; delete r.pizzino; delete r.botHist; delete r.botGap; delete r.botFees; delete r.botSizes;
-    delete r.ranAt; delete r.seconds; delete r.exec; delete r.tilt; delete r.breadth; delete r.earn; delete r.catchup;
+    ok(Array.isArray(r.botGap) && r.botGap.length === 13 && Math.abs(r.botGap[0].s2019 * 2 - r.botHist[1].bot.final) <= 1 && r.botGap.every(x => isFinite(x.s2019) && isFinite(x.s2022)), 'bot rule-cost table missing, or its first row differs from the historic run');
+    ok(r.botGap[12].model && r.botGap[12].s2019 === r.earn.runs[2].s2019, 'the model row should be the no-interest run at next-open fills');
+    ok(r.botSizes.length === 4 && Math.abs(r.botSizes[1].now.final - r.botHist[1].bot.final) <= 1 && r.botSizes.every(x => [x.now, x.noVolumeLimit, x.model].every(y => y.final > 0)), 'account-size table missing, or it differs from the historic run');
+{ const w = r.watch.coreV14; ok(w.s2019.days > w.s2022.days && w.unseen.days === 0 && w.s2019.v14.trades > 0, 'watch list missing');
+      ok(Math.abs(w.s2019.v13.final / r.earn.runs[2].core2019 - 1) > 1e-6 && Math.abs(w.s2019.v14.final / r.earn.runs[2].core2019 - 1) < 0.002, `the watch list should match the account's Bitcoin core: ${w.s2019.v14.final} / ${r.earn.runs[2].core2019}`); }
+    ok(r.botHist.every(x => x.old && x.old.final > 0) && Math.abs(r.botGap[1].s2019 * 2 - r.botHist[1].old.final) <= 1 && r.botHist[1].old.final !== r.botHist[1].bot.final, 'the old v1.3 bot is missing or the same'); delete r.watch;
+    delete r.botHist; delete r.botGap; delete r.botSizes;
+    delete r.ranAt; delete r.seconds; delete r.exec; delete r.tilt; delete r.breadth; delete r.earn;
     same('stress-test', r);
   });
 
   // ---- the Telegram alert ----
-  const coreUpScan = JSON.parse(JSON.stringify(result)); coreUpScan.market.coreUp = true; coreUpScan.market.btcUp = true; coreUpScan.market.breadthOk = true;
+  const coreUpScan = JSON.parse(JSON.stringify(result)); Object.assign(coreUpScan.market, { coreUp: true, coreShare: 0.62, light: 'up', btcPx: 100, sma50: 90, sma150: 80 }); coreUpScan.market.btcUp = true; coreUpScan.market.breadthOk = true;
   await test('cycle clock: alert and page use the same dates', () => {
     const { cycle, HALVINGS, NEXT } = require('../engine/cycle');
     const app = fs.readFileSync(path.join(ROOT, 'site', 'app.js'), 'utf8');
@@ -271,6 +261,41 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(at(C.length - 2) === 'flip' && s[C.length - 2].share === 0 && at(C.length - 1) === 'up', 'within 2% of the 150-day: all out, before the buy');
     ok(/Earn: 90%/.test(earnLine(Object.assign({ why: 'x' }, s[204]))), 'Telegram line wrong');
   });
+  await test('Bitcoin core v1.4: above both averages only, and less Bitcoin when it swings more', () => {
+    const { coreShare, lightOf } = require('../engine/rules'), avg = (C, i, n) => C.slice(i - n + 1, i + 1).reduce((a, x) => a + x, 0) / n;
+    let seed = 11; const R = () => (seed = seed * 16807 % 2147483647) / 2147483647, C = [100]; for (let i = 1; i < 900; i++) C.push(C[i - 1] * Math.exp((R() - 0.49) * (i % 300 < 150 ? 0.05 : 0.15)));
+    const k = coreShare(C); let on = 0, part = 0, full = 0, chop = 0;
+    for (let i = 0; i < C.length; i++) { if (i < 149) { ok(k.share[i] === 0, 'no Bitcoin before there is enough history'); continue; }
+      const a50 = avg(C, i, 50), a150 = avg(C, i, 150), r = []; for (let j = i - 59; j <= i; j++) r.push(Math.log(C[j] / C[j - 1])); const m = r.reduce((a, x) => a + x, 0) / 60, v = Math.sqrt(r.reduce((a, x) => a + (x - m) ** 2, 0) / 60 * 365);
+      const want = C[i] > a50 && C[i] > a150 ? Math.min(1, 0.5 / v) : 0; ok(Math.abs(k.share[i] - want) < 1e-9, `day ${i}: ${k.share[i]} not ${want}`); ok((lightOf(C[i], a50, a150) === 'up') === want > 0, 'the light and the plan must agree');
+      if (want) on++; if (want > 0 && want < 1) part++; if (want === 1) full++; if (lightOf(C[i], a50, a150) === 'choppy') chop++; }
+    ok(on > 50 && part > 20 && full > 5 && chop > 20, `too little covered: ${on} ${part} ${full} ${chop}`); ok(lightOf(1, 2, 3) === 'down' && lightOf(1, null, 3) === null, 'light wrong');
+    const cut = coreShare(C.slice(0, 500)); ok(cut.share.every((x, i) => x === k.share[i]), 'a later price must never change an earlier day');
+  });
+  await test('account: a part share in Bitcoin moves only that part, and drifts are left alone', () => {
+    const { runAccount } = require('../engine/account'), go = (px, up) => runAccount(px.length, { btcClose: i => px[i], coreUp: i => up[i], exitPrice: () => null, markPrice: () => null, candidates: () => [], record: () => ({}) }, { cost: 0.002, cashYield: 0, risk: 0.01, maxPicks: 8, maxWeight: 0.4 });
+    let s = go([100, 110], [0.5, 0.5]); ok(Math.abs(s.eq[1] - 1000 * 0.999 * 1.05) < 1e-9, 'half in Bitcoin: ' + s.eq[1]); // the drift to 52% is not traded
+    s = go([100, 200], [0.5, 0.5]); const w = 1 / 1.5; ok(Math.abs(s.eq[1] - 999 * 1.5 * (1 - 0.002 * (w - 0.5))) < 1e-9, 'a big drift is rebalanced: ' + s.eq[1]);
+    s = go([100, 100, 200], [0.5, 0, 0]); ok(Math.abs(s.eq[2] - 999 * 0.999) < 1e-9, 'out means all out');
+    s = go([100, 50, 100], [0.06, 0, 0]); ok(Math.abs(s.eq[2] - s.eq[1]) < 1e-9, 'a small leftover must go too: ' + s.eq);
+    const { coreV14 } = require('../scan/watch'), day = ['2026-12-31', '2027-01-01', '2027-01-02'], w14 = coreV14({ c: [100, 50, 100], share: [0.06, 0, 0], sma150: [200, 200, 200], day }).unseen;
+    ok(w14.v14.trades === 2 && w14.v13.trades === 0 && w14.v13.final === 1000, 'watch list: ' + JSON.stringify(w14));
+  });
+  await test('bot engine and the real bot hold the same Bitcoin every day, over 200 random price and share paths', () => {
+    const { plan, DEFAULTS } = require('../autotrade/plan'); let seed = 5, trades = 0; const R = () => (seed = seed * 16807 % 2147483647) / 2147483647, many = Array.from({ length: 60 }, (_, k) => ({ sym: 'F' + k, status: 'out' }));
+    for (let t = 0; t < 200; t++) { const n = 30, px = [100], sh = []; for (let i = 0; i < n; i++) { sh.push(R() < 0.25 ? 0 : i && R() < 0.5 ? sh[i - 1] : Math.min(1, 0.3 + R())); px.push(px[i] * (0.85 + 0.32 * R())); }
+      let btc = 0, usdt = 5000; for (let i = 1; i < n; i++) { const S = sh[i - 1];
+        const p = plan({ scan: { rules: DEFAULTS.rules, ranAt: new Date(Date.UTC(2026, 11, 23, 0, 15)).toISOString(), market: { coreUp: S > 0, coreShare: S, btcUp: false, btcPx: px[i] }, picks: [], coins: many }, bal: { BTC: btc, USDT: usdt }, px: { BTC: px[i] }, now: Date.UTC(2026, 11, 23, 0, 20) }); ok(p.ok, p.reason);
+        p.orders.forEach(o => { trades++; if (o.type === 'sell') { btc -= o.qty; usdt += o.qty * px[i] * 0.998; } else { usdt -= o.usdt; btc += o.usdt * 0.998 / px[i]; } });
+        const f = botSim(simBase({ n: i + 1, start: 5000, cost: 0.002, cfg: Object.assign({}, DEFAULTS), btcOpen: k => px[k], btcClose: k => k >= 0 ? px[k] : null, coreUp: k => sh[k] })).cash; // up to and including this morning
+        ok(Math.abs(f.btc - btc * px[i]) < 12 + btc * px[i] * 0.003 && Math.abs(f.usdt - usdt) < 12 + usdt * 0.003 + btc * px[i] * 0.003, `path ${t} day ${i}: bot ${(btc * px[i]).toFixed(2)} BTC ${usdt.toFixed(2)} USDT, dry run ${JSON.stringify(f)}`); } }
+    ok(trades > 1500, 'too few trades to prove anything: ' + trades);
+  });
+  await test('moving to v1.4: a v1.3 scan still passes on its open positions and its record; an older one does not', async () => {
+    const same = async rules => { const p = JSON.parse(JSON.stringify(result)); p.rules = rules; p.follow = [{ sym: 'C7', name: 'x', px: 1, seen: '2026-11-30' }]; p.live.log = [{ s: 'C3', d: '2026-10-05', z: 1, c: 0.5 }]; return (await scan(100, Object.assign({}, inputs, { pause: 0, prev: p }))).live.log.some(x => x.s === 'C3' && x.d === '2026-10-05'); };
+    ok(await same('Pay Zone v1.3'), 'the record was lost'); ok(!await same('Pay Zone v1.2'), 'an older record must not carry over');
+    ok(result.live.botV13 && result.live.botV13.length === result.live.bot.eq.length, 'the v1.3 bot is missing from the dry run');
+  });
   await test('account: one shared implementation for the live record and the stress test', () => {
     const { runAccount } = require('../engine/account');
     const uses = f => fs.readFileSync(path.join(ROOT, f), 'utf8').includes("require('") && /runAccount\(/.test(fs.readFileSync(path.join(ROOT, f), 'utf8'));
@@ -292,7 +317,12 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
   });
   await test('alert: a Bitcoin core switch sends the full summary with THE PLAN first', () => {
     const a = buildAlert(coreUpScan, result, '', null, {});
-    ok(!a.quiet && a.text.includes('ACTION: Bitcoin closed back above its 150-day average') && a.text.includes('THE PLAN'), 'missing action or plan line');
+    ok(!a.quiet && a.text.includes('ACTION: Bitcoin is back above both its 50-day and 150-day averages. Move 62% of the idle cash') && /THE PLAN · 🟢 Uptrend: Bitcoin core HOLD 62%/.test(a.text) && a.text.includes('close is below $90'), a.text);
+    const out = JSON.parse(JSON.stringify(coreUpScan)); Object.assign(out.market, { coreUp: false, coreShare: 0, light: 'choppy', btcPx: 85 });
+    const b = buildAlert(out, coreUpScan, '', null, {}); ok(!b.quiet && /🟡 ACTION: Bitcoin closed below its 50-day average\. Move the Bitcoin core to USDT/.test(b.text) && /🟡 Choppy: Bitcoin core in USDT/.test(b.text), b.text);
+    // no message for a change of colour or of amount alone: only for a move in or out of Bitcoin
+    const down = JSON.parse(JSON.stringify(out)); Object.assign(down.market, { light: 'down', btcPx: 75 }); ok(buildAlert(down, out, '', null, {}).quiet, 'choppy to downtrend changes nothing to do');
+    const less = JSON.parse(JSON.stringify(coreUpScan)); less.market.coreShare = 0.5; less.picks = coreUpScan.picks; ok(!/ACTION/.test(buildAlert(less, coreUpScan, '', null, {}).text), 'a change of amount is not an action');
   });
   await test('alert: pick sizes follow the account size and plan', () => {
     const s = JSON.parse(JSON.stringify(coreUpScan));
@@ -355,6 +385,9 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ['Bitcoin prices two days old', x => x.raw.get('BTC').splice(-2), h => h.block],
     ['Bitcoin prices missing', x => x.raw.delete('BTC'), h => h.block],
     ['Bitcoin core flipped', x => { x.s.market.coreUp = !x.s.market.coreUp; }, h => h.block],
+    ['Bitcoin core amount wrong', x => { x.s.market.coreShare = x.s.market.coreShare > 0.5 ? 0.3 : 0.9; }, h => h.block],
+    ['the market light wrong', x => { x.s.market.light = x.s.market.light === 'choppy' ? 'down' : 'choppy'; }, h => h.block],
+    ["Bitcoin's 50-day average 3% off", x => { x.s.market.sma50 *= 1.03; }, h => h.block],
     ["Bitcoin's 150-day average 3% off", x => { x.s.market.sma150 *= 1.03; }, h => h.block],
     ['market breadth wrong', x => { x.s.market.breadth += 0.2; }, h => h.block],
     ['picks while the filters are closed', x => { x.s.market.breadthOk = false; }, h => h.block],
