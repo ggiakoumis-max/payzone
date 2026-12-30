@@ -235,6 +235,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(r.botGap[11].model && r.botGap[11].s2019 === r.earn.runs[2].s2019, 'the model row should be the no-interest run at next-open fills');
     ok(r.botSizes.length === 4 && Math.abs(r.botSizes[1].now.final - r.botHist[1].bot.final) <= 1 && r.botSizes.every(x => [x.old, x.now, x.noVolumeLimit, x.model].every(y => y.final > 0)), 'account-size table missing, or it differs from the historic run');
     ok(r.botFees.length === 4 && r.botFees.every((x, i) => isFinite(x.s2019) && x.core2019 > 0 && (!i || x.core2019 <= r.botFees[i - 1].core2019)), 'exchange-fee table missing, or a higher fee gave a better result');
+    ok(r.watch && r.watch.early50.s2019.times > 0 && r.watch.early50.s2019.helped <= r.watch.early50.s2019.times && Math.abs(r.watch.early50.s2019.early.final / r.watch.early50.s2019.now.final - 1 - r.watch.early50.s2019.gain) < 0.01, 'watch list missing, or its stretches do not add up to the whole difference'); delete r.watch;
     delete r.usdtDom; delete r.daxx; delete r.pizzino; delete r.botHist; delete r.botGap; delete r.botFees; delete r.botSizes;
     delete r.ranAt; delete r.seconds; delete r.exec; delete r.tilt; delete r.breadth; delete r.earn; delete r.catchup;
     same('stress-test', r);
