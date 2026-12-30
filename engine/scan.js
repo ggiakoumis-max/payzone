@@ -6,7 +6,7 @@
 //   klines(sym)   -> Binance-format daily candles [openTime, open, high, low, close, vol, closeTime, quoteVol], or null
 // History: v18 standalone runner; v19 (Dec 2026) shares engine/rules.js with the stress test and drops unused code paths.
 'use strict';
-const { RULES: P, VERSION, DAY, indicators, walk, tierOf } = require('./rules');
+const { RULES: P, VERSION, SAME_PICKS, DAY, indicators, walk, tierOf, coreShare, lightOf } = require('./rules');
 const { runAccount } = require('./account');
 const { earnNow } = require('./earn');
 const { DEFAULTS: BOT } = require('../autotrade/plan');
@@ -46,7 +46,7 @@ function run(d, btcMap, isBtc, noRS) {
   const ind = indicators(d, t => btcMap && btcMap.get(Math.floor(t / DAY)), isBtc || !!noRS);
   if (!isBtc && !btcMap && !noRS) ind.rsOk.fill(false);
   const { trades, open } = walk(d, ind, P, true);
-  const { sma, sma150, atr, rsOk, rsVs } = ind;
+  const { sma, sma150, atr, rsOk, rsVs } = ind, core = isBtc ? coreShare(C) : null;
   const S = P.trendN, i = N - 1, px = C[i];
 
   // system equity on this coin alone (backtest column), same order of operations as before v19
@@ -83,13 +83,13 @@ function run(d, btcMap, isBtc, noRS) {
     safety: open ? stopNow - P.safetyK * atr[i] : null, // Binance stop-loss: safety net below the close-based stop
     rs: rsOk[i], rsVs: rsVs[i], lastExit: lastExit ? day(d.t[lastExit.xi]) : null, lastExitRet: lastExit ? lastExit.exit / lastExit.entry - 1 : null,
     trigger: open ? null : nextHH,          // a close above this (and above the 200-day, beating Bitcoin) = buy
-    sma200: sma[i], sma150: sma150[i],
+    sma200: sma[i], sma150: sma150[i], core: core ? { sma50: core.sma50[i], vol: core.vol[i], share: core.share[i] } : null,
     atrPct: atr[i] / px,
     mom90: N > 90 ? px / C[i - 90] - 1 : null,
     atrNow: atr[i], barsIn: open ? i - open.ei : null, tl,
     trs: trs.filter(x => x.et >= LIVE0 - DAY * 400 && (x.xt == null || x.xt >= LIVE0)),
     qv30: d.v ? d.v.slice(-30).reduce((a, b) => a + b, 0) / Math.min(30, d.v.length) : null,
-    rec: (() => { const o = { t: [], o: [], l: [], v: [], c: [], s150: [], s200: [], m90: [], v200: [] }; for (let k = 0; k < N; k++) if (d.t[k] >= LIVE0) { o.t.push(d.t[k]); o.o.push(d.o ? d.o[k] : (k ? C[k - 1] : C[k])); o.l.push(d.l ? d.l[k] : null); o.v.push(d.v ? d.v[k] : null); o.c.push(C[k]); o.s150.push(sma150[k]); o.s200.push(sma[k]); o.m90.push(k >= 90 ? C[k] / C[k - 90] - 1 : null); o.v200.push(C[k] / sma[k] - 1); } return o; })(),
+    rec: (() => { const o = { t: [], o: [], l: [], v: [], c: [], s150: [], cs: [], s200: [], m90: [], v200: [] }; for (let k = 0; k < N; k++) if (d.t[k] >= LIVE0) { o.t.push(d.t[k]); o.o.push(d.o ? d.o[k] : (k ? C[k - 1] : C[k])); o.l.push(d.l ? d.l[k] : null); o.v.push(d.v ? d.v[k] : null); o.c.push(C[k]); o.s150.push(sma150[k]); if (core) o.cs.push(core.share[k]); o.s200.push(sma[k]); o.m90.push(k >= 90 ? C[k] / C[k - 90] - 1 : null); o.v200.push(C[k] / sma[k] - 1); } return o; })(),
     momT: C.map((x, k) => k >= 90 ? [d.t[k], x / C[k - 90] - 1] : null).filter(Boolean),
     bt: { from: day(d.t[S]), sys: eq, hold: px / C[S], dd: mdd, trades: closed.length, win: closed.length ? wins / closed.length : null }
   };
@@ -142,7 +142,7 @@ function liveRecord(rows, btcMap, extra = [], prevLive = null, minutes = new Map
     const T = []; if (withPicks) elig.forEach(r => (r[key] || []).forEach(tr => { if (tr.et >= LIVE0 && tr.risk <= P.maxRisk) T.push(Object.assign({ sym: r.sym, row: r }, tr)); }));
     const s = runAccount(days.length, {
       btcClose: di => btc.rec.c[di],
-      coreUp: di => btc.rec.c[di] > btc.rec.s150[di],
+      coreUp: di => btc.rec.cs[di],
       exitPrice: (p, di) => p.tr.xt === days[di] ? p.tr.xp : null,
       markPrice: (p, di) => pxOn(p.tr.row, days[di]),
       record: (p, di, v) => ({ sym: p.tr.sym, in: day(p.tr.et), out: day(days[di]), ret: rd(p.tr.xp / p.tr.ep * (1 - cost) * (1 - cost) - 1, 3), usd: Math.round(v - p.cost) }),
@@ -155,29 +155,30 @@ function liveRecord(rows, btcMap, extra = [], prevLive = null, minutes = new Map
           .sort((a, b) => b.sc - a.sc);
       },
     }, { start: o.start ?? 1000, cost, cashYield: o.noYield ? 0 : CASH_YIELD, risk: o.risk ?? risk, maxPicks: P.maxPicks, maxWeight: P.maxWeight });
-    return { eq: s.eq.map(v => Math.round(v * 100) / 100), closed: s.closed, inBtc: s.parked,
+    return { eq: s.eq.map(v => Math.round(v * 100) / 100), closed: s.closed, inBtc: s.parked > 0,
       open: s.pos.map(p => ({ sym: p.tr.sym, in: day(p.tr.et), entry: rd(p.tr.ep, 6), now: rd(p.last, 6), ret: rd(p.last / p.tr.ep - 1, 3), usd: Math.round(p.q * p.last - p.cost) })) };
   }
   // Bot dry run: the auto-trader's exact protocol on paper from 1 Oct (engine/botsim.js, shared with the stress test).
-  function bot(withPicks) {
+  function bot(withPicks, core = i => btc.rec.cs[i]) {
     const at = (r, k, t) => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec[k][i] : null; };
     const adapt = tr => tr.x || (tr.x = { sym: tr.sym, ep: tr.ep, risk: tr.risk, xp: tr.xp, exitAt: i => tr.xt === days[i],
       open: i => at(tr.row, 'o', days[i]), low: i => at(tr.row, 'l', days[i]), close: i => pxOn(tr.row, days[i]), safety: i => tr.sf[days[i]], safetyNow: tr.row.safety, candles: i => minutes.get(tr.sym + '|' + days[i]),
       turnover: i => { const v = i > 0 ? at(tr.row, 'v', days[i - 1]) : null; return v; } });
-    const r = botSim({ n: days.length, cfg: BOT, cost, cashYield: 0, label: i => day(days[i]),
+    const r = botSim({ n: days.length, cfg: BOT, cost, label: i => day(days[i]),
       btcOpen: i => btc.rec.o[i], btcClose: i => i >= 0 ? btc.rec.c[i] : null,
-      coreUp: i => btc.rec.c[i] > btc.rec.s150[i], picksOn: i => btc.rec.c[i] > btc.rec.s200[i] && (signals(i).length > 0 || breadthOn(days[i])),
-      earnShare: () => 0,
+      coreUp: core, picksOn: i => btc.rec.c[i] > btc.rec.s200[i] && (signals(i).length > 0 || breadthOn(days[i])),
       cands: i => withPicks ? signals(i).map(x => ({ x: adapt(x.tr), size: x.size, sc: x.sc })) : [] });
     r.fills = r.fills.slice(-30); r.need = r.need.map(x => [x.sym, days[x.day]]);
     return r;
   }
   const main = sim('trs', true), noRS = sim('trsNoRS', true), core = sim('trs', false);
   let dry = null; try { dry = bot(true); } catch (e) { dry = { error: String(e).slice(0, 120) }; }
+  // the same bot on the rules before v1.4 (all in Bitcoin above the 150-day average), so the two can be compared as time goes by
+  let botV13 = null; try { const b = bot(true, i => btc.rec.c[i] > btc.rec.s150[i]); botV13 = { eq: b.eq, need: b.need }; } catch { botV13 = null; }
   // the model at the bot's settings (1% risk, no interest on cash): what the dry run is compared with, so the gap shows only the bot's timing
   let botModel = null; try { botModel = sim('trs', true, { risk: BOT.risk, noYield: true, start: DRY_START }).eq; } catch { botModel = null; }
   return { start: day(LIVE0), rules: VERSION.replace('Pay Zone ', ''), days: days.map(day), eq: main.eq, btc: btc.rec.c.map(c => Math.round(1000 * c / btc.rec.c[0] * 100) / 100), core: core.eq, noRS: noRS.eq,
-    closed: main.closed, open: main.open, inBtc: main.inBtc, bot: dry, botModel, log };
+    closed: main.closed, open: main.open, inBtc: main.inBtc, bot: dry, botV13, botModel, log };
 }
 
 async function scan(TOP, opts) {
@@ -197,7 +198,7 @@ async function scan(TOP, opts) {
 
   // coins to keep watching although they are no longer in the top list: open positions (their stop must keep trailing and their
   // exit must still be signalled, whatever their rank) and coins with a signal in the live record
-  const prev = opts.prev && opts.prev.rules === VERSION ? opts.prev : null, inList = new Set(uni.map(c => c.symbol.toUpperCase())), extra = [];
+  const prev = opts.prev && SAME_PICKS.includes(opts.prev.rules) ? opts.prev : null, inList = new Set(uni.map(c => c.symbol.toUpperCase())), extra = [];
   const isOpen = r => r.status === 'in' || r.status === 'buy' || r.status === 'sell';
   const before = prev ? (prev.follow || prev.coins.filter(isOpen).map(c => ({ sym: c.sym, name: c.name, px: c.px, seen: c.asOf }))) : [];
   const want = new Map(before.map(f => [f.sym, f]));
@@ -265,27 +266,29 @@ async function scan(TOP, opts) {
       coin: { trades: r.tl.length, wins: r.tl.filter(x => x.ret > 0).length }, own: r.own, entryDate: r.entryDate,
       ...(P.tilt[tierOf(mp)] !== 1 ? { size: P.tilt[tierOf(mp)] } : {}) }); // size: risk multiplier by strength (left out when it is 1)
   });
-  // market: no new picks while Bitcoin is below its 200-day average; the core holds Bitcoin above its 150-day average
+  // market: no new picks while Bitcoin is below its 200-day average; the core follows the rule in engine/rules.js (coreShare)
   const btcRow = rows.find(r => r.sym === 'BTC');
   // breadth filter: share of the 50 most-traded coins (Bitcoin excluded) closing above their own 200-day average
   const top = rows.filter(r => r.sym !== 'BTC' && r.qv30 != null && r.vs200 != null).sort((a, b) => b.qv30 - a.qv30).slice(0, P.pickTop);
   const breadth = top.length >= 10 ? top.filter(r => r.vs200 > 0).length / top.length : null;
+  const K = btcRow && btcRow.core && btcRow.sma150 && btcRow.core.vol != null ? btcRow.core : null;
   const market = { breadth: breadth == null ? null : rd(breadth, 3), breadthMin: P.breadthMin, breadthOk: breadth == null ? null : breadth >= P.breadthMin, btcUp: btcRow ? btcRow.trend : null, btcVs200: btcRow ? rd(btcRow.vs200, 3) : null, btcPx: btcRow ? rd(btcRow.px, 6) : null, sma200: btcRow ? rd(btcRow.sma200, 6) : null,
-    coreUp: btcRow && btcRow.sma150 ? btcRow.px > btcRow.sma150 : null, sma150: btcRow ? rd(btcRow.sma150, 6) : null,
+    coreUp: K ? K.share > 0 : null, coreShare: K ? rd(K.share, 4) : null, light: K ? lightOf(btcRow.px, K.sma50, btcRow.sma150) : null, vol60: K ? rd(K.vol, 3) : null, // coreShare: how much of the money not in picks to hold in Bitcoin
+    sma50: K ? rd(K.sma50, 6) : null, sma150: btcRow ? rd(btcRow.sma150, 6) : null,
     earn: btcRow && btcRow._d && btcRow._d.c ? earnNow(btcRow._d.c) : null }; // how much waiting cash may sit in Binance Earn (engine/earn.js)
   const ranked = cands.sort((a, b) => b.score - a.score).slice(0, P.maxPicks);
   const paused = market.btcUp === false || market.breadthOk === false; // new picks need Bitcoin above its 200-day AND enough breadth
   const picks = paused ? [] : ranked;
   const watch = paused ? ranked.map(k => k.sym) : [];
 
-  let live; const minutes = new Map();
+  let live; const minutes = new Map(), needs = l => [...(l.bot.need || []), ...((l.botV13 || {}).need || [])];
   try {
     live = liveRecord(rows, btcMap, extra, prev && prev.live);
-    for (let k = 0; k < 5 && opts.candles && live && live.bot && (live.bot.need || []).length; k++) { // a coin fell far in one day: fetch that day and work out what the stop keeper would have done
-      for (const [s, t] of live.bot.need) minutes.set(s + '|' + t, await opts.candles(s, t).catch(() => null));
-      if (!live.bot.need.some(([s, t]) => minutes.get(s + '|' + t))) break; live = liveRecord(rows, btcMap, extra, prev && prev.live, minutes);
+    for (let k = 0; k < 5 && opts.candles && live && live.bot && needs(live).length; k++) { // a coin fell far in one day: fetch that day and work out what the stop keeper would have done
+      for (const [s, t] of needs(live)) minutes.set(s + '|' + t, await opts.candles(s, t).catch(() => null));
+      if (!needs(live).some(([s, t]) => minutes.get(s + '|' + t))) break; live = liveRecord(rows, btcMap, extra, prev && prev.live, minutes);
     }
-    if (live && live.bot) { if ((live.bot.need || []).length) live.bot.unsure = live.bot.need.length; delete live.bot.need; } // unsure: days counted as the worse case
+    if (live && live.bot) { if ((live.bot.need || []).length) live.bot.unsure = live.bot.need.length; delete live.bot.need; } if (live && live.botV13) live.botV13 = live.botV13.eq; // unsure: days counted as the worse case
   } catch (e) { live = { error: String(e).slice(0, 120) }; }
   const out = r => ({
     sym: r.sym, name: r.name, rank: r.rank, mcap: Math.round(r.mcap), px: rd(r.px, 6), chg7d: rd(r.chg7d, 3), src: r.src, days: r.days, asOf: r.asOf,

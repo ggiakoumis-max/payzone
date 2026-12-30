@@ -2,7 +2,7 @@
 // daily closes. The cash comes back out of Earn BEFORE the 150-day buy signal, because Earn can take up to 48 hours
 // to redeem and buying a day late cost about 30% in testing. A false alarm only costs a few days' interest.
 //
-//   up        Bitcoin above its 150-day average: the core holds Bitcoin, nothing in Earn
+//   up        Bitcoin above its 150-day average: nothing in Earn, so the cash is ready whenever the core buys
 //   flip      within 2% below the 150-day average: everything out of Earn, no new deposits
 //   turning   above its 50-day average, or within 5% of the 150-day: half out (45% of the cash stays in Earn)
 //   bear      more than 5% below and under its 50-day average: 90% in Earn, 10% kept ready
@@ -13,7 +13,7 @@
 const EARN = { slowN: 150, fastN: 50, share: 0.9, halfShare: 0.45, near: 0.05, flip: 0.02, deep: 0.08, deepDays: 5 };
 const SHARE = P => ({ up: 0, flip: 0, turning: P.halfShare, bear: P.share });
 const WHY = {
-  up: 'Bitcoin is above its 150-day average: the core holds Bitcoin',
+  up: 'Bitcoin is above its 150-day average: cash stays out of Earn, ready to buy',
   flip: 'Bitcoin is within 2% of its 150-day average: all cash out of Earn, ready to buy',
   turning: 'Bitcoin is turning up: half the cash out of Earn',
   bear: 'Bitcoin is well below its 150-day average: 90% of the cash in Earn, 10% ready'
