@@ -8,7 +8,7 @@ set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "Run this as root."; exit 1; }
 commit="${1:-}"
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "Usage: payzone-update <the full 40-character commit id> [fingerprint]"; exit 1; }
-files="autotrade/binance.js autotrade/bybit.js autotrade/plan.js autotrade/run.js autotrade/guard.js autotrade/check.js autotrade/checkonly.js autotrade/telegram.js autotrade/keeper.js autotrade/server/daily.sh autotrade/server/update.sh autotrade/server/keys.sh"
+files="autotrade/binance.js autotrade/plan.js autotrade/run.js autotrade/guard.js autotrade/check.js autotrade/checkonly.js autotrade/telegram.js autotrade/keeper.js autotrade/server/daily.sh autotrade/server/update.sh autotrade/server/keys.sh"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 for f in $files; do
   mkdir -p "$tmp/$(dirname "$f")"
@@ -27,6 +27,7 @@ fi
 [ -e /var/lib/payzone/.lock ] || install -m 600 -o payzone -g payzone /dev/null /var/lib/payzone/.lock   # it must belong to the bot, or the bot could never run
 exec 9<>/var/lib/payzone/.lock; flock -w 600 9 || { echo "The bot is busy. Try again in a few minutes."; exit 1; }   # never swap the code under a running bot
 for f in $files; do case "$f" in autotrade/*.js) install -m 644 -o root -g root "$tmp/$f" "/opt/payzone/$f";; esac; done
+rm -f /opt/payzone/autotrade/bybit.js   # retired
 install -m 755 -o root -g root "$tmp/autotrade/server/daily.sh" /opt/payzone/daily.sh
 install -m 755 -o root -g root "$tmp/autotrade/server/keys.sh" /usr/local/bin/payzone-keys
 # the schedule: the bot at 00:20, 00:40 ... 02:40 UTC (10:20 am to 12:40 pm Brisbane), and its stop keeper every 5 minutes, all day
