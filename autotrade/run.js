@@ -1,11 +1,10 @@
 // Pay Zone auto-trader: places the plan's orders on Binance (spot). Switched OFF: it does nothing unless AUTOTRADE is
-// 'testnet' or 'live'. It runs on your own server (autotrade/server/), never on GitHub: Binance and Bybit block GitHub's US
+// 'testnet' or 'live'. It runs on your own server (autotrade/server/), never on GitHub: Binance blocks GitHub's US
 // servers, and this way your exchange key is never stored on GitHub. The settings live in the server's env file:
 //   AUTOTRADE         off (default) · check (live Binance, reading only: checkonly.js) · testnet (Binance's practice exchange, fake
 //                     money) · live
-//   AT_EXCHANGE       binance (default) · bybit (its terms exclude Australia since Sept 2026)
 //   BINANCE_KEY       API key: Spot trading only. The bot REFUSES to trade with a key that can withdraw or transfer, and in
-//   BINANCE_SECRET    live mode with a key not locked to the server's IP. (BYBIT_KEY and BYBIT_SECRET when on Bybit)
+//   BINANCE_SECRET    live mode with a key not locked to the server's IP
 //   TG_TOKEN, TG_CHAT Telegram: reports, and your commands /stop, /resume, /status (only from your own chat)
 //   TG_OWNER          your own Telegram user id: only needed if TG_CHAT is a group (then only you can /resume)
 //   AT_SCOPE          core+picks (default: Bitcoin core and coin picks) · core (Bitcoin core only)
@@ -14,31 +13,26 @@
 //   AT_RISK           risk per pick (default 0.01) · AT_MAX_BUYS most new picks in one day (default 3)
 //   AT_MIN_TURNOVER   new picks need at least this much traded on Binance in 24 hours, in USDT (default 2,000,000)
 //   AT_MAX_DROP       circuit breaker: pause if the managed value fell more than this since the last run (default 0.3)
-//   AT_EARN           Bybit only. on (default): park waiting USDT in Bybit Earn by the recall rule (key needs Earn permission) · off
 //   AT_SCAN_FILE      today's scan (the server downloads it from GitHub) · AT_STATE where the bot keeps its state
 'use strict';
 const fs = require('fs'), path = require('path');
-const EXCHANGES = { binance: { name: 'Binance', client: require('./binance').client, key: 'BINANCE' }, bybit: { name: 'Bybit', client: require('./bybit').client, key: 'BYBIT' } };
+const { client } = require('./binance');
 const { plan, safetyStop, DEFAULTS } = require('./plan');
 const { telegram } = require('./telegram');
 const { keyCheck, tripCheck, coreCheck, commands } = require('./guard');
 const { accountCheck, dryRunCheck } = require('./check');
 const { checkOnly } = require('./checkonly');
 
-let onName = 'Binance'; // the exchange in use. The bot's texts say Binance; on Bybit they are put right here, on their way out, in one place
-const named = t => String(t).replace(/Binance/g, onName);
-const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a.map(named));
+const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const usd = v => '$' + (Math.round(v * 100) / 100).toLocaleString('en-US');
 const pair = s => s + 'USDT';
 
-const exchangeOf = env => (env.AT_EXCHANGE || 'binance').toLowerCase();
-const exchange = env => { const X = EXCHANGES[exchangeOf(env)]; if (!X) return null; onName = X.name; return Object.assign({ named }, X); };
+const connect = (env, mode, fetchFn) => client({ mode, key: env.BINANCE_KEY, secret: env.BINANCE_SECRET, fetchFn }); // signs with the real clock on every call
 function settings(env) {
   const cfg = { scope: env.AT_SCOPE || 'core+picks' };
   if (env.AT_CAP_USD) cfg.capUsd = +env.AT_CAP_USD;
   if (env.AT_MAX_ORDER_USD) cfg.maxOrderUsd = +env.AT_MAX_ORDER_USD;
   if (env.AT_RISK) cfg.risk = +env.AT_RISK;
-  if (/^off$/i.test(env.AT_EARN || '') || exchangeOf(env) === 'binance') cfg.earn = false; // Earn is only built for Bybit
   if (env.AT_MAX_BUYS) cfg.maxBuys = +env.AT_MAX_BUYS;
   if (env.AT_MAX_DROP) cfg.maxDrop = +env.AT_MAX_DROP;
   if (env.AT_MIN_TURNOVER) cfg.minTurnover = +env.AT_MIN_TURNOVER;
@@ -58,13 +52,7 @@ async function gather(bx, scan, cfg) {
       if (s !== 'BTC' && bal[s] > 0) stops[s] = await bx.openStops(pair(s));
     } catch { /* not tradable on Binance: left out of the plan */ }
   }
-  return { bal, px, inst, stops, turnover, earn: cfg.earn === false ? null : await earnInfo(bx) };
-}
-
-// USDT in Binance Flexible Savings. If the key has no Earn permission (or Earn is down) the bot trades without it.
-async function earnInfo(bx) {
-  try { const product = await bx.earnProduct('USDT'); return product ? { product, bal: await bx.earnBalance('USDT') } : { error: 'no USDT Flexible Savings product' }; }
-  catch (e) { return { error: e.message }; }
+  return { bal, px, inst, stops, turnover };
 }
 
 // Every order gets an id that is never used twice, so a later run can always finish what an earlier one couldn't. Double trades
@@ -72,37 +60,6 @@ async function earnInfo(bx) {
 let idSeq = 0;
 const newId = (day, what) => `pz${day}${Date.now().toString(36)}${(idSeq = (idSeq + 1) % 46656).toString(36).padStart(3, '0')}${what}`.slice(0, 36);
 const pause = ms => new Promise(r => setTimeout(r, ms));
-
-// Earn moves: a redeem goes in before the trades (it can take up to 48 hours), a deposit after them.
-async function moveEarn(bx, moves, product, day, st) {
-  const done = [];
-  for (const m of moves) {
-    const id = newId(day, 'e');
-    try {
-      if (m.type === 'redeem') st.redeems = [...(st.redeems || []), { id, usdt: m.usdt, at: Date.now() }]; // remembered first, in case the reply is lost
-      await bx.earnOrder(m.type === 'stake' ? 'Stake' : 'Redeem', 'USDT', m.usdt, product.productId, id);
-      done.push(m.type === 'stake' ? `💰 Moved ${usd(m.usdt)} into Binance Earn · ${m.why}` : `💵 Redeeming ${usd(m.usdt)} from Binance Earn (can take up to 48 hours) · ${m.why}`);
-    } catch (e) {
-      if (e.code != null && st.redeems) st.redeems = st.redeems.filter(x => x.id !== id); // Binance said no
-      done.push(`❌ Earn ${m.type} of ${usd(m.usdt)} failed (${e.message}). The next run tries again.`);
-    }
-  }
-  return done;
-}
-
-// USDT redeemed from Earn that hasn't arrived. It has left Earn and isn't in the wallet, so without this it looks like a loss
-// and could trip the circuit breaker just as the core is about to buy. sure = false: Binance couldn't say.
-async function inTransit(bx, st) {
-  let usdt = 0, sure = true; const still = [];
-  for (const r of st.redeems || []) {
-    if (Date.now() - r.at > 72 * 36e5) continue; // far past Binance's 48 hours: forget it
-    let s; try { s = await bx.earnStatus(r.id); } catch { s = undefined; }
-    if (/^pending$/i.test(s || '')) { usdt += r.usdt; still.push(r); }
-    else if (!s) { sure = false; still.push(r); }
-  }
-  st.redeems = still;
-  return { usdt, sure };
-}
 
 const FINAL = /^(Filled|Cancelled|PartiallyFilledCanceled|Rejected|Deactivated)$/;
 const UNSURE = new Set([10000, 10016, 170007]); // Binance's own timeouts and server errors: the order may still have gone through
@@ -172,9 +129,9 @@ async function setStop(bx, s, rule, qty, i, { px, cfg, day, wait = pause }) {
   let err = null, at = rule, off = false;
   for (let k = 0; k < 3; k++) { // the coins can stay locked for a moment after the old stop is cancelled
     try {
-      const now = await bx.ticker(pair(s)).catch(() => null) || px, avg = bx.avgPrice ? await bx.avgPrice(pair(s)).catch(() => 0) : 0; // Binance measures its limit from its 5-minute average, right now
+      const now = await bx.ticker(pair(s)).catch(() => null) || px, avg = await bx.avgPrice(pair(s)).catch(() => 0); // Binance measures its limit from its 5-minute average, right now
       at = safetyStop(rule, Math.max(now, avg || 0), cfg, i.stopLow).at; if (i.tick > 0) at = +(Math.floor(at / i.tick + 1e-9) * i.tick).toFixed(10);
-      if (bx.testStop) await bx.testStop(pair(s), qty, at); // would Binance take it? Asked before the old one is cancelled, so a refusal never leaves the coin bare
+      await bx.testStop(pair(s), qty, at); // would Binance take it? Asked before the old one is cancelled, so a refusal never leaves the coin bare
       await bx.cancelStops(pair(s)).catch(() => {}); off = true; await bx.stopLoss(pair(s), qty, at, newId(day, 's' + s)); return { at, err: null, off };
     } catch (e) { err = e; await wait(700); }
   }
@@ -205,8 +162,7 @@ async function recheck(bx, x, wait) {
     try {
       const bal = await bx.balances(), stops = {};
       for (const s of Object.keys(bal)) if (s !== 'USDT' && s !== 'BTC' && bal[s] * (x.px[s] || 0) >= 12) stops[s] = await bx.openStops(pair(s));
-      let other = x.moved(); if (x.earnOn) other += await bx.earnBalance('USDT');
-      r = accountCheck(Object.assign({}, x, { after: { bal, stops }, open: await bx.openOrders(), other }));
+      r = accountCheck(Object.assign({}, x, { after: { bal, stops }, open: await bx.openOrders() }));
     } catch (e) { r = { red: [`the account couldn't be read again after trading (${e.message}), so today's result isn't confirmed. Check Binance`], minor: [] }; }
     if (!r.red.length) break;
   }
@@ -234,8 +190,7 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
   stateFile = env.AT_STATE || path.join(__dirname, 'state.json') } = {}) {
   const mode = (env.AUTOTRADE || 'off').toLowerCase();
   if (!['testnet', 'live', 'check'].includes(mode)) { log('Auto-trade is off.'); return { done: false, reason: 'off' }; }
-  const X = exchange(env); if (!X) { log(`AT_EXCHANGE must be binance or bybit, not "${env.AT_EXCHANGE}".`); process.exitCode = 1; return { done: false, reason: 'unknown exchange' }; }
-  const tg = telegram(env), raw = send || tg.send; send = t => raw(named(t)); updates = updates || tg.updates;
+  const tg = telegram(env); send = send || tg.send; updates = updates || tg.updates;
   const tag = mode === 'live' ? '🤖 AUTO-TRADE (LIVE)' : mode === 'check' ? '🔎 CHECK ONLY (no trading)' : '🧪 AUTO-TRADE (TESTNET, fake money)';
   const day = new Date(now).toISOString().slice(0, 10).replace(/-/g, '');
   const st = readState(stateFile); st.notified = st.notified && st.notified.day === day ? st.notified : { day, said: [] };
@@ -254,8 +209,7 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
 
   let scan;
   try { scan = JSON.parse(fs.readFileSync(scanFile, 'utf8')); } catch { return halt("couldn't read today's scan"); }
-  const cfg = settings(env);
-  const bx = X.client({ mode, key: env[X.key + '_KEY'], secret: env[X.key + '_SECRET'], fetchFn }); // signs with the real clock on every call
+  const cfg = settings(env), bx = connect(env, mode, fetchFn);
   if (mode === 'check') { // one report a day, or one each time you ask with `payzone-check`
     if (!env.AT_CHECK_NOW && st.checkedOn === day) { log('Check-only run: already done today.'); save(); return { done: true, reason: 'already checked today' }; }
     if (!env.AT_CHECK_NOW && !(Date.parse(scan.ranAt) >= Date.UTC(+day.slice(0, 4), day.slice(4, 6) - 1, +day.slice(6), 0, 5))) return halt("today's scan hasn't run yet"); // the next run this morning looks again
@@ -266,57 +220,50 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
   }
   try {
     // 2. the key itself: refuse a key that could withdraw, transfer or trade anything but spot (autotrade/guard.js)
-    const bad = keyCheck(await bx.apiKeyInfo(), { mode, earn: cfg.earn !== false });
+    const bad = keyCheck(await bx.apiKeyInfo(), mode);
     if (bad) return halt(bad);
     // 3. the core's direction, recomputed from Binance's own prices: a faked scan can't flip Bitcoin in or out (live only:
     // testnet prices often wander far from the real market)
-    if (mode === 'live') { const off = coreCheck(await bx.dailyCloses('BTCUSDT'), scan.market && scan.market.coreUp); if (off) return halt(off); }
+    if (mode === 'live') { const off = coreCheck(await bx.dailyCloses('BTCUSDT'), scan.market); if (off) return halt(off); }
     st.buys = st.buys && st.buys.day === day ? st.buys : { day, n: 0 };
     cfg.maxBuys = Math.max(0, (cfg.maxBuys ?? DEFAULTS.maxBuys) - st.buys.n); // the limit is per day, across all of the morning's runs
-    const { bal, px, inst, stops, turnover, earn } = await gather(bx, scan, cfg);
-    const earnOk = earn && !earn.error ? earn : null;
-    const moving = await inTransit(bx, st);
+    const { bal, px, inst, stops, turnover } = await gather(bx, scan, cfg);
     // the picks this bot bought and still holds, so one the scan loses sight of is never mistaken for someone else's coin
     st.picks = (st.picks || []).filter(s => (bal[s] || 0) * (px[s] ?? Infinity) >= 1);
-    const p = plan({ scan, bal, px, inst, stops, turnover, earn: earnOk, transit: moving.usdt, own: st.picks, cfg, now });
+    const p = plan({ scan, bal, px, inst, stops, turnover, own: st.picks, cfg, now });
     if (!p.ok) return halt(p.reason);
     // 4. circuit breaker: a sudden fall in the account's value pauses the bot until you check and send /resume
     // (the whole account, not just the capped amount the bot manages, so a loss above the cap can't hide; and coins the
     // scan doesn't cover still count, so one dropping out of the top 100 isn't mistaken for a loss)
-    const known = moving.sure && !(earn && earn.error && cfg.earn !== false && st.hadEarn); // with money in Earn that Binance can't report right now, the value isn't known
-    const trip = known ? tripCheck(st, p.account, cfg.maxDrop ?? DEFAULTS.maxDrop) : null;
+    const trip = tripCheck(st, p.account, cfg.maxDrop ?? DEFAULTS.maxDrop);
     if (trip) { st.paused = 'circuit breaker'; return halt(trip); }
-    if (known) { st.lastValue = p.account; st.hadEarn = !!(earnOk && earnOk.bal > 0); }
-    log(`Plan: ${p.orders.length} order(s), ${p.stops.length} stop-loss change(s), ${p.earn.length} Earn move(s).`);
-    const redeem = await moveEarn(bx, p.earn.filter(m => m.type === 'redeem'), earnOk && earnOk.product, day, st); save();
+    st.lastValue = p.account;
+    log(`Plan: ${p.orders.length} order(s), ${p.stops.length} stop-loss change(s).`);
+    save();
     const heldBefore = st.picks.slice(), ex = await execute(bx, p.orders, px, day, { stops, wait });
     st.buys.n += ex.bought.length; st.picks = [...new Set([...st.picks, ...ex.bought])]; save(); // saved at once, so a crash later in the run can't lose the day's count
     // stop-losses always go on, even after a failed order: coins just bought must never be left without one
-    const done = [...redeem, ...ex.done, ...await placeStops(bx, [...p.stops, ...ex.restore], inst, day, px, wait, cfg)];
+    const done = [...ex.done, ...await placeStops(bx, [...p.stops, ...ex.restore], inst, day, px, wait, cfg)];
     { const after = await bx.balances().catch(() => bal); st.guard = {}; ex.restore.forEach(w => { st.guard[w.symbol] = { rule: w.trigger, low: (inst[w.symbol] || {}).stopLow || 0 }; }); Object.assign(st.guard, p.guard); // what the stop keeper looks after until tomorrow
       Object.keys(st.guard).forEach(s => { if ((after[s] || 0) * (px[s] || 0) >= 1) st.guard[s].qty = after[s]; else delete st.guard[s]; }); save(); }
     if (Object.keys(st.guard).length && st.keep && Date.now() - st.keep.at > 45 * 60000) p.notes.push("🔴 CHECK: the 5-minute stop keeper hasn't run since " + new Date(st.keep.at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC. Stop-losses stay on Binance but are not being moved. Ask Claude to look.');
-    if (!ex.failed.length) done.push(...await moveEarn(bx, p.earn.filter(m => m.type === 'stake'), earnOk && earnOk.product, day, st));
     // 5. look again: does the account now match the scan? (check.js)
     const date = new Date(now).toISOString().slice(0, 10); st.trades = Object.fromEntries(Object.entries(Object.assign({ [date]: [] }, st.trades)).sort().slice(-5));
     st.trades[date] = [...new Set([...st.trades[date], ...ex.traded])];
-    const chk = await recheck(bx, { scan, px, inst, own: st.picks, value: p.value, cfg: Object.assign({}, DEFAULTS, cfg), buys: st.buys.n, maxBuys: settings(env).maxBuys ?? DEFAULTS.maxBuys, earnOn: !!earnOk,
-      before: { bal, stops, other: moving.usdt + (earnOk ? earnOk.bal : 0) }, moved: () => (st.redeems || []).reduce((a, r) => a + r.usdt, 0) }, wait);
+    const chk = await recheck(bx, { scan, px, inst, own: st.picks, value: p.value, cfg: Object.assign({}, DEFAULTS, cfg), buys: st.buys.n, maxBuys: settings(env).maxBuys ?? DEFAULTS.maxBuys, before: { bal, stops } }, wait);
     chk.minor.push(...dryRunCheck(scan, Object.fromEntries(Object.entries(st.trades).filter(([d]) => d < date)), heldBefore));
     st.check = { day: date, red: chk.red, minor: chk.minor }; log(`Check after trading: ${chk.red.length ? chk.red.length + ' problem(s), details in Telegram' : 'the account matches the plan'}.`);
     const alarms = chk.red.filter(x => !(ex.failed.length && /should/.test(x) && !/stop-loss/.test(x))).map(x => `🔴 CHECK: ${x}`).filter(x => !st.notified.said.includes(x)); st.notified.said.push(...alarms); done.push(...alarms); // a failed order already has its own line
     const fresh = p.notes.filter(n => !st.notified.said.includes(n)); st.notified.said.push(...fresh); done.push(...fresh); // each notice once a day, not every run
     if (ex.failed.length) { await send(`${tag}\n${[...done, ...ex.failed.map(f => `❌ Order failed: ${f.text}`)].join('\n')}\nThe bot tries again on its next run this morning. If this is the last message today, check Binance.`).catch(() => {}); save();
       log('Auto-trade: an order failed (details in Telegram).'); process.exitCode = 1; return { done: false, reason: 'an order failed', plan: p }; }
-    if (earn && earn.error && cfg.earn !== false && !scan.market.coreUp) done.push(`⚠️ Binance Earn not used today (${earn.error}). Check the key has Earn permission, or set AT_EARN to off.`);
-    const inEarn = earnOk ? `${moving.usdt ? ` · ${usd(moving.usdt)} on its way back from Earn` : ''} · in Earn ≈ ${usd(earnOk.bal)}` : '';
-    if (done.length) await send(`${tag}\n${done.join('\n')}\nManaged value ≈ ${usd(p.value)} · core ${p.coreUp ? 'in Bitcoin' : 'in USDT'}${inEarn}\nSend /stop to pause the bot.`).catch(() => {});
+    if (done.length) await send(`${tag}\n${done.join('\n')}\nManaged value ≈ ${usd(p.value)} · core ${p.coreUp ? `${Math.round(p.coreShare * 100)}% in Bitcoin` : 'in USDT'}\nSend /stop to pause the bot.`).catch(() => {});
     save();
     log(done.length ? `Auto-trade done: ${done.length} action(s).` : 'Auto-trade: already in line with the model.');
     return { done: true, actions: done.length, plan: p };
   } catch (e) { return halt(`Binance error: ${e.message}`, true); }
 }
 
-module.exports = { main, settings, exchange, readState, writeState, readCommands, setStop, trade, log };
+module.exports = { main, settings, connect, readState, writeState, readCommands, setStop, trade, log };
 if (require.main === module) main().catch(async e => { console.error(e); process.exitCode = 1; // a crash must never be silent
   await telegram(process.env).send(`🤖 PAY ZONE BOT CRASHED\n${String(e && e.message || e).slice(0, 200)}\nStop-losses already on Binance stay in place. It tries again on its next run. If this message keeps coming, check Binance and ask Claude to look.`).catch(() => {}); });

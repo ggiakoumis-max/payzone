@@ -1,5 +1,4 @@
-// Binance REST client for the Pay Zone auto-trader (spot only). The same functions as bybit.js, so the rest of the bot doesn't
-// need to know which exchange it is on. Signs private calls with HMAC-SHA256.
+// Binance REST client for the Pay Zone auto-trader (spot only). Signs private calls with HMAC-SHA256.
 // Docs: https://github.com/binance/binance-spot-api-docs  (signature: the whole query string)
 'use strict';
 const crypto = require('crypto');
@@ -37,12 +36,12 @@ function client({ mode, key, secret, fetchFn = fetch, recvWindow = 10000, now = 
   const send = (symbol, side, type, linkId, more, path = '/api/v3/order') => call('POST', path, Object.assign({ symbol, side, type, newClientOrderId: linkId, newOrderRespType: 'ACK' }, more));
   const STATUS = { FILLED: 'Filled', CANCELED: 'Cancelled', REJECTED: 'Rejected', EXPIRED: 'Cancelled', EXPIRED_IN_MATCH: 'Cancelled' };
   return {
-    mode, sign, name: 'Binance',
+    mode, sign,
     time: async () => (await call('GET', '/api/v3/time', {}, false)).serverTime,
     // completed daily closes, oldest first
     dailyCloses: async (symbol, limit = 200) => (await call('GET', '/api/v3/klines', { symbol, interval: '1d', limit }, false)).filter(k => +k[6] < Date.now()).map(k => +k[4]),
     // the key's own permissions and IP lock, checked by autotrade/guard.js before every run (the practice exchange has no such page)
-    apiKeyInfo: async () => Object.assign({ exchange: 'binance' }, mode === 'testnet' ? { testnet: true } : await call('GET', '/sapi/v1/account/apiRestrictions')),
+    apiKeyInfo: async () => mode === 'testnet' ? { testnet: true } : call('GET', '/sapi/v1/account/apiRestrictions'),
     ticker: async symbol => { const t = await missing(call('GET', '/api/v3/ticker/price', { symbol }, false)); return t ? +t.price : null; },
     avgPrice: async symbol => { const t = await missing(call('GET', '/api/v3/avgPrice', { symbol }, false)); return t ? +t.price : null; }, // the average Binance measures its stop-loss limit from
     turnover: async symbol => { const t = await missing(call('GET', '/api/v3/ticker/24hr', { symbol }, false)); return t ? +t.quoteVolume || 0 : 0; },

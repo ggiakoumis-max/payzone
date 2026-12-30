@@ -5,7 +5,7 @@
 //   It only ever: lowers a stop · puts back one that is missing · sells a coin that is already below the rule's price and has no stop.
 //   It never buys, never raises a stop (the morning run does), and never touches Bitcoin or a coin the bot doesn't hold.
 'use strict';
-const { settings, exchange, readState, writeState, readCommands, setStop, trade, log } = require('./run');
+const { settings, connect, readState, writeState, readCommands, setStop, trade, log } = require('./run');
 const { safetyStop, DEFAULTS } = require('./plan');
 const { telegram } = require('./telegram');
 const { keyCheck } = require('./guard');
@@ -13,8 +13,7 @@ const pair = s => s + 'USDT', pause = ms => new Promise(r => setTimeout(r, ms));
 
 async function keeper({ env = process.env, fetchFn = fetch, send, updates, now = Date.now(), wait = pause, stateFile = env.AT_STATE || require('path').join(__dirname, 'state.json') } = {}) {
   const mode = (env.AUTOTRADE || 'off').toLowerCase(); if (!['testnet', 'live', 'check'].includes(mode)) return { done: false, reason: 'off' };
-  const X = exchange(env); if (!X) return { done: false, reason: 'unknown exchange' };
-  const tg = telegram(env), raw = send || tg.send; send = t => raw(X.named(t)); updates = updates || tg.updates;
+  const tg = telegram(env); send = send || tg.send; updates = updates || tg.updates;
   const day = new Date(now).toISOString().slice(0, 10).replace(/-/g, ''), tag = mode === 'live' ? '🤖 AUTO-TRADE (LIVE)' : '🧪 AUTO-TRADE (TESTNET, fake money)';
   const st = readState(stateFile), k = st.keep = Object.assign({ fails: 0 }, st.keep, { at: now }); // at: proof for the morning run that this is still running
   st.notified = st.notified && st.notified.day === day ? st.notified : { day, said: [] };
@@ -22,7 +21,7 @@ async function keeper({ env = process.env, fetchFn = fetch, send, updates, now =
   if (mode === 'check') return end({ done: true, reason: 'check-only: nothing to keep' });
   await readCommands({ st, env, send, updates, tag }); if (st.paused) return end({ done: false, reason: 'paused' });
   const guard = st.guard || {}, coins = Object.keys(guard); if (!coins.length) return end({ done: true, moved: 0 });
-  const cfg = Object.assign({}, DEFAULTS, settings(env)), bx = X.client({ mode, key: env[X.key + '_KEY'], secret: env[X.key + '_SECRET'], fetchFn }), bare = [], faults = []; let moved = 0, badKey = null;
+  const cfg = Object.assign({}, DEFAULTS, settings(env)), bx = connect(env, mode, fetchFn), bare = [], faults = []; let moved = 0, badKey = null;
   try {
     const stops = {}; for (const s of coins) stops[s] = await bx.openStops(pair(s));
     const bal = await bx.balances(); // read after the stops: a stop that sells in between shows as "no coins", never as "no stop"
@@ -30,9 +29,9 @@ async function keeper({ env = process.env, fetchFn = fetch, send, updates, now =
       const g = guard[s], sold = q => q < g.qty * 0.02, gone = () => { delete guard[s]; out.push(`🛡️ ${s} is no longer in the account: its safety stop-loss sold it (or you did).`); }, held = bal[s] || 0;
       if (g.qty > 0 && sold(held)) { gone(); continue; }
       const read = async () => bx.ticker(pair(s)), px = await read(); if (!(px > 0)) throw new Error(`no price for ${s}`);
-      const cover = stops[s].reduce((a, x) => a + (+x.qty || 0), 0) >= held * 0.98, top = Math.max(0, ...stops[s].map(x => +x.triggerPrice)), ref = Math.max(px, bx.avgPrice && await bx.avgPrice(pair(s)) || 0);
+      const cover = stops[s].reduce((a, x) => a + (+x.qty || 0), 0) >= held * 0.98, top = Math.max(0, ...stops[s].map(x => +x.triggerPrice)), ref = Math.max(px, await bx.avgPrice(pair(s)) || 0);
       if (cover && top <= safetyStop(g.rule, ref, cfg, g.low).at * (1 + cfg.stopKeep)) continue; // in place, and low enough
-      if (badKey == null) badKey = keyCheck(await bx.apiKeyInfo(), { mode, earn: cfg.earn !== false }) || ''; if (badKey) { once(`🔴 CHECK: the stop-losses can't be moved: ${badKey}`); throw new Error('the key was refused'); }
+      if (badKey == null) badKey = keyCheck(await bx.apiKeyInfo(), mode) || ''; if (badKey) { once(`🔴 CHECK: the stop-losses can't be moved: ${badKey}`); throw new Error('the key was refused'); }
       const inst = await bx.instrument(pair(s)), step = inst.basePrecision > 0 ? inst.basePrecision : 1e-8, qty = +(Math.floor(held / step + 1e-9) * step).toFixed(10), least = Math.max(inst.minQty || 0, (inst.minAmt || 0) / px);
       if (!(qty > 0) || qty < least) continue; // too little left for Binance to take an order
       const r = px <= g.rule && !stops[s].length ? { err: new Error('the price is already below the stop'), off: true } : await setStop(bx, s, g.rule, qty, inst, { px, cfg, day, wait });

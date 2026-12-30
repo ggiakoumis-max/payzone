@@ -23,8 +23,7 @@ const DEFAULTS = {
   stopFar: 0.19,        // furthest a safety stop may sit below today's price: Binance refuses one more than 20% below. A rule that asks for further gets this
   stopFarMove: 0.03,    // a stop held at that limit follows the price, so it is moved only when it is this far off (not on every run)
   stopKeep: 0.02,       // during the day keeper.js lowers a stop that is this far above where it could be
-  earn: true,           // park waiting USDT in Binance Earn (Flexible Savings) by the Earn recall rule in engine/earn.js
-  rules: 'Pay Zone v1.3' // the model version this auto-trader was built and tested for
+  rules: 'Pay Zone v1.4' // the model version this auto-trader was built and tested for
 };
 
 const isHeld = c => c && (c.status === 'in' || c.status === 'buy');
@@ -39,7 +38,7 @@ function safetyCheck(scan, px, cfg, now) {
   if (!Array.isArray(scan.coins) || scan.coins.length < cfg.minCoins) return `the scan looks broken (only ${(scan.coins || []).length} coins)`;
   if (!Array.isArray(scan.picks) || scan.picks.length > cfg.maxPicks) return 'the scan looks broken (too many picks)';
   const M = scan.market;
-  if (typeof M.coreUp !== 'boolean' || !(M.btcPx > 0)) return 'Bitcoin data is missing from the scan';
+  if (typeof M.coreUp !== 'boolean' || !(M.coreShare >= 0 && M.coreShare <= 1) || M.coreUp !== M.coreShare > 0 || !(M.btcPx > 0)) return 'Bitcoin data is missing from the scan';
   if (!(px.BTC > 0) || Math.abs(px.BTC / M.btcPx - 1) > cfg.priceTol) return `Binance's Bitcoin price (${px.BTC}) is more than ${cfg.priceTol * 100}% from the scan's (${M.btcPx})`;
   return null;
 }
@@ -88,31 +87,16 @@ function safetyStop(rule, price, cfg, low) {
   return at > rule ? { at, limit: true } : { at: rule, limit: false };
 }
 
-// 3. Bitcoin core: Bitcoin while it is above its 150-day average, USDT below. Returns a sell or buy, or null.
-function planCore(coreUp, btcNow, target, V, cfg, px, bal) {
-  const want = coreUp ? target : 0, diff = want - btcNow, drift = Math.max(cfg.minUsd, cfg.driftPct * V);
-  if (!coreUp) return btcNow >= cfg.minUsd ? { type: 'sell', symbol: 'BTC', qty: bal.BTC, why: 'Bitcoin closed below its 150-day average: core to USDT' } : null; // out means all of it: the 5% band never leaves Bitcoin behind
-  if (diff < -drift) return { type: 'sell', symbol: 'BTC', qty: Math.min(bal.BTC || 0, -diff / px.BTC), why: 'free cash for picks' };
-  if (diff > drift) return { type: 'buy', symbol: 'BTC', usdt: diff, why: 'Bitcoin is above its 150-day average: core into Bitcoin' };
+// 3. Bitcoin core: share (0 to 1, from the scan) of the money not in picks is held in Bitcoin, the rest in USDT. Returns a sell or buy, or null.
+function planCore(share, btcNow, target, V, cfg, px, bal) {
+  const want = target * share, diff = want - btcNow, drift = Math.max(cfg.minUsd, cfg.driftPct * V);
+  if (!(share > 0)) return btcNow >= cfg.minUsd ? { type: 'sell', symbol: 'BTC', qty: bal.BTC, why: 'Bitcoin is no longer above both its 50-day and 150-day averages: core to USDT' } : null; // out means all of it: the 5% band never leaves Bitcoin behind
+  if (diff < -drift) return { type: 'sell', symbol: 'BTC', qty: Math.min(bal.BTC || 0, -diff / px.BTC), why: 'less Bitcoin: its price is swinging more, or picks need the cash' };
+  if (diff > drift) return { type: 'buy', symbol: 'BTC', usdt: diff, why: `Bitcoin is in an uptrend: core ${Math.round(share * 100)}% in Bitcoin` };
   return null;
 }
 
-// 4. Earn: move waiting USDT into or out of Binance Flexible Savings so the share in Earn matches the recall rule.
-// usdtLeft: free USDT after today's trades · short: buys that couldn't be paid for today (redeemed for the next run).
-// A missing stage counts as "all out": the safe side is cash ready to buy.
-function planEarn(stage, earn, usdtLeft, short, V, cfg) {
-  if (!cfg.earn || !earn || !earn.product) return [];
-  const E = earn.bal || 0, share = stage && stage.share > 0 ? stage.share : 0, why = stage ? stage.why : 'no Earn reading in the scan: cash kept ready';
-  let target = share * (usdtLeft + E);
-  if (short > 0) target = Math.min(target, Math.max(0, E - short));
-  const diff = target - E, drift = Math.max(cfg.minUsd, cfg.driftPct * V), f = 10 ** earn.product.precision;
-  const down = v => Math.floor(v * f + 1e-6) / f;
-  if (diff > drift) { const u = down(Math.min(diff, usdtLeft, earn.product.max - E)); return u >= Math.max(cfg.minUsd, earn.product.min) ? [{ type: 'stake', usdt: u, why }] : []; }
-  if (diff < -drift) { const u = down(Math.min(-diff, E)); return u >= cfg.minUsd ? [{ type: 'redeem', usdt: u, why: short > 0 ? 'cash needed for today\'s buys' : why }] : []; }
-  return [];
-}
-
-// 5. Exchange limits: round quantities down to the coin's step, drop dust, and set the size of each single order (`slice`).
+// 4. Exchange limits: round quantities down to the coin's step, drop dust, and set the size of each single order (`slice`).
 // The whole trade always goes through: run.js sends it as as many orders as it takes. An earlier version cut the trade to one
 // order a day instead, so a large account needed weeks to get out of Bitcoin.
 function applyLimits(o, inst, px, cfg) {
@@ -130,11 +114,9 @@ function applyLimits(o, inst, px, cfg) {
 }
 
 // scan: site/data/scan.json · bal: { USDT, BTC, ... } · px: live Binance prices by coin · inst: Binance lot rules by coin
-// stops: resting stop-losses by coin [{ triggerPrice }] · earn: { bal, product } of USDT Flexible Savings (optional)
-// cfg: overrides of DEFAULTS · now: time in ms
+// stops: resting stop-losses by coin [{ triggerPrice }] · cfg: overrides of DEFAULTS · now: time in ms
 // turnover: Binance's 24-hour traded value by coin, for the new-pick check (optional; without it the check is skipped)
-// transit: USDT redeemed from Earn that hasn't arrived yet: still your money, but it can't be spent today
-function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, earn = null, transit = 0, own = [], cfg: overrides = {}, now = Date.now() }) {
+function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, own = [], cfg: overrides = {}, now = Date.now() }) {
   const cfg = Object.assign({}, DEFAULTS, overrides);
   const refuse = reason => ({ ok: false, reason, orders: [], stops: [] });
   const bad = safetyCheck(scan, px, cfg, now); if (bad) return refuse(bad);
@@ -146,17 +128,17 @@ function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, earn = nu
   const pickCoins = picksOn ? others.filter(s => (coins.has(s) || mine.has(s)) && px[s] > 0) : [];
   const notes = picksOn ? others.filter(s => !coins.has(s) && !mine.has(s)).map(s => `ℹ️ ${s} is in the account but not in today's scan: left alone (not sold, not counted)`) : [];
   if (picksOn) others.filter(s => !coins.has(s) && mine.has(s)).forEach(s => notes.push(`🔴 CHECK ${s}: the bot holds it, but today's scan has no data for it. Its stop-loss on Binance ${(stops[s] || []).length ? `stays at $${stops[s][0].triggerPrice} and isn't trailing` : 'is MISSING'}, and an exit can't be signalled. If this message comes again tomorrow, look after it by hand.`));
-  const total = (bal.USDT || 0) + transit + (earn && earn.bal || 0) + value('BTC') + pickCoins.reduce((a, s) => a + value(s), 0);
+  const total = (bal.USDT || 0) + value('BTC') + pickCoins.reduce((a, s) => a + value(s), 0);
   const V = Math.min(total, cfg.capUsd);
   // everything in the account that has a price, managed or not: what the circuit breaker watches
-  const account = (bal.USDT || 0) + transit + (earn && earn.bal || 0) + Object.keys(bal).filter(s => s !== 'USDT' && px[s] > 0).reduce((a, s) => a + value(s), 0);
+  const account = (bal.USDT || 0) + Object.keys(bal).filter(s => s !== 'USDT' && px[s] > 0).reduce((a, s) => a + value(s), 0);
   if (!(V >= cfg.minUsd)) return refuse('nothing to trade: the account is empty');
 
   const P = picksOn ? planPicks(scan, bal, px, value, V, cfg, coins, turnover, mine, inst) : { sells: [], buys: [], stops: [], used: 0 };
-  let core = planCore(scan.market.coreUp, value('BTC'), Math.max(0, V - P.used), V, cfg, px, bal);
+  let core = planCore(scan.market.coreShare, value('BTC'), Math.max(0, V - P.used), V, cfg, px, bal);
   // the 5% band is for rebalancing only: when today's picks need more USDT than is free (cash plus today's sales), sell just
   // enough Bitcoin to pay for them (0.5% extra for fees and price moves). Without this, a pick smaller than 5% of the account
-  // was never bought while the core held Bitcoin. Earn is not counted: Binance can take time to redeem it.
+  // was never bought while the core held Bitcoin.
   const pickNeed = P.buys.reduce((a, o) => a + o.usdt, 0);
   const have = (bal.USDT || 0) + P.sells.reduce((a, o) => a + o.qty * (px[o.symbol] || 0), 0) + (core && core.type === 'sell' ? core.qty * px.BTC : 0);
   if (pickNeed > have && (bal.BTC || 0) > 0 && px.BTC > 0 && !(core && core.type === 'buy')) {
@@ -167,9 +149,8 @@ function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, earn = nu
   // sells first, then buys paid from USDT plus the sale proceeds
   const sells = [...(core && core.type === 'sell' ? [core] : []), ...P.sells];
   let usdt = Math.min((bal.USDT || 0) + sells.reduce((a, o) => a + o.qty * (px[o.symbol] || 0), 0), V);
-  const wanted = [...P.buys, ...(core && core.type === 'buy' ? [core] : [])], need = wanted.reduce((a, o) => a + o.usdt, 0);
+  const wanted = [...P.buys, ...(core && core.type === 'buy' ? [core] : [])];
   const buys = wanted.map(o => { const u = Math.min(o.usdt, usdt); usdt -= u; return Object.assign(o, { usdt: u }); });
-  const earnMoves = planEarn(scan.market.earn, earn, usdt, Math.max(0, need - buys.reduce((a, o) => a + o.usdt, 0) - transit), V, cfg);
 
   const orders = [...sells, ...buys].map(o => applyLimits(o, inst, px, cfg)).filter(Boolean);
   // stop prices rounded DOWN to the coin's price step (Binance refuses others); a resting stop close enough is left alone
@@ -179,9 +160,8 @@ function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, earn = nu
     .filter(w => { const at = (stops[w.symbol] || []).filter(h => Math.abs(+h.triggerPrice / w.trigger - 1) <= (w.limit ? cfg.stopFarMove : cfg.stopMove));
       const covered = at.reduce((a, h) => a + (+h.qty || 0), 0); // and it must cover the coins held, not just be at the right price
       return w.trigger > 0 && !(at.length && (!at.some(h => h.qty != null) || covered >= (bal[w.symbol] || 0) * 0.98)); });
-  const n = orders.length + earnMoves.length;
-  return { ok: true, reason: n ? `${orders.length} order${orders.length === 1 ? '' : 's'}${earnMoves.length ? ', 1 Earn move' : ''}` : 'already in line with the model',
-    orders, stops: stopChanges, guard, earn: earnMoves, notes, earnStage: scan.market.earn ? scan.market.earn.stage : null, value: V, account, coreUp: scan.market.coreUp };
+  return { ok: true, reason: orders.length ? `${orders.length} order${orders.length === 1 ? '' : 's'}` : 'already in line with the model',
+    orders, stops: stopChanges, guard, notes, value: V, account, coreUp: scan.market.coreUp, coreShare: scan.market.coreShare };
 }
 
 module.exports = { plan, safetyStop, DEFAULTS };

@@ -1,4 +1,4 @@
-// Pay Zone auto-trader: the check-only run. Real key, real Binance, no orders: in this mode the exchange client (binance.js or bybit.js) refuses
+// Pay Zone auto-trader: the check-only run. Real key, real Binance, no orders: in this mode the exchange client (binance.js) refuses
 // every request that isn't a plain read, so nothing here, or in anything it calls, can trade, cancel or move money.
 // It goes through everything a live morning needs and sends one report. Run it with `payzone-check`, or set AUTOTRADE=check.
 'use strict';
@@ -15,10 +15,10 @@ async function checkOnly({ bx, scan, cfg, gather, keptAt, now = Date.now() }) {
   const must = (c, why) => { if (!c) throw new Error(why); };
 
   await step('Clock', async () => { const off = Math.abs(await bx.time() - Date.now()) / 1000; must(isFinite(off), 'Binance gave no time'); must(off < 3, `this server's clock is ${off.toFixed(1)} seconds off Binance's, so orders could be refused`); return 'in step with Binance'; });
-  await step('Key', async () => { const info = await bx.apiKeyInfo(), why = keyCheck(info, { mode: 'live', earn: cfg.earn !== false });
-    if (why && (+(info || {}).readOnly === 1 || /read-only/.test(why))) { warn.push('the key is read-only: fine for this check, but it can\'t trade. Going live needs a key with Spot trading'); return false; }
-    must(!why, why); if (info.exchange === 'binance') warn.push("Binance doesn't say whether this is a sub-account. Keep only the bot's money in it"); return `Spot only, no withdrawals, locked to this server${info.exchange === 'binance' ? '' : ', sub-account'}`; });
-  await step("Bitcoin's trend", async () => { const why = coreCheck(await bx.dailyCloses('BTCUSDT'), scan.market && scan.market.coreUp); must(!why, why); return `Binance agrees with the scan (${scan.market.coreUp ? 'above' : 'below'} the 150-day average)`; });
+  await step('Key', async () => { const info = await bx.apiKeyInfo(), why = keyCheck(info, 'live');
+    if (why && (/read-only/.test(why))) { warn.push('the key is read-only: fine for this check, but it can\'t trade. Going live needs a key with Spot trading'); return false; }
+    must(!why, why); warn.push("Binance doesn't say whether this is a sub-account. Keep only the bot's money in it"); return `Spot only, no withdrawals, locked to this server`; });
+  await step("Bitcoin's trend", async () => { const why = coreCheck(await bx.dailyCloses('BTCUSDT'), scan.market); must(!why, why); return `Binance agrees with the scan (${{ up: `uptrend, ${Math.round(scan.market.coreShare * 100)}% in Bitcoin`, choppy: 'choppy, so USDT', down: 'downtrend, so USDT' }[scan.market.light] || 'USDT'})`; });
   await step('Orders and stop-losses', async () => { const o = await bx.openOrders(), s = await bx.openStops('BTCUSDT'); must(Array.isArray(o) && Array.isArray(s), 'Binance sent something unexpected'); await bx.freeBalances(); return `can be read (${o.length} open now)`; });
 
   // every coin the bot could buy: price, trading rules and volume, in the shape the bot needs
@@ -40,11 +40,11 @@ async function checkOnly({ bx, scan, cfg, gather, keptAt, now = Date.now() }) {
 
   // Binance can say whether it would accept an order without creating it. The one that matters: every coin's safety stop, as far below
   // the price as the bot would ever ask for
-  if (bx.testStop) await step('Test orders', async () => { const refused = []; let n = 0;
+  await step('Test orders', async () => { const refused = []; let n = 0;
     for (const c of list.filter(x => x.sym !== 'BTC' && !gone.includes(x.sym))) {
       const S = c.sym + 'USDT';
       try {
-        const px = await bx.ticker(S), i = await bx.instrument(S), qty = +(Math.ceil(30 / px / i.basePrecision) * i.basePrecision).toFixed(10), s = safetyStop(0, Math.max(px, bx.avgPrice && await bx.avgPrice(S) || 0), Object.assign({}, DEFAULTS, cfg), i.stopLow);
+        const px = await bx.ticker(S), i = await bx.instrument(S), qty = +(Math.ceil(30 / px / i.basePrecision) * i.basePrecision).toFixed(10), s = safetyStop(0, Math.max(px, await bx.avgPrice(S) || 0), Object.assign({}, DEFAULTS, cfg), i.stopLow);
         await bx.testBuy(S, 20); await bx.testStop(S, qty, +(Math.floor(s.at / i.tick + 1e-9) * i.tick).toFixed(10)); n++;
       } catch (e) { if (e.code === -2015) { warn.push('test orders need a key with Spot trading'); return false; } refused.push(`${c.sym} (${String(e.message || e).replace(/^.*test: /, '')})`); }
     }
@@ -57,11 +57,10 @@ async function checkOnly({ bx, scan, cfg, gather, keptAt, now = Date.now() }) {
   let p = null; const would = [];
   await step('Account', async () => {
     const g = await gather(bx, scan, cfg); must(g.px.BTC > 0, 'no Bitcoin price');
-    if (g.earn && g.earn.error) warn.push(`Binance Earn can't be used (${g.earn.error.slice(0, 100)})`);
-    const earn = g.earn && !g.earn.error ? g.earn : null, run = bal => plan(Object.assign({}, g, { scan, bal, earn, now, cfg: Object.assign({}, cfg, { maxLateMin: Infinity }) })); // any time of day: nothing is traded
+    const run = bal => plan(Object.assign({}, g, { scan, bal, now, cfg: Object.assign({}, cfg, { maxLateMin: Infinity }) })); // any time of day: nothing is traded
     p = run(g.bal); const empty = !p.ok && /account is empty/.test(p.reason); if (empty) p = run({ USDT: Math.min(cfg.capUsd || pretendUsd, pretendUsd) });
     if (!p.ok) { warn.push(`a live run would stop here: ${p.reason}`); return 'readable'; }
-    p.orders.forEach(o => would.push(o.type === 'buy' ? `buy ${o.symbol} with ${usd(o.usdt)}` : `sell ${o.qty} ${o.symbol}`)); p.stops.forEach(s => would.push(`set the ${s.symbol} stop-loss at $${s.trigger}`)); p.earn.forEach(m => would.push(`${m.type === 'stake' ? 'move' : 'take'} ${usd(m.usdt)} ${m.type === 'stake' ? 'into' : 'out of'} Earn`));
+    p.orders.forEach(o => would.push(o.type === 'buy' ? `buy ${o.symbol} with ${usd(o.usdt)}` : `sell ${o.qty} ${o.symbol}`)); p.stops.forEach(s => would.push(`set the ${s.symbol} stop-loss at $${s.trigger}`));
     p.notes.forEach(n => warn.push(n.replace(/^\S+ /, ''))); return empty ? `empty, so planned with a pretend ${usd(p.value)}` : `≈ ${usd(p.account)}, of which the bot manages ${usd(p.value)}`;
   });
   const text = ['🔎 PAY ZONE CHECK-ONLY RUN (live Binance, no orders placed)', bad.length ? `🔴 ${bad.length} thing${bad.length === 1 ? '' : 's'} to fix before going live` : warn.length ? '🟡 Works, with notes' : '🟢 Everything a live run needs works',

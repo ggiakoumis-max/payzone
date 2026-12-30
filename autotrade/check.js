@@ -6,10 +6,10 @@
 const usd = v => '$' + (Math.round(v * 100) / 100).toLocaleString('en-US');
 
 // before / after: { bal, stops } before and after trading · px: prices · open: every order still resting on Binance
-// own: coins this bot bought · other: USDT in Earn or on its way back · value: managed value before trading (after any cap)
-function accountCheck({ scan, before, after, px, inst = {}, open = [], own = [], other = 0, value, cfg, buys = 0, maxBuys = 3 }) {
+// own: coins this bot bought · value: managed value before trading (after any cap)
+function accountCheck({ scan, before, after, px, inst = {}, open = [], own = [], value, cfg, buys = 0, maxBuys = 3 }) {
   const red = [], minor = [], coins = new Map([...(scan.followed || []), ...(scan.coins || [])].map(c => [c.sym, c])), mine = new Set(own);
-  const worth = (bal, s) => (bal[s] || 0) * (px[s] || 0), all = (bal, extra) => (bal.USDT || 0) + extra + Object.keys(bal).filter(s => s !== 'USDT').reduce((a, s) => a + worth(bal, s), 0);
+  const worth = (bal, s) => (bal[s] || 0) * (px[s] || 0), all = bal => (bal.USDT || 0) + Object.keys(bal).filter(s => s !== 'USDT').reduce((a, s) => a + worth(bal, s), 0);
   const picksOn = /picks/.test(cfg.scope), held = c => c && (c.status === 'in' || c.status === 'buy');
   Object.keys(after.bal).forEach(s => { if (after.bal[s] < -1e-9) red.push(`the ${s} balance is negative: something was borrowed. Send /stop and check Binance`); });
 
@@ -34,11 +34,11 @@ function accountCheck({ scan, before, after, px, inst = {}, open = [], own = [],
     if (s !== 'USDT' && s !== 'BTC' && held(c) && worth(before.bal, s) >= 12 && (after.bal[s] || 0) < before.bal[s] * 0.9) red.push(`${s} went from ${before.bal[s]} to ${after.bal[s] || 0} coins although it should be kept (its stop-loss may have just been hit)`); });
 
   // Bitcoin core
-  const btc = worth(after.bal, 'BTC'), total = Math.min(value, all(after.bal, other)), band = Math.max(cfg.minUsd || 10, (cfg.driftPct || 0.05) * total) + total * 0.015 + 10; // + 10: a leftover under the $10 minimum order can't be traded
+  const btc = worth(after.bal, 'BTC'), total = Math.min(value, all(after.bal)), band = Math.max(cfg.minUsd || 10, (cfg.driftPct || 0.05) * total) + total * 0.015 + 10; // + 10: a leftover under the $10 minimum order can't be traded
   if (!scan.market.coreUp) { if (btc > 12) red.push(`Bitcoin should all be sold, but ${usd(btc)} is still held`); }
   else {
-    const want = Math.max(0, total - picks);
-    if (btc < want - other - band) red.push(`Bitcoin should be about ${usd(want - other)}, but only ${usd(btc)} is held`);
+    const want = Math.max(0, total - picks) * scan.market.coreShare;
+    if (btc < want - band) red.push(`Bitcoin should be about ${usd(want)}, but only ${usd(btc)} is held`);
     else if (btc > want + band) red.push(`Bitcoin should be about ${usd(want)}, but ${usd(btc)} is held`);
   }
 
@@ -46,7 +46,7 @@ function accountCheck({ scan, before, after, px, inst = {}, open = [], own = [],
   const stray = open.filter(o => !/tpsl/i.test(o.orderFilter || '') && !/stop/i.test(o.stopOrderType || '') && !(+o.triggerPrice > 0));
   if (stray.length) red.push(`${stray.length} order${stray.length === 1 ? ' is' : 's are'} still open on Binance that the bot doesn't use (${[...new Set(stray.map(o => o.symbol))].slice(0, 4).join(', ')})`);
   if (buys > maxBuys) red.push(`${buys} new coins were bought today, more than the limit of ${maxBuys}`);
-  const was = all(before.bal, before.other || 0), is = all(after.bal, other);
+  const was = all(before.bal), is = all(after.bal);
   if (was > 0 && is < was * 0.97) red.push(`the account lost ${((1 - is / was) * 100).toFixed(1)}% during trading (${usd(was)} to ${usd(is)}): far more than fees`);
   return { red, minor };
 }
