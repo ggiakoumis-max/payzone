@@ -19,6 +19,7 @@ The scan, the page and the alerts stay on GitHub. Each morning the server downlo
 | Telegram `/stop` (only from your own chat) | Pauses everything at once. Stop-losses already on Binance stay in place. Only you can `/resume` |
 | Bitcoin's trend recomputed from Binance's own prices (live) | A faked scan can't switch the core in or out of Bitcoin |
 | Money cap (`AT_CAP_USD`) | Limits what a mistake can cost |
+| Quiet-server alert (Healthchecks.io, optional) | The server dying, or the bot stopping, without anyone noticing |
 | Firewall, SSH keys only, automatic security updates, the bot runs as a locked-down user | Attacks on the server itself |
 
 ## Setting it up (about 30 minutes)
@@ -43,6 +44,9 @@ The scan, the page and the alerts stay on GitHub. Each morning the server downlo
 - 10:20 am to 12:40 pm Brisbane, every 20 minutes: the bot. It trades once and then only checks.
 - Every 5 minutes, all day: the stop keeper (`autotrade/keeper.js`). It moves safety stops down as the price falls, because Binance
   refuses one more than 20% below the price, and puts back a missing one. If this server stops, the last stop stays on Binance.
+
+  Each time it finishes without trouble it also pings Healthchecks.io, an empty "still here" with nothing about the account. After an hour
+  without one, Healthchecks sends a Telegram message, and another when the server is back. It is off until `payzone-keys` has the link.
 
 `payzone-update` puts this schedule in place.
 

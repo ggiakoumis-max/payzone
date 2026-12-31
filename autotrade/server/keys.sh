@@ -25,10 +25,11 @@ ask() {
 
 echo "This server's address, to lock the Binance key to:  $(curl -4 -fsS --max-time 10 https://api.ipify.org || echo 'see your server provider')"
 echo "Nothing shows while you paste. That's normal."; echo
-ask TG_TOKEN "1 of 4  Telegram bot token" '^[0-9]{6,}:[A-Za-z0-9_-]{30,}$' "it has numbers, a colon, then letters and numbers."
-ask TG_CHAT "2 of 4  Telegram chat id" '^-?[0-9]{5,}$' "it is only a number."
-ask BINANCE_KEY "3 of 4  Binance API key" '^[A-Za-z0-9]{64}$' "it is 64 letters and numbers."
-ask BINANCE_SECRET "4 of 4  Binance secret key" '^[A-Za-z0-9]{64}$' "it is 64 letters and numbers."
-for k in TG_TOKEN TG_CHAT BINANCE_KEY BINANCE_SECRET; do if have "$k"; then echo "  ok       $k"; else echo "  missing  $k"; fi; done
+ask TG_TOKEN "1 of 5  Telegram bot token" '^[0-9]{6,}:[A-Za-z0-9_-]{30,}$' "it has numbers, a colon, then letters and numbers."
+ask TG_CHAT "2 of 5  Telegram chat id" '^-?[0-9]{5,}$' "it is only a number."
+ask BINANCE_KEY "3 of 5  Binance API key" '^[A-Za-z0-9]{64}$' "it is 64 letters and numbers."
+ask BINANCE_SECRET "4 of 5  Binance secret key" '^[A-Za-z0-9]{64}$' "it is 64 letters and numbers."
+ask HEARTBEAT_URL "5 of 5  Healthchecks.io ping link (the quiet-server alert)" '^https://hc-ping\.com/[0-9a-f-]{36}$' "it starts with https://hc-ping.com/ and ends in a long code."
+for k in TG_TOKEN TG_CHAT BINANCE_KEY BINANCE_SECRET HEARTBEAT_URL; do if have "$k"; then echo "  ok       $k"; else echo "  missing  $k"; fi; done
 echo; echo "Mode: $(grep -E '^AUTOTRADE=' "$env" | cut -d= -f2)   (check = reads and reports, can't trade)"
 echo "Next: payzone-check"
