@@ -123,12 +123,12 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
   $('acct').addEventListener('input', e => { acct = Math.max(0, +e.target.value || 0); saveSize(); if (scan) renderPicks(); renderTrades(); });
   $('riskp').addEventListener('input', e => { riskP = Math.min(5, Math.max(0.5, +e.target.value || 1)); saveSize(); if (scan) renderPicks(); renderTrades(); });
   const usd = v => '$' + Math.round(v).toLocaleString('en-US');
-  // new picks pause while Bitcoin is below its 200-day average or breadth is under the minimum
-  const pausedM = M => !!M && (M.btcUp === false || M.breadthOk === false);
-  const pauseWhy = M => M.btcUp === false ? 'Bitcoin below its 200-day average' : `Breadth ${Math.round((M.breadth || 0) * 100)}%: picks need ${Math.round((M.breadthMin || 0) * 100)}% of top-50 coins in uptrends`;
+  // new picks pause unless the market light is green, Bitcoin is above its 200-day average and breadth is over the minimum
+  const pausedM = M => !!M && (M.coreUp === false || M.btcUp === false || M.breadthOk === false);
+  const pauseWhy = M => M.coreUp === false ? "The market light isn't green" : M.btcUp === false ? 'Bitcoin below its 200-day average' : `Breadth ${Math.round((M.breadth || 0) * 100)}%: picks need ${Math.round((M.breadthMin || 0) * 100)}% of top-50 coins in uptrends`;
   const fracOf = k => Math.min(0.4, (k.size ?? 1) * (riskP / 100) / k.risk); // size: strength multiplier (rules v1.2+)
-  // the market light: Bitcoin against its 50-day and 150-day averages (rules v1.4)
-  const LIGHT = { up: ['🟢', 'Uptrend', 'Bitcoin is above both averages, so the plan holds it.'], choppy: ['🟡', 'Choppy', 'Bitcoin is above only one of the two averages, so the plan waits in USDT.'], down: ['🔴', 'Downtrend', 'Bitcoin is below both averages, so the plan waits in USDT.'] };
+  // the market light: Bitcoin against its 50-day and 150-day averages (rules v1.4), and since v1.5 it decides the coin picks too
+  const LIGHT = { up: ['🟢', 'Uptrend', 'Bitcoin is above both averages, so the plan holds it and coin picks are allowed.'], choppy: ['🟡', 'Choppy', 'Bitcoin is above only one of the two averages, so everything waits in USDT, coin picks too.'], down: ['🔴', 'Downtrend', 'Bitcoin is below both averages, so everything waits in USDT, coin picks too.'] };
   const corePct = M => Math.round((M.coreShare != null ? M.coreShare : 1) * 100);
   function lightBox(M) {
     if (!M || !M.light) return ''; const top = Math.max(M.sma50, M.sma150), low = M.btcPx <= top, need = top / M.btcPx - 1;
@@ -249,7 +249,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     $('picksTitle').textContent = picksPlan ? 'Top 8 picks' : 'Optional coin picks'; $('optNote').hidden = picksPlan;
     $('planTitle').textContent = picksPlan ? 'Bitcoin core' : 'The plan: Bitcoin core'; $('planNote').hidden = picksPlan;
     renderCore(M, P); renderCycle(M); renderHeat(scan.heat);
-    if (pausedM(M)) { $('picks').innerHTML = `<div class="filteron"><b>No new picks: ${M.btcUp === false ? 'Bitcoin is below its 200-day average' : 'too few coins are in uptrends'}</b><span>New coin buys pause in weak markets like this. Coins you already hold keep following their own stops. ${M.btcUp === false ? `Picks return once Bitcoin closes back above ${price(M.sma200)}.` : `Picks return once ${Math.round(M.breadthMin * 100)}% of the top-50 coins are above their 200-day average (now ${Math.round(M.breadth * 100)}%).`}</span>${(scan.watch || []).length ? `<span class="fine">Would-be picks to watch: ${scan.watch.map(esc).join(', ')}</span>` : ''}</div>`; return; }
+    if (pausedM(M)) { $('picks').innerHTML = `<div class="filteron"><b>No picks: ${M.coreUp === false ? "the market light isn't green" : M.btcUp === false ? 'Bitcoin is below its 200-day average' : 'too few coins are in uptrends'}</b><span>${M.coreUp === false ? `New coin buys stop, and any pick still held is sold to USDT. Picks return once Bitcoin closes above ${price(Math.max(M.sma50, M.sma150))}, if enough coins are in uptrends too.` : `New coin buys pause in weak markets like this. Coins you already hold keep following their own stops. ${M.btcUp === false ? `Picks return once Bitcoin closes back above ${price(M.sma200)}.` : `Picks return once ${Math.round(M.breadthMin * 100)}% of the top-50 coins are above their 200-day average (now ${Math.round(M.breadth * 100)}%).`}`}</span>${(scan.watch || []).length ? `<span class="fine">Would-be picks to watch: ${scan.watch.map(esc).join(', ')}</span>` : ''}</div>`; return; }
     if (!P) { $('picks').innerHTML = '<div class="empty">Top picks appear after the next daily scan (10:20 am Brisbane).</div>'; return; }
     if (!P.length) { $('picks').innerHTML = '<div class="empty">No coins qualify today. A pick needs a fresh buy signal, a signal in the last 5 days that is still near its entry, or an uptrending coin within 8% of its buy trigger.</div>'; return; }
     const FR = fracsFor(P);
@@ -311,6 +311,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
       if (pk) return { g: 3, label: 'WAITING', line: `Bought before the signal. It fires on a daily close above ${price(pk.entry)}. Keep your own stop near ${price(pk.safety ?? pk.stop)}.`, px, pl, stop: pk.stop, own: true };
       return { g: 3, label: 'WAITING', line: `Pay Zone hasn't bought ${esc(t.sym)}${c.trigger ? `; its buy trigger is a daily close above ${price(c.trigger)}` : ''}. Manage it with your own stop.`, px, pl };
     }
+    if (scan.market && scan.market.coreUp === false) return { g: 4, label: 'SELL', line: `Sell on Binance. The market light isn't green, so coin picks go to USDT.`, px, pl };
     const stop = c.stop, safe = safetyOf(c), dist = stop ? (px - stop) / px : null, lock = c.tight ? ' Parabolic lock is on.' : '';
     const needSet = safe && !(t.myStop > 0), needRaise = safe && t.myStop > 0 && safe > t.myStop * 1.005;
     if (dist != null && dist < 0.05) return { g: 3, label: 'NEAR STOP', line: `Only ${pct(dist, 1).replace('+', '')} above the exit stop of ${price(stop)}. If the next daily close is below it, sell.${needSet || needRaise ? ` Binance safety stop: ${price(safe)}.` : ''}${lock}`, px, pl, stop, safe, dist, setBtn: needSet || needRaise };
@@ -442,7 +443,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     el.hidden = false;
     el.innerHTML = `<div class="hd"><b>🤖 Bot dry run</b><span>Paper only: no real orders. Starts with ${usd(B.start || 1000)} on 1 Oct and trades by the Binance bot's rules and settings: ${Math.round((B.risk || 0.01) * 100)}% risk per pick, at most 3 buys a day, fills at the next open, the 5% core band, and the Binance safety stop-loss. Waiting USDT earns no interest.</span></div>
       <div class="row"><div><small>Dry-run account</small><b class="g${g}">${usd(last(B.eq))}</b><span class="fine">model at bot settings ${usd(last(ref))} (${pct(gap, 1)})</span></div>
-        ${(L.botV13 || []).length ? `<div><small>Same bot, old v1.3 rules</small><b>${usd(last(L.botV13))}</b><span class="fine">worst fall ${pct(worst(L.botV13), 0)} · new rules ${pct(worst(B.eq), 0)}</span></div>` : ''}
+        ${(L.botOld || []).length ? `<div><small>Same bot, old v1.4 rules</small><b>${usd(last(L.botOld))}</b><span class="fine">worst fall ${pct(worst(L.botOld), 0)} · new rules ${pct(worst(B.eq), 0)}</span></div>` : ''}
         <div><small>Orders filled</small><b>${(B.fills || []).length}</b><span class="fine">last 30 kept</span></div>
         <div><small>Avg slippage</small><b>${B.avgSlip == null ? '—' : (B.avgSlip * 100).toFixed(2) + '%'}</b><span class="fine">open vs signal close</span></div></div>
       ${B.cash ? `<span class="fine">Where the money sits: ${usd(B.cash.btc)} Bitcoin core · ${usd(B.cash.usdt)} USDT ready${(B.open || []).length ? ` · ${B.open.length} pick${B.open.length === 1 ? '' : 's'}` : ''}</span>` : ''}
@@ -458,7 +459,7 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     const tile = (lab, col, v, note) => `<div><span class="k">${col ? `<i style="background:var(${col})"></i>` : ''}${lab}</span><b class="g${gR(r(v))}">${f(v)}</b><span class="s g${gR(r(v))}">${pct(r(v))}${note ? ` <span class="muted">· ${note}</span>` : ''}</span></div>`;
     renderBot(L.bot, L);
     $('lvSub').textContent = `A model $1,000 following the rules from ${date(L.start)} · ${L.days.length} day${L.days.length === 1 ? '' : 's'} so far · now ${L.inBtc ? 'idle money in Bitcoin' : 'idle money in cash'}`;
-    $('lvTiles').innerHTML = tile('Pay Zone v1.4', '--lv1', pz, (L.open || []).length ? `${L.open.length} open pick${L.open.length === 1 ? '' : 's'}` : 'no open picks')
+    $('lvTiles').innerHTML = tile('Pay Zone v1.5', '--lv1', pz, (L.open || []).length ? `${L.open.length} open pick${L.open.length === 1 ? '' : 's'}` : 'no open picks')
       + tile('Bitcoin core only', '--lv2', co, 'no coin picks') + tile('Buy and hold Bitcoin', '--lv3', bh, '') + tile('Without beat-Bitcoin filter', '', nr, 'shadow test');
     // chart
     const n = L.eq.length; $('lvChart').hidden = n < 2;
@@ -651,11 +652,11 @@ document.documentElement.classList.add('env-' + (window.PZ_ENV || 'claude'));
     // the bot dry run over history: the exact Binance bot rules (engine/botsim.js) from four start dates
     const bh = r.botHist || [], vsCore = x => { const q = x.bot.final / x.core.final; return q >= 1.1 ? 'h1' : q >= 1 ? 'h2' : q >= 0.9 ? 'h3' : 'h4'; };
     const botBlock = bh.length ? `<h3 style="font-family:var(--display);font-size:17px;margin:6px 0 0">Bot dry run since 2018 <span class="fine">the Binance bot's exact rules, colour vs Bitcoin core only</span></h3>
-      <div class="tbl"><table><thead><tr><th class="l nosort">${usd(bh[0].start || 1000)} from</th><th class="nosort">Bot${bh[0].old ? ' now (v1.4)' : ''}</th><th class="nosort">Worst fall</th>${bh[0].old ? '<th class="nosort">Bot before (v1.3)</th><th class="nosort">Worst fall</th>' : ''}<th class="nosort">Bitcoin core only</th><th class="nosort">Worst fall</th><th class="nosort">Bitcoin</th><th class="nosort">Worst fall</th><th class="nosort">Picks · won · safety stops</th></tr></thead><tbody>
+      <div class="tbl"><table><thead><tr><th class="l nosort">${usd(bh[0].start || 1000)} from</th><th class="nosort">Bot${bh[0].old ? ' now (v1.5)' : ''}</th><th class="nosort">Worst fall</th>${bh[0].old ? '<th class="nosort">Bot before (v1.4)</th><th class="nosort">Worst fall</th>' : ''}<th class="nosort">Bitcoin core only</th><th class="nosort">Worst fall</th><th class="nosort">Bitcoin</th><th class="nosort">Worst fall</th><th class="nosort">Picks · won · safety stops</th></tr></thead><tbody>
       ${bh.map(x => `<tr><td class="l">${esc(x.label)}</td><td class="${vsCore(x)}"><b>${usd(x.bot.final)}</b></td><td class="${hDD(x.bot.dd)}">${pc(x.bot.dd)}</td>${x.old ? `<td>${usd(x.old.final)}</td><td class="${hDD(x.old.dd)}">${pc(x.old.dd)}</td>` : ''}<td>${usd(x.core.final)}</td><td class="${hDD(x.core.dd)}">${pc(x.core.dd)}</td><td>${usd(x.btc.final)}</td><td class="${hDD(x.btc.dd)}">${pc(x.btc.dd)}</td><td>${x.bot.trades ? `${x.bot.trades} · ${Math.round(x.bot.win * 100)}% won · ${x.bot.safety}` : '—'}</td></tr>`).join('')}</tbody></table></div>
       ${chart({ v11: bh[0].botCurve, core: bh[0].coreCurve, btc: bh[0].btcCurve }, `${usd(bh[0].start || 1000)} from Feb 2018, log scale`, 'Bot dry run')}
       <div class="tbl"><table><thead><tr><th class="l nosort">From Feb 2018</th>${Object.keys(bh[0].bot.years).map(y => `<th class="nosort">${y}</th>`).join('')}</tr></thead><tbody>
-      <tr><td class="l">Bot, each year</td>${Object.values(bh[0].bot.years).map(v => `<td class="${hRet(v)}">${pc(v)}</td>`).join('')}</tr>${bh[0].old ? `<tr><td class="l">Old v1.3 bot</td>${Object.values(bh[0].old.years).map(v => `<td class="${hRet(v)}">${pc(v)}</td>`).join('')}</tr>` : ''}</tbody></table></div>
+      <tr><td class="l">Bot, each year</td>${Object.values(bh[0].bot.years).map(v => `<td class="${hRet(v)}">${pc(v)}</td>`).join('')}</tr>${bh[0].old ? `<tr><td class="l">Old v1.4 bot</td>${Object.values(bh[0].old.years).map(v => `<td class="${hRet(v)}">${pc(v)}</td>`).join('')}</tr>` : ''}</tbody></table></div>
       ${(r.botGap || []).length ? `<div class="tbl"><table><thead><tr><th class="l nosort">What each bot rule costs ($1,000)</th><th class="nosort">From 2019</th><th class="nosort">Worst fall</th><th class="nosort">From 2022</th><th class="nosort">Worst fall</th></tr></thead><tbody>
       ${r.botGap.map((x, k) => { const c = k === 0 || x.model ? '' : x.s2019 > r.botGap[0].s2019 * 1.02 ? 'h3' : x.s2019 < r.botGap[0].s2019 * 0.98 ? 'h1' : 'h2'; return `<tr class="${k === 0 ? 'hl' : ''}"><td class="l${x.model ? ' muted' : ''}">${esc(x.label)}</td><td class="${c}">${usd(x.s2019)}</td><td class="${hDD(x.dd2019)}">${pc(x.dd2019)}</td><td>${usd(x.s2022)}</td><td class="${hDD(x.dd2022)}">${pc(x.dd2022)}</td></tr>`; }).join('')}</tbody></table></div>
       <p class="fine">Each row switches one bot rule off. Amber = the bot would have made more without that rule (it costs money in this test); green = the rule paid for itself. The rules are there for safety and bad data, not only for profit.</p>` : ''}

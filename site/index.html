@@ -40,7 +40,7 @@
   <section style="display:flex;flex-direction:column;gap:10px" id="planSec">
     <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px">
       <h2 class="sec" id="planTitle">The plan: Bitcoin core</h2>
-      <span class="fine" id="planNote">Since the 8 Dec 2026 stress test: since 2022 the Bitcoin core alone made more than with coin picks, with smaller falls</span>
+      <span class="fine" id="planNote">Coin picks are optional: more profit in altcoin booms, deeper falls</span>
     </div>
     <div id="light"></div>
     <div class="core" id="core"></div>
@@ -95,7 +95,7 @@
       <h2 class="sec" id="picksTitle">Optional coin picks</h2>
       <span class="fine">From the 50 most-traded coins, only coins beating Bitcoin · ranked by momentum, trend and closeness to entry</span>
     </div>
-    <div class="optnote" id="optNote"><b>Optional, higher risk.</b> Not part of the plan. The stress test found that coin picks paid off hugely in the 2020–21 altcoin boom, but since 2022 they made less than the Bitcoin core alone, with deeper falls (−41% vs −25%). If you take one, size it at 1% risk and follow its stops. If picks start winning again, the live record and the monthly stress test will show it.</div>
+    <div class="optnote" id="optNote"><b>Optional, higher risk.</b> Not part of the plan. Coin picks made most of their gains in altcoin booms like 2020–21 and fall harder than Bitcoin alone (in the bot's test since 2022: worst fall 29% against 23%). If you take one, size it at 1% risk, follow its stops, and sell it when the market light is no longer green.</div>
     <div class="sizebar">
       <span class="mkt" id="mkt"><i></i>Bitcoin filter</span>
       <label for="acct">Account size ($)<input type="number" id="acct" min="0" step="100" value="1000"></label>
@@ -121,15 +121,16 @@
     <div class="tbl" id="lvMonthsWrap" hidden><table><thead><tr><th class="l nosort">Monthly review</th><th class="nosort">Pay Zone</th><th class="nosort">Bitcoin core only</th><th class="nosort">Bitcoin</th><th class="nosort">Coin picks added</th></tr></thead><tbody id="lvMonths"></tbody></table></div>
     <div class="tbl" id="lvTradesWrap" hidden><table><thead><tr><th class="l nosort">Model trades</th><th class="nosort">In</th><th class="nosort">Out</th><th class="nosort">Result</th></tr></thead><tbody id="lvTrades"></tbody></table></div>
     <div class="bot" id="bot" hidden></div>
-    <p class="note">Replayed each day from the scan's own data with the v1.4 rules: 1.5% risk (1.5× for the strongest picks, 0.5× for the weakest), new picks only while 40% of the top-50 coins are in uptrends, up to 8 picks, the Bitcoin core, 0.2% cost per trade and 4% a year on cash. It shows what following the signals exactly would have done, with no hindsight. <b>Without the beat-Bitcoin filter</b> runs the same rules minus that filter, so after a few months we can see whether the filter earns its place. A few weeks of results mean little; judge it after 2–3 months.</p>
+    <p class="note">Replayed each day from the scan's own data with the v1.5 rules: 1.5% risk (1.5× for the strongest picks, 0.5× for the weakest), picks only while the market light is green, new ones only while 40% of the top-50 coins are in uptrends, up to 8 picks, the Bitcoin core, 0.2% cost per trade and 4% a year on cash. It shows what following the signals exactly would have done, with no hindsight. <b>Without the beat-Bitcoin filter</b> runs the same rules minus that filter, so after a few months we can see whether the filter earns its place. A few weeks of results mean little; judge it after 2–3 months.</p>
   </section>
 
   <section class="card" id="howSec">
-    <h2 class="sec">How it works <span class="v11">Rules v1.4 · 30 Dec 2026</span></h2>
+    <h2 class="sec">How it works <span class="v11">Rules v1.5 · 31 Dec 2026</span></h2>
     <ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;color:var(--ink-2);font-size:14px;max-width:80ch">
-      <li><b>The plan (since 8 Dec 2026):</b> the Bitcoin core below. Coin picks are optional at 1% risk, because the stress test found they made less than the core alone since 2022.</li>
+      <li><b>The plan (since 8 Dec 2026):</b> the Bitcoin core below. Coin picks are optional at 1% risk: they pay off in altcoin booms and make the falls deeper.</li>
       <li><b>Bitcoin core and the market light:</b> 🟢 <b>uptrend</b> = Bitcoin closes above both its 50-day and 150-day averages: money not in picks sits in Bitcoin, less of it when the price is swinging a lot. 🟡 <b>choppy</b> = above only one, and 🔴 <b>downtrend</b> = below both: it all waits in USDT. This is the base of the system.</li>
-      <li><b>Bitcoin filter:</b> no new picks while Bitcoin is below its 200-day average. Coins you hold keep following their stops.</li>
+      <li><b>One light for everything (since 31 Dec 2026):</b> coin picks are bought and kept only while the light is green. When it turns off, every pick is sold, and a coin needs a new breakout to be bought again. In tests on nine nearby settings the worst fall was smaller every time.</li>
+      <li><b>Bitcoin filter:</b> no new picks while Bitcoin is below its 200-day average.</li>
       <li><b>Breadth filter:</b> no new picks unless at least 40% of the 50 most-traded coins close above their own 200-day average. In tests it skipped about 30 weak picks and cut the worst fall since 2022 from 38% to 32%.</li>
       <li><b>Which coins:</b> the 50 most-traded coins (30-day volume) that you can buy on Binance spot, and only coins beating Bitcoin (their price in Bitcoin is above its 50-day average).</li>
       <li><b>Buy:</b> a daily close above the 200-day average and above the highest price of the previous 55 days.</li>
