@@ -5,7 +5,7 @@
 //                     money) · live
 //   BINANCE_KEY       API key: Spot trading only. The bot REFUSES to trade with a key that can withdraw or transfer, and in
 //   BINANCE_SECRET    live mode with a key not locked to the server's IP
-//   TG_TOKEN, TG_CHAT Telegram: reports, and your commands /stop, /resume, /status (only from your own chat)
+//   TG_TOKEN, TG_CHAT Telegram: reports, and your commands /stop, /resume, /status, /sellall (only from your own chat)
 //   TG_OWNER          your own Telegram user id: only needed if TG_CHAT is a group (then only you can /resume)
 //   AT_SCOPE          core+picks (default: Bitcoin core and coin picks) · core (Bitcoin core only)
 //   AT_CAP_USD        most money the bot may manage (default: no cap) · AT_MAX_ORDER_USD largest single
@@ -17,7 +17,7 @@
 'use strict';
 const fs = require('fs'), path = require('path');
 const { client } = require('./binance');
-const { plan, safetyStop, DEFAULTS } = require('./plan');
+const { plan, applyLimits, safetyStop, DEFAULTS } = require('./plan');
 const { telegram } = require('./telegram');
 const { keyCheck, tripCheck, coreCheck, commands } = require('./guard');
 const { accountCheck, dryRunCheck } = require('./check');
@@ -26,6 +26,7 @@ const { checkOnly } = require('./checkonly');
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const usd = v => '$' + (Math.round(v * 100) / 100).toLocaleString('en-US');
 const pair = s => s + 'USDT';
+const tagOf = mode => mode === 'live' ? '🤖 AUTO-TRADE (LIVE)' : mode === 'check' ? '🔎 CHECK ONLY (no trading)' : '🧪 AUTO-TRADE (TESTNET, fake money)';
 
 const connect = (env, mode, fetchFn) => client({ mode, key: env.BINANCE_KEY, secret: env.BINANCE_SECRET, fetchFn }); // signs with the real clock on every call
 function settings(env) {
@@ -174,15 +175,49 @@ const readState = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } 
 const writeState = (f, st) => { try { fs.writeFileSync(f, JSON.stringify(st), { mode: 0o600 }); } catch (e) { log("Couldn't save the state file:", e.message); } };
 
 // Your Telegram commands, read by the morning run and by the stop keeper (so they work within 5 minutes, all day).
-async function readCommands({ st, env, send, updates, tag }) {
+const SELLALL = `🛑 ARE YOU SURE? /sellall sells everything the bot holds to USDT, straight away, and stops the bot.
+Use it for: trouble at Binance, the bot misbehaving, or needing the money out.
+Not for: a price drop. After the 12 worst days it held Bitcoin since 2018, Bitcoin was higher a month later 10 times.
+If USDT itself is in trouble, don't use it.
+To go ahead, send this within 30 minutes: /sellall yes\nTo leave everything as it is, do nothing.`;
+async function readCommands({ st, env, send, updates, tag, now }) {
   try {
-    const cmds = commands(await updates(st.offset || 0).then(u => { if (u.length) st.offset = u[u.length - 1].update_id + 1; return u; }), env.TG_CHAT, env.TG_OWNER);
+    const cmds = commands(await updates(st.offset || 0).then(u => { if (u.length) st.offset = u[u.length - 1].update_id + 1; return u; }), env.TG_CHAT, env.TG_OWNER, now);
     for (const c of cmds) {
       if (c === 'stop') { st.paused = 'you sent /stop'; await send(`${tag}\n⏸️ Paused by your /stop. No trades until you send /resume. Stop-losses already on Binance stay in place.`).catch(() => {}); }
-      if (c === 'resume') { st.paused = null; st.lastValue = null; await send(`${tag}\n▶️ Resumed. Trading restarts on the next run.`).catch(() => {}); }
+      const sure = c === 'sellall yes' && now - st.asked < 30 * 60000; // two steps: /sellall first, then /sellall yes within 30 minutes
+      if (c === 'sellall' || c === 'sellall yes' && !sure) { st.asked = now; await send(SELLALL).catch(() => {}); }
+      if (c === 'sellall late') await send(`${tag}\nThat "/sellall yes" was more than 30 minutes old when it arrived, so nothing was sold. Send it again if you still want it.`).catch(() => {});
+      if (sure) { st.paused = 'you sent /sellall'; st.sellAll = true; st.asked = null; }
+      if (c === 'resume') { st.paused = null; st.lastValue = null; st.sellAll = false; st.asked = null; await send(`${tag}\n▶️ Resumed. Trading restarts on the next run.`).catch(() => {}); }
       if (c === 'status') await send(`${tag}\n${st.paused ? `⏸️ Paused (${st.paused}). Send /resume to restart.` : '▶️ Running.'}${st.lastValue ? ` Last managed value ≈ ${usd(st.lastValue)}.` : ''}${st.check ? `\nLast check (${st.check.day}): ${st.check.red.length ? '🔴 ' + st.check.red.join('\n🔴 ') : '🟢 the account matches the plan'}${st.check.minor.length ? '\n🟡 ' + st.check.minor.join('\n🟡 ') : ''}` : ''}`).catch(() => {});
     }
   } catch (e) { log("Couldn't read Telegram commands:", e.message); }
+}
+
+// "/sellall yes": sells Bitcoin and every coin the bot manages. Run by whichever comes first, the stop keeper or the morning run, and tried
+// again on each run until nothing is left (st.sellAll). It needs no fresh scan and doesn't look at the key's permissions: getting out must
+// never wait for either. In check-only mode it only says what it would sell. A coin the bot doesn't manage is left alone, as always.
+async function sellAll({ st, env, mode, fetchFn, send, tag, day, wait, save, scanFile }) {
+  save(); // the command is remembered before anything is sold, so a crash halfway can't lose it
+  const once = t => { if (st.notified.said.includes(t)) return; st.notified.said.push(t); return send(`${tag}\n${t}`).catch(() => {}); };
+  try {
+    let scan = {}; try { scan = JSON.parse(fs.readFileSync(scanFile, 'utf8')) || {}; } catch { /* the bot's own list still covers what it bought */ }
+    const bx = connect(env, mode, fetchFn), cfg = Object.assign({}, DEFAULTS, settings(env)), own = ['BTC', ...(st.picks || []), ...Object.keys(st.guard || {})];
+    const ours = new Set([...own, ...[...(scan.coins || []), ...(scan.followed || [])].map(c => c.sym)]);
+    const { bal, px, inst, stops } = await gather(bx, {}, DEFAULTS), held = Object.keys(bal).filter(s => ours.has(s) && bal[s] > 0);
+    const orders = held.filter(s => px[s] > 0 && inst[s]).map(s => applyLimits({ type: 'sell', symbol: s, qty: bal[s], why: 'your /sellall' }, inst, px, cfg)).filter(Boolean);
+    if (mode === 'check') { st.sellAll = false; await send(`${tag}\n🛑 /sellall: check-only, so nothing was sold. It would sell: ${orders.map(o => `${o.qty} ${o.symbol}`).join(', ') || 'nothing, the account holds no coins'}.\nThe bot is stopped. Send /resume to restart it.`).catch(() => {}); return { done: true, orders }; }
+    const ex = await execute(bx, orders, px, day, { stops, wait }), again = await placeStops(bx, ex.restore, inst, day, px, wait, cfg);
+    const left = [...ex.failed.map(f => f.text), ...held.filter(s => own.includes(s) && !(px[s] > 0 && inst[s])).map(s => `${s}: Binance gave no price`)];
+    if (ex.done.length) await send(`${tag}\n🛑 /sellall\n${[...ex.done, ...again].join('\n')}`).catch(() => {});
+    if (left.length) throw new Error(left.join(' · '));
+    st.sellAll = false; st.picks = []; st.guard = {}; st.lastValue = null; log('Sell all: finished.');
+    await send(`${tag}\n🛑 /sellall is finished: ${ex.done.length || orders.length ? 'everything the bot held is in USDT' : 'there was nothing left to sell'}. The bot is stopped and buys nothing until you send /resume. If the market light is green then, it buys back the next morning.`).catch(() => {});
+    return { done: true, orders };
+  } catch (e) { log('Sell all: not finished (details in Telegram).'); process.exitCode = 1;
+    await once(`🔴 /sellall isn't finished: ${e.message}. The bot tries again every 5 minutes. If it's urgent, sell by hand on Binance.`); return { done: false, reason: e.message }; }
+  finally { save(); }
 }
 
 async function main({ env = process.env, fetchFn = fetch, send, updates, now = Date.now(), wait = pause,
@@ -191,7 +226,7 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
   const mode = (env.AUTOTRADE || 'off').toLowerCase();
   if (!['testnet', 'live', 'check'].includes(mode)) { log('Auto-trade is off.'); return { done: false, reason: 'off' }; }
   const tg = telegram(env); send = send || tg.send; updates = updates || tg.updates;
-  const tag = mode === 'live' ? '🤖 AUTO-TRADE (LIVE)' : mode === 'check' ? '🔎 CHECK ONLY (no trading)' : '🧪 AUTO-TRADE (TESTNET, fake money)';
+  const tag = tagOf(mode);
   const day = new Date(now).toISOString().slice(0, 10).replace(/-/g, '');
   const st = readState(stateFile); st.notified = st.notified && st.notified.day === day ? st.notified : { day, said: [] };
   const save = () => writeState(stateFile, st);
@@ -203,8 +238,9 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
     return { done: false, reason };
   };
 
-  // 1. your Telegram commands: /stop pauses everything, /resume restarts it (also after the circuit breaker), /status replies
-  await readCommands({ st, env, send, updates, tag });
+  // 1. your Telegram commands: /stop pauses everything, /resume restarts it (also after the circuit breaker), /status replies, /sellall yes sells everything
+  await readCommands({ st, env, send, updates, tag, now });
+  if (st.sellAll) return sellAll({ st, env, mode, fetchFn, send, tag, day, wait, save, scanFile });
   if (st.paused) return halt(`paused (${st.paused}). Send /resume in Telegram to restart`);
 
   let scan;
@@ -264,6 +300,6 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
   } catch (e) { return halt(`Binance error: ${e.message}`, true); }
 }
 
-module.exports = { main, settings, connect, readState, writeState, readCommands, setStop, trade, log };
+module.exports = { main, tagOf, settings, connect, readState, writeState, readCommands, sellAll, setStop, trade, log };
 if (require.main === module) main().catch(async e => { console.error(e); process.exitCode = 1; // a crash must never be silent
   await telegram(process.env).send(`🤖 PAY ZONE BOT CRASHED\n${String(e && e.message || e).slice(0, 200)}\nStop-losses already on Binance stay in place. It tries again on its next run. If this message keeps coming, check Binance and ask Claude to look.`).catch(() => {}); });

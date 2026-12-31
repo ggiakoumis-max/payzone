@@ -4,22 +4,25 @@
 // run in the state file, `guard`). Only a crash faster than that sells early. If this server dies, the last stop stays on Binance.
 //   It only ever: lowers a stop · puts back one that is missing · sells a coin that is already below the rule's price and has no stop.
 //   It never buys, never raises a stop (the morning run does), and never touches Bitcoin or a coin the bot doesn't hold.
+// It also reads your Telegram commands, so /stop and /sellall work within 5 minutes, all day.
 'use strict';
-const { settings, connect, readState, writeState, readCommands, setStop, trade, log } = require('./run');
+const { tagOf, settings, connect, readState, writeState, readCommands, sellAll, setStop, trade, log } = require('./run');
 const { safetyStop, DEFAULTS } = require('./plan');
 const { telegram } = require('./telegram');
 const { keyCheck } = require('./guard');
 const pair = s => s + 'USDT', pause = ms => new Promise(r => setTimeout(r, ms));
 
-async function keeper({ env = process.env, fetchFn = fetch, send, updates, now = Date.now(), wait = pause, stateFile = env.AT_STATE || require('path').join(__dirname, 'state.json') } = {}) {
+async function keeper({ env = process.env, fetchFn = fetch, send, updates, now = Date.now(), wait = pause, stateFile = env.AT_STATE || require('path').join(__dirname, 'state.json'), scanFile = env.AT_SCAN_FILE } = {}) {
   const mode = (env.AUTOTRADE || 'off').toLowerCase(); if (!['testnet', 'live', 'check'].includes(mode)) return { done: false, reason: 'off' };
   const tg = telegram(env); send = send || tg.send; updates = updates || tg.updates;
-  const day = new Date(now).toISOString().slice(0, 10).replace(/-/g, ''), tag = mode === 'live' ? '🤖 AUTO-TRADE (LIVE)' : '🧪 AUTO-TRADE (TESTNET, fake money)';
+  const day = new Date(now).toISOString().slice(0, 10).replace(/-/g, ''), tag = tagOf(mode);
   const st = readState(stateFile), k = st.keep = Object.assign({ fails: 0 }, st.keep, { at: now }); // at: proof for the morning run that this is still running
   st.notified = st.notified && st.notified.day === day ? st.notified : { day, said: [] };
   const out = [], once = t => { if (!st.notified.said.includes(t)) { st.notified.said.push(t); out.push(t); } }, end = async r => { if (out.length) await send(`${tag}\n${out.join('\n')}`).catch(() => {}); writeState(stateFile, st); return r; };
+  await readCommands({ st, env, send, updates, tag, now });
+  if (st.sellAll) return sellAll({ st, env, mode, fetchFn, send, tag, day, wait, save: () => writeState(stateFile, st), scanFile });
   if (mode === 'check') return end({ done: true, reason: 'check-only: nothing to keep' });
-  await readCommands({ st, env, send, updates, tag }); if (st.paused) return end({ done: false, reason: 'paused' });
+  if (st.paused) return end({ done: false, reason: 'paused' });
   const guard = st.guard || {}, coins = Object.keys(guard); if (!coins.length) return end({ done: true, moved: 0 });
   const cfg = Object.assign({}, DEFAULTS, settings(env)), bx = connect(env, mode, fetchFn), bare = [], faults = []; let moved = 0, badKey = null;
   try {

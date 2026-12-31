@@ -511,6 +511,41 @@ const { fakeAccount, KEY, INST } = require('../dev/fakeaccount'); // the account
   const { keeper } = require('./keeper');
   const keep = async (fx, env = {}, o = {}) => { const sent = [], code = process.exitCode, r = await keeper({ env: Object.assign({ AUTOTRADE: 'live', BINANCE_KEY: 'k', BINANCE_SECRET: 's', TG_CHAT: '42' }, env), fetchFn: o.fetch || asBinance(fx), send: async t => sent.push(t), updates: async () => o.updates || [], wait: async () => {}, now: o.now || NOW + 36e5, stateFile: fx.stateFile }); process.exitCode = code; return { r, sent }; };
   const held = (rule = 60, o = {}) => { const px = { BTC: 50000, SOL: 100 }, fx = fakeAccount(Object.assign({ bal: { USDT: 0, BTC: 0.04, SOL: 5 }, px, key: KEY }, o)); fx.px = px; fx.stops.SOLUSDT = [{ triggerPrice: '81', qty: '5' }]; fs.writeFileSync(fx.stateFile, JSON.stringify({ guard: { SOL: { rule, low: 0.8, qty: 5 } } })); return fx; };
+  // ---- /sellall, the emergency button (run.js) ----
+  const tell = (text, id = 1, ageMin = 1, from = 42) => { const u = msg(id, text, 42, from); u.message.date = (NOW + 36e5) / 1000 - ageMin * 60; return u; }, both = (o = {}) => [tell('/sellall', 1, o.age), tell('/sellall yes', 2, o.age)], gone = fx => (fx.bal.BTC || 0) * 50000 < 1 && (fx.bal.SOL || 0) * 100 < 1;
+  await test('/sellall: explains itself first, and only a fresh "yes" from you sells', async () => {
+    for (const u of [tell('/sellall'), tell('/sellall yes', 1, 45), tell('/sellall yes', 1, 1, 7), tell('/sellall no'), Object.assign(tell('/sellall yes'), { message: { chat: { id: 9 }, from: { id: 9 }, text: '/sellall yes', date: (NOW + 36e5) / 1000 } })]) {
+      const fx = held(); fs.writeFileSync(fx.stateFile, JSON.stringify(Object.assign(st0(fx), { asked: NOW + 35e5 }))); // the question was just asked
+      const { sent } = await keep(fx, {}, { updates: [u] }); assert(fx.bal.BTC === 0.04 && fx.bal.SOL === 5 && at(fx).length === 1 && !st0(fx).paused, u.message.text + ' must not sell'); assert(!/Sold/.test(sent.join()), sent.join()); }
+    const a = await keep(held(), {}, { updates: [tell('/sellall')] }), b = await keep(held(), {}, { updates: [tell('/sellall yes', 1, 45)] }); assert(/ARE YOU SURE/.test(a.sent[0]) && /within 30 minutes: \/sellall yes/.test(a.sent[0]) && /Not for: a price drop/.test(a.sent[0]), a.sent.join()); assert(/nothing was sold/.test(b.sent[0]), b.sent.join());
+  });
+  await test('/sellall: takes two messages. "yes" alone only asks, and a "yes" long after the question asks again', async () => {
+    const fx = held(), t0 = NOW + 36e5, step = (text, id, min) => { const now = t0 + min * 60000, u = msg(id, text); u.message.date = now / 1000 - 60; return keep(fx, {}, { updates: [u], now }); };
+    let r = await step('/sellall yes', 1, 0); assert(/ARE YOU SURE/.test(r.sent[0]) && fx.bal.SOL === 5, '"yes" alone must only ask'); r = await step('/sellall yes', 2, 31); assert(/ARE YOU SURE/.test(r.sent[0]) && fx.bal.SOL === 5, 'the question was too long ago');
+    r = await step('/sellall yes', 3, 40); assert(r.r.done && gone(fx), 'the second step must sell: ' + JSON.stringify(r)); assert(st0(fx).asked == null, 'one question, one sale');
+  });
+  await test('/sellall yes: Bitcoin and every pick go to USDT, their stops are cancelled, and nothing is bought until /resume', async () => {
+    const fx = held(), a = await keep(fx, {}, { updates: both() }); assert(a.r.done && gone(fx) && !at(fx).length && fx.bal.USDT > 2490, JSON.stringify([a.r, fx.bal])); assert(/is finished/.test(a.sent.at(-1)), a.sent.join());
+    const s = st0(fx); assert(s.paused && !s.sellAll && !s.picks.length && !Object.keys(s.guard).length, JSON.stringify(s)); fx.calls.length = 0;
+    const b = await run(PICK, fx, {}); assert(!b.r.done && /paused/.test(b.r.reason) && gone(fx), 'it must stay out: ' + b.r.reason); const c = await run(PICK, fx, {}, NOW, [msg(3, '/resume')]); assert(c.r.done && fx.bal.SOL > 0, 'it must trade again after /resume: ' + c.r.reason);
+  });
+  await test('/sellall yes: also works from the morning run, without a scan, and leaves a coin that is not the bot\'s alone', async () => {
+    const fx = fakeAccount({ bal: { USDT: 10, BTC: 0.04, SOL: 5, XYZ: 50 }, px: { BTC: 50000, SOL: 100, XYZ: 1 }, key: KEY, anyCoin: true }); fs.writeFileSync(fx.stateFile, JSON.stringify({ picks: ['SOL'] }));
+    const us = both(); us.forEach(u => { u.message.date = NOW / 1000 - 60; }); const { r } = await run(null, fx, {}, NOW, us); assert(r.done && gone(fx) && fx.bal.XYZ === 50, JSON.stringify([r, fx.bal]));
+  });
+  await test('/sellall yes: a sale that fails is tried again every 5 minutes, the stop goes back on meanwhile, and only one warning is sent', async () => {
+    let broken = true; const fx = held(60, { fail: b => broken && b.symbol === 'SOLUSDT' && b.side === 'Sell' && !b.orderFilter }), a = await keep(fx, {}, { updates: both() });
+    assert(!a.r.done && fx.bal.BTC * 50000 < 1 && fx.bal.SOL === 5 && at(fx).length === 1 && st0(fx).sellAll, JSON.stringify([a.r, fx.bal, at(fx)])); assert(/isn't finished/.test(a.sent.join()), a.sent.join());
+    const b = await keep(fx); assert(!b.r.done && !/isn't finished/.test(b.sent.join()), 'warned twice: ' + b.sent.join()); broken = false; const c = await keep(fx); assert(c.r.done && gone(fx) && !at(fx).length && /is finished/.test(c.sent.join()), JSON.stringify([c.r, fx.bal, c.sent]));
+  });
+  await test('/sellall yes: survives Binance being down, and /resume calls it off', async () => {
+    let saved; const fx = held(), down = async () => { saved = st0(fx).sellAll; throw new Error('fetch failed'); }, a = await keep(fx, {}, { updates: both(), fetch: down }); assert(saved, 'a crash halfway would forget the command'); assert(!a.r.done && st0(fx).sellAll && fx.bal.SOL === 5, JSON.stringify(a.r));
+    const g = held(); fs.writeFileSync(g.stateFile, fs.readFileSync(fx.stateFile)); const b = await keep(g); assert(b.r.done && gone(g), 'not picked up again'); const c = await keep(fx, {}, { updates: [msg(3, '/resume')] }); assert(!st0(fx).sellAll && !st0(fx).paused && fx.bal.SOL === 5, JSON.stringify(c.r));
+  });
+  await test('/sellall yes in check-only mode: says what it would sell, sells nothing, and is answered within 5 minutes', async () => {
+    const fx = held(), { r, sent } = await keep(fx, { AUTOTRADE: 'check' }, { updates: both() }); assert(r.done && fx.bal.BTC === 0.04 && fx.bal.SOL === 5 && at(fx).length === 1, JSON.stringify(fx.bal)); assert(/nothing was sold\. It would sell: .*0\.04 BTC/.test(sent[1]) && /5 SOL/.test(sent[1]), sent.join());
+    assert(st0(fx).paused && !st0(fx).sellAll); const b = await keep(fx, { AUTOTRADE: 'check' }, { updates: [msg(3, '/status')] }); assert(/Paused/.test(b.sent[0]), b.sent.join());
+  });
   await test('stop keeper: follows a fall down in steps, never below the rule, never up, and says nothing about it', async () => {
     const fx = held(60), seen = []; for (const p of [100, 99, 96, 90, 95, 105, 84, 78, 72, 70, 66]) { fx.px.SOL = p; const { r, sent } = await keep(fx); assert(r.done, r.reason); assert(!sent.length, sent.join()); seen.push(at(fx)[0]); }
     assert.deepStrictEqual(seen, [81, 81, 77.76, 72.9, 72.9, 72.9, 68.04, 63.18, 60, 60, 60]);

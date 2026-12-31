@@ -168,4 +168,4 @@ function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, own = [],
     orders, stops: stopChanges, guard, notes, value: V, account, coreUp: scan.market.coreUp, coreShare: scan.market.coreShare };
 }
 
-module.exports = { plan, safetyStop, DEFAULTS };
+module.exports = { plan, applyLimits, safetyStop, DEFAULTS };

@@ -4,7 +4,7 @@
 //               out or trade anything but spot: so even a stolen key, or a hacked bot, can't withdraw or transfer funds.
 // 2. tripCheck  circuit breaker: a sudden fall in the managed value since the last run pauses the bot until you resume it.
 // 3. coreCheck  Bitcoin's trend and the amount to hold, recomputed from Binance's own daily prices: a faked scan can't flip the core.
-// 4. telegram commands from YOUR chat only: /stop pauses all trading; /resume and /status only from you yourself
+// 4. telegram commands from YOUR chat only: /stop pauses all trading; /resume, /status and /sellall only from you yourself
 //               (in a group chat, anyone in it may /stop, which is always safe, but only you can /resume).
 'use strict';
 
@@ -46,14 +46,16 @@ function tripCheck(state, value, maxDrop) {
 
 // Telegram updates → commands. Only messages from your own chat id count; anyone else is ignored.
 // owner: your own Telegram user id (TG_OWNER), only needed if TG_CHAT is a group
-function commands(updates, chatId, owner) {
+// "/sellall yes" counts for 30 minutes: Telegram keeps messages for a day, and an old one must never sell by surprise.
+function commands(updates, chatId, owner, now = Date.now()) {
   const out = [];
   for (const u of updates || []) {
     const m = u.message || u.edited_message; if (!m || !m.chat || String(m.chat.id) !== String(chatId)) continue;
-    const c = String(m.text || '').trim().toLowerCase().split(/[\s@]/)[0];
+    const words = String(m.text || '').trim().toLowerCase().split(/\s+/), c = words[0].split('@')[0];
     const you = m.from && (String(m.from.id) === String(chatId) || (owner && String(m.from.id) === String(owner)));
     if (c === '/stop') out.push('stop');
     else if ((c === '/resume' || c === '/status') && you) out.push(c.slice(1));
+    else if (c === '/sellall' && you) out.push(words[1] !== 'yes' ? 'sellall' : now - m.date * 1000 < 30 * 60000 ? 'sellall yes' : 'sellall late');
   }
   return out;
 }
