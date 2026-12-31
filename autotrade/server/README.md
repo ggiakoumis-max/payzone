@@ -16,7 +16,7 @@ The scan, the page and the alerts stay on GitHub. Each morning the server downlo
 | Binance's own 24-hour volume check for every new pick | A faked scan can't make the bot buy a thinly traded coin (pump-and-dump) |
 | At most 3 new picks per day, price within 5% of the signal, a real stop-loss below the price | Bad or tampered data |
 | Circuit breaker: a fall of more than 30% since the last run pauses the bot | Anything unexpected. Send `/resume` once you've checked |
-| Telegram `/stop` (only from your own chat) | Pauses everything at once. Stop-losses already on Binance stay in place. Only you can `/resume` |
+| Telegram `/stop` (only from your own chat) | Pauses everything at once. Stop-losses already on Binance stay in place, and a missing one is put back. Only you can `/resume` |
 | Bitcoin's trend recomputed from Binance's own prices (live) | A faked scan can't switch the core in or out of Bitcoin |
 | Money cap (`AT_CAP_USD`) | Limits what a mistake can cost |
 | Quiet-server alert (Healthchecks.io, optional) | The server dying, or the bot stopping, without anyone noticing |
@@ -55,7 +55,7 @@ The scan, the page and the alerts stay on GitHub. Each morning the server downlo
 - `payzone-check` on the server: a full test without trading, whatever `AUTOTRADE` is set to.
 - Telegram: `/status` for the state, `/stop` to pause, `/resume` to restart. They are answered within 5 minutes.
 - Telegram: the emergency button takes two messages. `/sellall` asks if you are sure; `/sellallyes` within 30 minutes sells
-  everything the bot holds to USDT and stops it. In check-only mode it only says what it would sell.
+  all the Bitcoin in the account, and every coin the bot holds, to USDT and stops it. In check-only mode it only says what it would sell.
 - `payzone-keys` on the server: enter or change a key. Press Enter to keep one as it is.
 - Updates: `payzone-update <commit> <fingerprint>` with the two values Claude gives you.
 - Emergency: delete the API key on Binance. The bot can do nothing without it.
