@@ -9,40 +9,96 @@
 // liquidity, DCA, USDT dominance, anchored VWAP, order blocks, 50-week average, Gann swing, Fear & Greed,
 // catch-up buys) are recorded with their results in the rulebook; their code was removed in Dec 2026.
 'use strict';
-const DAY = 864e5, gOf = iso => Date.parse(iso + 'T00:00:00Z') / DAY;
+const DAY = 864e5,
+  gOf = iso => Date.parse(iso + 'T00:00:00Z') / DAY;
 
 function runExperiments({ M, run, BASE, S19, S22, end }) {
   const BOT = { risk: 0.01, exec: 'nextOpen' }; // the bot's settings: 1% risk a pick, filled at the next day's open
-  const row = (label, o, extra) => { const P = Object.assign({}, BASE, o), a = run(P, S19), b = run(P, S22);
-    return Object.assign({ label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win }, extra); };
+  const row = (label, o, extra) => {
+    const P = Object.assign({}, BASE, o),
+      a = run(P, S19),
+      b = run(P, S22);
+    return Object.assign(
+      { label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd, trades: a.trades, win: a.win },
+      extra
+    );
+  };
 
   // harsh execution: would a bot that trades for real keep the results? (picks at 1% risk; the core with higher costs)
-  const EX = [['Backtest as now (fills at the signal close, 0.2% a trade)', {}], ['Bot fills at the next day\'s open', { exec: 'nextOpen' }],
-    ['Bot a whole day late (next day\'s close)', { exec: 'nextClose' }], ['Next open + 0.3% a trade (slippage)', { exec: 'nextOpen', cost: 0.003 }],
-    ['Next open + 0.3% + 1 in 10 buys missed', { exec: 'nextOpen', cost: 0.003, miss: true }], ['Everything harsh: a day late + 0.3% + 1 in 10 missed', { exec: 'nextClose', cost: 0.003, miss: true }]];
-  const coreRow = (label, cost) => { const P = Object.assign({}, BASE, { cost }), a = run(P, S19, end, false), b = run(P, S22, end, false);
-    return { label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd }; };
-  const exec = { picks: EX.map(([label, o]) => row(label, Object.assign({ risk: 0.01 }, o))),
-    core: [coreRow('Bitcoin core as now', undefined), coreRow('Bitcoin core, 0.3% a trade', 0.003), coreRow('Bitcoin core, 0.5% a trade', 0.005)] };
+  const EX = [
+    ['Backtest as now (fills at the signal close, 0.2% a trade)', {}],
+    ["Bot fills at the next day's open", { exec: 'nextOpen' }],
+    ["Bot a whole day late (next day's close)", { exec: 'nextClose' }],
+    ['Next open + 0.3% a trade (slippage)', { exec: 'nextOpen', cost: 0.003 }],
+    ['Next open + 0.3% + 1 in 10 buys missed', { exec: 'nextOpen', cost: 0.003, miss: true }],
+    ['Everything harsh: a day late + 0.3% + 1 in 10 missed', { exec: 'nextClose', cost: 0.003, miss: true }]
+  ];
+  const coreRow = (label, cost) => {
+    const P = Object.assign({}, BASE, { cost }),
+      a = run(P, S19, end, false),
+      b = run(P, S22, end, false);
+    return { label, s2019: a.final, dd2019: a.dd, s2022: b.final, dd2022: b.dd };
+  };
+  const exec = {
+    picks: EX.map(([label, o]) => row(label, Object.assign({ risk: 0.01 }, o))),
+    core: [
+      coreRow('Bitcoin core as now', undefined),
+      coreRow('Bitcoin core, 0.3% a trade', 0.003),
+      coreRow('Bitcoin core, 0.5% a trade', 0.005)
+    ]
+  };
 
   // sizing by strength: risk multiplier by momentum tier (top = strongest 20% of coins that day, upper = next 30%, lower = the rest)
-  const TILTS = [['Same size for every pick (v1.1)', { top: 1, upper: 1, lower: 1 }], ['Strong 1.25×, weak 0.75×', { top: 1.25, upper: 1.25, lower: 0.75 }],
-    ['Top 1.25×, weak 0.75×', { top: 1.25, upper: 1, lower: 0.75 }], ['Top 1.5×, weak 0.5× (now)', { top: 1.5, upper: 1, lower: 0.5 }],
-    ['Skip the weakest tier', { top: 1, upper: 1, lower: 0 }], ['Top 1.5× only', { top: 1.5, upper: 1, lower: 1 }]];
+  const TILTS = [
+    ['Same size for every pick (v1.1)', { top: 1, upper: 1, lower: 1 }],
+    ['Strong 1.25×, weak 0.75×', { top: 1.25, upper: 1.25, lower: 0.75 }],
+    ['Top 1.25×, weak 0.75×', { top: 1.25, upper: 1, lower: 0.75 }],
+    ['Top 1.5×, weak 0.5× (now)', { top: 1.5, upper: 1, lower: 0.5 }],
+    ['Skip the weakest tier', { top: 1, upper: 1, lower: 0 }],
+    ['Top 1.5× only', { top: 1.5, upper: 1, lower: 1 }]
+  ];
   const tilt = TILTS.map(([label, t]) => row(label, Object.assign({}, BOT, { tilt: t }), { tilt: t }));
 
   // breadth filter: share of the 50 most-traded coins above their own 200-day average needed for new picks
-  const breadth = [['As now (breadth ≥ 40%)', {}], ['No breadth filter (v1.2)', { breadth: 0 }], ['Breadth ≥ 50%', { breadth: 0.5 }],
-    ['Breadth ≥ 60%', { breadth: 0.6 }]].map(([label, o]) => row(label, Object.assign({}, BOT, o)));
+  const breadth = [
+    ['As now (breadth ≥ 40%)', {}],
+    ['No breadth filter (v1.2)', { breadth: 0 }],
+    ['Breadth ≥ 50%', { breadth: 0.5 }],
+    ['Breadth ≥ 60%', { breadth: 0.6 }]
+  ].map(([label, o]) => row(label, Object.assign({}, BOT, o)));
 
   // Earn recall: how much interest it gives up, and whether the cash was out of Earn in time for every core buy
-  const st = M.btcEarn, B = M.btc, buys = [];
-  for (let i = 1; i < st.length; i++) if (st[i] && st[i - 1] && st[i].stage === 'up' && st[i - 1].stage !== 'up' && B.d.t[i] >= gOf(S19))
-    buys.push({ date: new Date(B.d.t[i] * DAY).toISOString().slice(0, 10), out1: !(st[i - 1].share > 0), out2: !(st[Math.max(0, i - 2)].share > 0) });
-  const runs = [['All waiting cash at 4% (old assumption)', {}], ['Earn recall rule', { earn: 'recall' }], ['No Earn at all', { earn: 'none' }]].map(([label, o]) => {
+  const st = M.btcEarn,
+    B = M.btc,
+    buys = [];
+  for (let i = 1; i < st.length; i++)
+    if (st[i] && st[i - 1] && st[i].stage === 'up' && st[i - 1].stage !== 'up' && B.d.t[i] >= gOf(S19))
+      buys.push({
+        date: new Date(B.d.t[i] * DAY).toISOString().slice(0, 10),
+        out1: !(st[i - 1].share > 0),
+        out2: !(st[Math.max(0, i - 2)].share > 0)
+      });
+  const runs = [
+    ['All waiting cash at 4% (old assumption)', {}],
+    ['Earn recall rule', { earn: 'recall' }],
+    ['No Earn at all', { earn: 'none' }]
+  ].map(([label, o]) => {
     const P = Object.assign({}, BASE, BOT, o);
-    return { label, s2019: run(P, S19).final, s2022: run(P, S22).final, core2019: run(P, S19, end, false).final, core22: run(P, S22, end, false).final }; });
-  const earn = { runs, buys: buys.length, ready2days: buys.filter(x => x.out2).length, ready1day: buys.filter(x => x.out1).length, late: buys.filter(x => !x.out2) };
+    return {
+      label,
+      s2019: run(P, S19).final,
+      s2022: run(P, S22).final,
+      core2019: run(P, S19, end, false).final,
+      core22: run(P, S22, end, false).final
+    };
+  });
+  const earn = {
+    runs,
+    buys: buys.length,
+    ready2days: buys.filter(x => x.out2).length,
+    ready1day: buys.filter(x => x.out1).length,
+    late: buys.filter(x => !x.out2)
+  };
 
   return { exec, tilt, breadth, earn };
 }
