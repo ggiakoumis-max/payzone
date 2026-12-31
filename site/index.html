@@ -31,7 +31,7 @@
     <div class="strata" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
   </header>
 
-  <div class="nudge only-claude" id="mirrorNote">Copy of your GitHub Pay Zone: the same scan, plan and stress test, copied from GitHub at 11:47 am and 4:47 pm Brisbane each day. Log trades on your GitHub page: <a href="https://ggiakoumis-max.github.io/payzone/" target="_blank" rel="noopener">ggiakoumis-max.github.io/payzone</a>.</div>
+  <div class="nudge only-claude" id="mirrorNote">Copy of your GitHub Pay Zone: the same scan, plan and stress test, copied from GitHub at 10:52 am Brisbane each day. Log trades on your GitHub page: <a href="https://ggiakoumis-max.github.io/payzone/" target="_blank" rel="noopener">ggiakoumis-max.github.io/payzone</a>.</div>
   <div class="stale" id="staleBanner" role="alert" hidden></div>
   <details class="health" id="health" hidden></details>
   <div class="strip" id="strip" aria-live="polite"></div>
@@ -87,7 +87,7 @@
       <button type="button" class="btn sm" id="bkTg">Copy for Telegram alerts</button>
       <span class="mt-msg" id="bkMsg"></span>
     </div>
-    <p class="note"><b>Actions, most urgent first:</b> <b class="g4">SELL</b> Pay Zone has exited, so sell on Binance. <b class="g3">NEAR STOP</b> the price is within 5% of the exit stop: if the next 10 am daily close is below it, sell. <b class="g3">SET / RAISE STOP</b> set your Binance stop-loss to the safety price shown, then tap Done. <b class="g3">WAITING</b> you bought before Pay Zone's buy signal. <b class="g1">HOLD</b> nothing to do. <b>Stop</b> is the exit level, checked on the daily close; the Binance stop-loss sits lower as a safety net so a quick dip during the day doesn't sell you early. <b>If stopped</b> is your result at the exit stop after Binance's 0.1% fees, shown as a share of your account: green within your risk rule, amber a bit over, red too big. Your trades are saved in this browser on this device only (not shared with other devices or anyone else).</p>
+    <p class="note"><b>Actions, most urgent first:</b> <b class="g4">SELL</b> Pay Zone has exited, so sell on Binance. <b class="g3">NEAR STOP</b> the price is within 5% of the exit stop: if the next 10 am daily close is below it, sell. <b class="g3">SET / RAISE STOP</b> set your Binance stop-loss to the safety price shown, then tap Done. <b class="g3">WAITING</b> you bought before Pay Zone's buy signal. <b class="g1">HOLD</b> nothing to do. <b>Stop</b> is the exit level, checked on the daily close; the Binance stop-loss usually sits lower, as a safety net, so a quick dip during the day doesn't sell you early. On coins with very big swings it can't: Binance refuses a stop more than 20% below the price, so a sharp dip can sell those sooner. <b>If stopped</b> is your result at the exit stop after Binance's 0.1% fees, shown as a share of your account: green within your risk rule, amber a bit over, red too big. Your trades are saved in this browser on this device only (not shared with other devices or anyone else).</p>
   </section>
 
   <section style="display:flex;flex-direction:column;gap:12px" id="picksSec">
@@ -136,7 +136,7 @@
       <li><b>Buy:</b> a daily close above the 200-day average and above the highest price of the previous 55 days.</li>
       <li><b>Size:</b> up to 8 picks, each sized so hitting its stop loses 1.5% of the account, times 1.5 for the strongest 20% of coins by momentum and 0.5 for the weakest half (max 40% in one coin), funded in rank order.</li>
       <li><b>Sell:</b> when a daily close (10:00 am Brisbane) drops below the trailing stop: the best close since buying minus 3.5 × ATR (average daily range), tightened to 2 × ATR after a 100% rise in 15 days.</li>
-      <li><b>On Binance:</b> set a stop-loss at the safety price shown (2 × ATR below the exit stop). It's a safety net for crashes; the normal exit is the daily close. A stop-loss right at the exit level gets triggered by quick dips during the day and cut results by about a fifth in testing.</li>
+      <li><b>On Binance:</b> set a stop-loss at the safety price shown (2 × ATR below the exit stop, but no more than 19% below the price, because Binance refuses one more than 20% below). It's a safety net for crashes; the normal exit is the daily close. A stop-loss right at the exit level gets triggered by quick dips during the day and cut results by about a fifth in testing.</li>
     </ul>
     <p class="note">Left out: stablecoins, wrapped and staked coins, gold tokens, and coins with less than about 7 months of history. <span id="toonew"></span></p>
   </section>
