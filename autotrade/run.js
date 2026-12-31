@@ -216,6 +216,11 @@ async function execute(bx, orders, px, day, { stops = {}, wait = pause, done = [
       }
       if (free == null) free = (await bx.freeBalances()).USDT || 0;
       total = Math.min(o.usdt, Math.floor(free * 0.999 * 100) / 100);
+      // Paid for by a sale that failed: buying with what little is there would leave a tiny pick that is never topped up. The next run does both
+      if (o.symbol !== 'BTC' && total < o.usdt * 0.9 && failed.some(f => !f.buy)) {
+        done.push(`⚠️ Skipped buying ${o.symbol} for now: the sale that pays for it didn't go through`);
+        continue;
+      }
       if (total < o.least) {
         done.push(`⚠️ Skipped buying ${o.symbol}: not enough USDT free right now`);
         continue;

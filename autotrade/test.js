@@ -698,6 +698,32 @@ const { fakeAccount, KEY, INST } = require('../dev/fakeaccount'); // the account
       'back on, as far down as Binance takes'
     );
   });
+  await test('swapping coins: if the sale fails, the new pick waits for the next run and is then bought at its full size', async () => {
+    let stuck = true;
+    const fx = fakeAccount({
+      bal: { USDT: 20, SOL: 5, BTC: 0.02 },
+      px: { BTC: 50000, SOL: 100, ETH: 3000 },
+      fail: b => stuck && b.symbol === 'SOLUSDT' && b.side === 'Sell' && !b.orderFilter
+    });
+    fx.stops.SOLUSDT = [{ triggerPrice: '85', qty: '5' }];
+    const swap = scanOf({
+      picks: [{ sym: 'ETH', type: 'buy', entry: 3000, risk: 0.1, safety: 2700 }],
+      coins: [
+        { sym: 'SOL', status: 'out' },
+        { sym: 'ETH', status: 'buy', safety: 2700 }
+      ]
+    });
+    const a = await run(swap, fx, {});
+    process.exitCode = 0;
+    assert(!a.r.done && /Skipped buying ETH for now/.test(a.sent[0]), a.sent[0]);
+    assert(!(fx.bal.ETH > 0), 'a tiny pick was bought with the leftover cash');
+    assert.strictEqual(fx.stops.SOLUSDT.length, 1, 'the coin that is still held keeps its stop-loss');
+    stuck = false;
+    const b = await run(swap, fx, {});
+    assert(b.r.done && fx.bal.SOL < 1e-3, 'the sale goes through on the next run');
+    assert(Math.abs(fx.bal.ETH * 3000 - 152) < 3, `the pick should be about $152, not $${fx.bal.ETH * 3000}`);
+    assert.strictEqual(fx.stops.ETHUSDT.length, 1, 'ETH has its stop-loss');
+  });
   await test('a failed core buy still leaves the new pick with its stop-loss', async () => {
     const fx = fakeAccount({ bal: { USDT: 2000 }, px: { BTC: 50000, SOL: 100 }, fail: b => b.symbol === 'BTCUSDT' });
     const { r } = await run(
