@@ -19,7 +19,7 @@ const fs = require('fs'),
   path = require('path');
 const { client } = require('./binance');
 const { plan, applyLimits, safetyStop, DEFAULTS } = require('./plan');
-const { telegram } = require('./telegram');
+const { telegram, reliable } = require('./telegram');
 const { keyCheck, tripCheck, coreCheck, commands } = require('./guard');
 const { accountCheck, dryRunCheck } = require('./check');
 const { checkOnly } = require('./checkonly');
@@ -401,6 +401,7 @@ If USDT itself is in trouble, don't use it.
 
 To go ahead, tap /sellallyes within 30 minutes. The bot reads messages every 5 minutes, so it can take that long to act.
 To leave everything as it is, do nothing.`;
+const DEAF = 3; // this many failed tries in a row (15 minutes) before saying that messages can't be read
 async function readCommands({ st, env, send, updates, tag, now }) {
   try {
     const cmds = commands(
@@ -412,6 +413,8 @@ async function readCommands({ st, env, send, updates, tag, now }) {
       env.TG_OWNER,
       now
     );
+    if (st.deaf && st.deaf.told) await send(`${tag}\n🟢 The bot can read your Telegram messages again.`).catch(() => {});
+    delete st.deaf;
     for (const c of cmds) {
       if (c === 'stop') {
         st.paused = 'you sent /stop';
@@ -448,8 +451,18 @@ async function readCommands({ st, env, send, updates, tag, now }) {
     }
   } catch (e) {
     log("Couldn't read Telegram commands:", e.message);
+    st.deaf = Object.assign({ n: 0 }, st.deaf);
+    st.deaf.n++;
+    if (st.deaf.n >= DEAF && !st.deaf.told) {
+      st.deaf.told = true;
+      await send(
+        `${tag}\n🔴 The bot can't read your Telegram messages, so /stop, /resume and /sellall don't work right now. It keeps trying, and says so when they work again. To stop it before then, delete its API key on Binance.`
+      ).catch(() => {});
+    }
   }
 }
+// true: your messages haven't been readable for 15 minutes or more
+const isDeaf = st => !!st.deaf && st.deaf.n >= DEAF;
 
 // /sellall, confirmed: sells Bitcoin and every coin the bot manages. Run by whichever comes first, the stop keeper or the morning run, and tried
 // again on each run until nothing is left (st.sellAll). It needs no fresh scan and doesn't look at the key's permissions: getting out must
@@ -526,14 +539,18 @@ async function switchedOff({ env, send, stateFile, now }) {
   }
   const reason = `the setting AUTOTRADE=${env.AUTOTRADE} doesn't make sense (use off, check, testnet or live)`,
     day = new Date(now).toISOString().slice(0, 10).replace(/-/g, ''),
-    st = readState(stateFile);
+    st = readState(stateFile),
+    post = reliable(st, send, now);
   log('Auto-trade stopped:', reason);
   st.notified = st.notified && st.notified.day === day ? st.notified : { day, said: [] };
   if (!st.notified.said.includes(reason)) {
     st.notified.said.push(reason);
-    await send(
+    await post.send(
       `🤖 PAY ZONE BOT\n🔴 Not running: ${reason}. Nothing is traded and no stop-loss is looked after until it is fixed. Stop-losses already on Binance stay in place.`
     ).catch(() => {});
+    writeState(stateFile, st);
+  } else if (st.unsent) {
+    await post.late();
     writeState(stateFile, st);
   }
   process.exitCode = 1;
@@ -571,6 +588,10 @@ async function main({
   const st = readState(stateFile);
   st.notified = st.notified && st.notified.day === day ? st.notified : { day, said: [] };
   const save = () => writeState(stateFile, st);
+  const direct = send, // the check-only report: if it fails, the next run makes a new one
+    post = reliable(st, send, now);
+  send = post.send;
+  await post.late();
   let trading = null; // once orders may have gone out: what was done so far
   // stops for today; the same notice goes to Telegram at most once a day (the server checks several times each morning)
   const halt = async (reason, failed) => {
@@ -630,7 +651,7 @@ async function main({
     } catch (e) {
       return halt(`the check-only run failed: ${e.message}`, true);
     }
-    const sent = await send(c.text).then(
+    const sent = await direct(c.text).then(
       x => !/skipped/.test(x),
       () => false
     );
@@ -787,6 +808,7 @@ module.exports = {
   MODES,
   modeOf,
   switchedOff,
+  isDeaf,
   tagOf,
   settings,
   settingsProblem,

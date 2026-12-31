@@ -1979,6 +1979,102 @@ const { fakeAccount, KEY, INST } = require('../dev/fakeaccount'); // the account
     assert(!c.r.done && /can't be moved: .*must never have/.test(c.sent.join()), c.sent.join());
     assert.deepStrictEqual(at(f3), [81]);
   });
+  // ---- alerts: Telegram itself in trouble ----
+  // looks: what Telegram does at each 5-minute look: { down: can't send, deaf: can't read }
+  const looks = async (fx, list, env = {}) => {
+    const got = [],
+      codes = [];
+    let tries = 0;
+    for (const [i, l] of list.entries()) {
+      process.exitCode = 0;
+      await require('./keeper').keeper({
+        env: Object.assign({ AUTOTRADE: 'testnet', BINANCE_KEY: 'k', BINANCE_SECRET: 's', TG_CHAT: '42' }, env),
+        fetchFn: asBinance(fx),
+        send: async t => {
+          tries++;
+          if (l.down) throw new Error('Telegram is down');
+          got.push(t);
+        },
+        updates: async () => {
+          if (l.deaf) throw new Error('Telegram Conflict');
+          return l.says || [];
+        },
+        wait: async () => {},
+        now: NOW + i * 300000,
+        stateFile: fx.stateFile
+      });
+      codes.push(process.exitCode || 0);
+    }
+    process.exitCode = 0;
+    return { got, codes, tries };
+  };
+  await test('alerts: a warning that Telegram could not take is sent, once, when Telegram is back', async () => {
+    const fx = fakeAccount({ bal: { USDT: 20, SOL: 5 }, px: { BTC: 50000, SOL: 100 }, fail: b => b.orderFilter === 'tpslOrder' });
+    fs.writeFileSync(fx.stateFile, JSON.stringify({ picks: ['SOL'], guard: { SOL: { rule: 85, low: 0.8, tick: 0.01, qty: 5 } } }));
+    const { got } = await looks(fx, [{ down: 1 }, { down: 1 }, {}, {}, {}]);
+    assert.strictEqual(got.length, 1, got.join('\n---\n'));
+    assert(/Sent late: Telegram couldn't be reached at 2026-12-23 00:20 UTC/.test(got[0]) && /SOL may have NO stop-loss/.test(got[0]), got[0]);
+    assert(!st0(fx).unsent, 'nothing is left waiting');
+  });
+  await test('alerts: the morning run keeps its message too, and an outage costs one try, not one for every message', async () => {
+    const { reliable, parts } = require('./telegram');
+    const fx = fakeAccount({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
+    const go = async down => {
+      const sent = [];
+      fs.writeFileSync(file, JSON.stringify(scanOf()));
+      await main({
+        env: { AUTOTRADE: 'testnet', BINANCE_KEY: 'k', BINANCE_SECRET: 's', TG_CHAT: '42' },
+        fetchFn: asBinance(fx),
+        send: async t => {
+          if (down) throw new Error('down');
+          sent.push(t);
+        },
+        wait: async () => {},
+        updates: async () => [],
+        now: NOW,
+        scanFile: file,
+        stateFile: fx.stateFile
+      });
+      return sent;
+    };
+    await go(true);
+    const sent = await go(false);
+    assert(sent.length === 1 && /Sent late/.test(sent[0]) && /Bought BTC/.test(sent[0]), sent.join('\n---\n'));
+    let tries = 0;
+    const st = {},
+      bad = async () => {
+        tries++;
+        throw new Error('down');
+      };
+    const r = reliable(st, bad, NOW);
+    for (let i = 0; i < 30; i++) await r.send('m' + i);
+    assert.strictEqual(tries, 1);
+    assert(st.unsent.length === 20 && st.unsent[19].text === 'm29', 'at most 20 are kept, the newest ones');
+    await reliable(st, bad, NOW).late();
+    assert(tries === 2 && st.unsent.length === 20, 'still down: one try, nothing lost');
+    const out = [];
+    await reliable(st, async t => out.push(t), NOW + 60000).late();
+    assert(out.length === 20 && /m10$/.test(out[0]) && /m29$/.test(out[19]) && !st.unsent, 'all of them, in order');
+    st.unsent = [{ at: NOW, text: 'old' }];
+    await reliable(st, async t => out.push(t), NOW + 25 * 3600000).late();
+    assert(out.length === 20 && !st.unsent, 'a day-old message is no use any more');
+    const long = Array.from({ length: 300 }, (_, i) => `line ${i} of a very long report`).join('\n'),
+      p = parts(long);
+    assert(p.length > 1 && p.every(x => x.length <= 4000) && p.join('\n') === long, 'a long message goes out in parts, with nothing lost');
+    assert.deepStrictEqual(parts('a\n\nb'), ['a\n\nb']);
+  });
+  await test("alerts: you are told when the bot can't read your /stop, and when it can again; no \"still here\" ping meanwhile", async () => {
+    for (const AUTOTRADE of ['testnet', 'check']) {
+      const fx = fakeAccount({ bal: { USDT: 100 }, px: { BTC: 50000 } });
+      const deaf = { deaf: 1 },
+        { got, codes } = await looks(fx, [deaf, deaf, {}, deaf, deaf, deaf, deaf, deaf, { says: [msg(1, '/stop')] }, {}], { AUTOTRADE });
+      assert.strictEqual(got.length, 3, got.join('\n---\n'));
+      assert(/can't read your Telegram messages, so \/stop, \/resume and \/sellall don't work/.test(got[0]), got[0]);
+      assert(/can read your Telegram messages again/.test(got[1]) && /Paused by your \/stop/.test(got[2]), got.join('\n---\n'));
+      assert.deepStrictEqual(codes, [0, 0, 0, 0, 0, 1, 1, 1, 0, 0]);
+      assert(st0(fx).paused && !st0(fx).deaf);
+    }
+  });
   await test('stop keeper: every look leaves a time stamp, also with nothing to keep and in check-only mode', async () => {
     for (const [o, g] of [
       [{}, null],

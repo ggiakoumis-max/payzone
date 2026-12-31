@@ -17,13 +17,14 @@ const {
   readState,
   writeState,
   readCommands,
+  isDeaf,
   sellAll,
   setStop,
   trade,
   log
 } = require('./run');
 const { safetyStop, DEFAULTS } = require('./plan');
-const { telegram } = require('./telegram');
+const { telegram, reliable } = require('./telegram');
 const { keyCheck } = require('./guard');
 const pair = s => s + 'USDT',
   pause = ms => new Promise(r => setTimeout(r, ms));
@@ -48,6 +49,9 @@ async function keeper({
   const st = readState(stateFile),
     k = (st.keep = Object.assign({ fails: 0 }, st.keep, { at: now })); // at: proof for the morning run that this is still running
   st.notified = st.notified && st.notified.day === day ? st.notified : { day, said: [] };
+  const post = reliable(st, send, now);
+  send = post.send;
+  await post.late();
   const out = [],
     once = t => {
       if (!st.notified.said.includes(t)) {
@@ -61,6 +65,7 @@ async function keeper({
       return r;
     };
   await readCommands({ st, env, send, updates, tag, now });
+  if (isDeaf(st)) process.exitCode = 1; // no "still here" ping: Healthchecks.io is then the only one that can still tell you
   if (st.sellAll)
     return sellAll({ st, env, mode, fetchFn, send, tag, day, wait, save: () => writeState(stateFile, st), scanFile });
   if (mode === 'check') return end({ done: true, reason: 'check-only: nothing to keep' });
