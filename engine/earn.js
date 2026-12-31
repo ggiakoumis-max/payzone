@@ -19,14 +19,22 @@ const WHY = {
   bear: 'Bitcoin is well below its 150-day average: 90% of the cash in Earn, 10% ready'
 };
 
-const smaAt = (C, i, n) => { if (i < n - 1) return null; let s = 0; for (let k = i - n + 1; k <= i; k++) s += C[k]; return s / n; };
+const smaAt = (C, i, n) => {
+  if (i < n - 1) return null;
+  let s = 0;
+  for (let k = i - n + 1; k <= i; k++) s += C[k];
+  return s / n;
+};
 
 // One stage per daily close (null until there are 150 closes). Walks the history, so the 5-day rule is exact.
 function earnStages(C, P = EARN) {
-  const out = Array(C.length).fill(null), share = SHARE(P);
-  let prev = null, deepRun = 0;
+  const out = Array(C.length).fill(null),
+    share = SHARE(P);
+  let prev = null,
+    deepRun = 0;
   for (let i = 0; i < C.length; i++) {
-    const slow = smaAt(C, i, P.slowN), fast = smaAt(C, i, P.fastN);
+    const slow = smaAt(C, i, P.slowN),
+      fast = smaAt(C, i, P.fastN);
     if (!(slow > 0) || !(fast > 0)) continue;
     const gap = C[i] / slow - 1;
     let stage;
@@ -53,6 +61,7 @@ function earnNow(C, P = EARN) {
 }
 
 const ICON = { up: '🟢', flip: '🟠', turning: '🟡', bear: '🔵' };
-const earnLine = e => e ? `${ICON[e.stage]} Earn: ${Math.round(e.share * 100)}% of waiting cash in Binance Earn · ${e.why}` : null;
+const earnLine = e =>
+  e ? `${ICON[e.stage]} Earn: ${Math.round(e.share * 100)}% of waiting cash in Binance Earn · ${e.why}` : null;
 
 module.exports = { earnStages, earnNow, earnLine };
