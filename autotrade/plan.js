@@ -23,7 +23,7 @@ const DEFAULTS = {
   stopFar: 0.19,        // furthest a safety stop may sit below today's price: Binance refuses one more than 20% below. A rule that asks for further gets this
   stopFarMove: 0.03,    // a stop held at that limit follows the price, so it is moved only when it is this far off (not on every run)
   stopKeep: 0.02,       // during the day keeper.js lowers a stop that is this far above where it could be
-  rules: 'Pay Zone v1.4' // the model version this auto-trader was built and tested for
+  rules: 'Pay Zone v1.5' // the model version this auto-trader was built and tested for
 };
 
 const isHeld = c => c && (c.status === 'in' || c.status === 'buy');
@@ -43,22 +43,24 @@ function safetyCheck(scan, px, cfg, now) {
   return null;
 }
 
-// 2. Picks (only with scope core+picks): sell what the model has exited, keep what it holds, buy fresh signals.
+// 2. Picks (only with scope core+picks): sell what the model has exited, keep what it holds, buy fresh signals. One light for everything:
+// when the core rule is out of Bitcoin, every pick is sold and none is bought.
 // Only coins in today's scan are managed: anything else in the account (a stablecoin, a reward token, a coin that left the
 // top 100) is left alone and not counted, and the Telegram report says so.
 // own: picks this bot bought. If the scan ever has no data for one, it is kept, still counted, and a warning goes out.
 function planPicks(scan, bal, px, value, V, cfg, coins, turnover, own, inst) {
   const held = Object.keys(bal).filter(s => s !== 'USDT' && s !== 'BTC' && (coins.has(s) || own.has(s)) && px[s] > 0 && value(s) >= cfg.minUsd);
-  const sells = [], buys = [], stops = [];
+  const sells = [], buys = [], stops = [], green = scan.market.coreUp;
   let used = 0;
   held.forEach(s => {
     const c = coins.get(s);
+    if (!green) { sells.push({ type: 'sell', symbol: s, qty: bal[s], why: `the market light is no longer green: ${s} to USDT` }); return; }
     if (!c) { used += value(s); return; } // the bot's own pick, no data today: hold it, its stop-loss on Binance stays
     if (!isHeld(c)) { sells.push({ type: 'sell', symbol: s, qty: bal[s], why: `Pay Zone has exited ${s}` }); return; }
     used += value(s);
     if (c.safety > 0) stops.push({ symbol: s, trigger: c.safety });
   });
-  if (scan.market.btcUp && scan.market.breadthOk !== false) { // new picks need Bitcoin above its 200-day and enough breadth
+  if (green && scan.market.btcUp && scan.market.breadthOk !== false) { // new picks need the light green, Bitcoin above its 200-day and enough breadth
     const slots = cfg.maxPicks - held.filter(s => !coins.has(s) || isHeld(coins.get(s))).length;
     const fresh = (scan.picks || []).filter(k => k.type === 'buy' && px[k.sym] > 0 && value(k.sym) < cfg.minUsd);
     fresh.slice(0, Math.max(0, Math.min(slots, cfg.maxBuys))).forEach(k => {
@@ -130,7 +132,7 @@ function plan({ scan, bal, px, inst = {}, stops = {}, turnover = null, own = [],
   const others = Object.keys(bal).filter(s => s !== 'USDT' && s !== 'BTC' && value(s) >= cfg.minUsd);
   const pickCoins = picksOn ? others.filter(s => (coins.has(s) || mine.has(s)) && px[s] > 0) : [];
   const notes = picksOn ? others.filter(s => !coins.has(s) && !mine.has(s)).map(s => `ℹ️ ${s} is in the account but not in today's scan: left alone (not sold, not counted)`) : [];
-  if (picksOn) others.filter(s => !coins.has(s) && mine.has(s)).forEach(s => notes.push(`🔴 CHECK ${s}: the bot holds it, but today's scan has no data for it. Its stop-loss on Binance ${(stops[s] || []).length ? `stays at $${stops[s][0].triggerPrice} and isn't trailing` : 'is MISSING'}, and an exit can't be signalled. If this message comes again tomorrow, look after it by hand.`));
+  if (picksOn && scan.market.coreUp) others.filter(s => !coins.has(s) && mine.has(s)).forEach(s => notes.push(`🔴 CHECK ${s}: the bot holds it, but today's scan has no data for it. Its stop-loss on Binance ${(stops[s] || []).length ? `stays at $${stops[s][0].triggerPrice} and isn't trailing` : 'is MISSING'}, and an exit can't be signalled. If this message comes again tomorrow, look after it by hand.`));
   const total = (bal.USDT || 0) + value('BTC') + pickCoins.reduce((a, s) => a + value(s), 0);
   const V = Math.min(total, cfg.capUsd);
   // everything in the account that has a price, managed or not: what the circuit breaker watches

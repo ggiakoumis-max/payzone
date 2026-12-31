@@ -30,7 +30,7 @@ Places the model's orders on Binance spot after the daily scan. It runs on a sma
 - **Pinned code.** The server runs only a version you approved by its fingerprint (`payzone-update`).
 - **Never trades late.** Refuses more than 3 hours after the 10:00 am Brisbane close (a day late cost about 30% in testing).
 - **Never trades on odd data.** Refuses if today's scan hasn't run, Bitcoin data is missing, or Binance's price is more than 5% from the scan's.
-- **Model version lock.** Refuses if the scan's rules aren't the version it was tested for (`Pay Zone v1.4`).
+- **Model version lock.** Refuses if the scan's rules aren't the version it was tested for (`Pay Zone v1.5`).
 - **No double orders.** Compares holdings with the target, and reads every order's result back from Binance. If Binance gives no
   answer it stops sending, and the next run continues from what the account really holds.
 - **Trades are always completed.** A trade bigger than `AT_MAX_ORDER_USD` is split into several orders in the same run, and

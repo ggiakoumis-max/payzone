@@ -11,7 +11,7 @@ const test = async (name, fn) => { try { await fn(); pass++; console.log('  ok  
 
 const NOW = Date.UTC(2026, 11, 23, 0, 20);              // 10:20 am Brisbane, 15 minutes after the daily close
 const scanOf = (o = {}) => { const s = scan0(o), M = s.market; if (M && typeof M.coreUp === 'boolean' && M.coreShare == null) M.coreShare = M.coreUp ? 1 : 0; return s; }; // coreShare: all or nothing unless a test sets it
-const scan0 = (o = {}) => Object.assign({ rules: 'Pay Zone v1.4', ranAt: new Date(NOW - 5 * 60000).toISOString(),
+const scan0 = (o = {}) => Object.assign({ rules: 'Pay Zone v1.5', ranAt: new Date(NOW - 5 * 60000).toISOString(),
   market: Object.assign({ coreUp: true, btcUp: true, btcPx: 50000 }, o.market || {}), picks: o.picks || [], coins: [...(o.coins || []), ...FILLER] }, o.top || {});
 const FILLER = Array.from({ length: 60 }, (_, i) => ({ sym: 'F' + i, status: 'out' })); // a scan covers ~100 coins
 const { fakeAccount, KEY, INST } = require('../dev/fakeaccount'); // the account behind the pretend Binance, shared with the weekly deep check
@@ -164,6 +164,27 @@ const { fakeAccount, KEY, INST } = require('../dev/fakeaccount'); // the account
       assert(['fs', 'path', 'crypto'].includes(m) || files.includes(m.replace('./', '') + '.js'), f + ' needs ' + m);
     const up = fs.readFileSync(path.join(__dirname, 'server', 'update.sh'), 'utf8');
     files.forEach(f => assert(up.includes('autotrade/' + f), 'server/update.sh does not install ' + f));
+  });
+  await test('server: the "still here" ping goes out only after a healthy stop-keeper run, and trouble at Healthchecks never stops the bot', () => {
+    const fs = require('fs'), path = require('path'), { spawnSync } = require('child_process'), dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'payzone-ping-')), at = f => path.join(dir, f);
+    const sh = fs.readFileSync(path.join(__dirname, 'server', 'daily.sh'), 'utf8').replace(/\/var\/lib\/payzone|\/etc\/payzone|\/opt\/payzone/g, dir), url = 'https://hc-ping.com/12345678-1234-1234-1234-123456789abc';
+    fs.mkdirSync(at('autotrade')); fs.writeFileSync(at('daily.sh'), sh); ['keeper.js', 'run.js'].forEach(f => fs.writeFileSync(at('autotrade/' + f), 'process.exitCode = +process.env.KEEPER_RC;'));
+    fs.mkdirSync(at('bin')); fs.writeFileSync(at('bin/curl'), `#!/bin/sh\necho "$*" >> ${at('calls')}\nexit $CURL_RC\n`, { mode: 0o755 }); fs.writeFileSync(at('scan.new'), '{}');
+    const run = (arg, link, keeperRc = 0, curlRc = 0) => { fs.writeFileSync(at('env'), `AUTOTRADE=check\n${link}\n`); fs.writeFileSync(at('calls'), '');
+      const r = spawnSync('bash', [at('daily.sh'), arg], { env: Object.assign({}, process.env, { PATH: at('bin') + ':' + process.env.PATH, KEEPER_RC: keeperRc, CURL_RC: curlRc }) }); return [r.status, fs.readFileSync(at('calls'), 'utf8').split('\n').filter(l => l.includes('hc-ping')).length].join(); };
+    const on = 'HEARTBEAT_URL=' + url;
+    assert.strictEqual(run('keep', on), '0,1', 'healthy'); assert.strictEqual(run('keep', on, 1), '1,0', 'the keeper failed'); assert.strictEqual(run('keep', on, 0, 22), '0,1', 'Healthchecks is down');
+    assert.strictEqual(run('keep', 'HEARTBEAT_URL='), '0,0', 'no link'); assert.strictEqual(run('keep', ''), '0,0', 'an older settings file'); assert.strictEqual(run('check', on), '0,0', 'only the stop keeper pings');
+    assert(!fs.readFileSync(at('bot.log'), 'utf8').includes('hc-ping'), 'the link must not be in the log'); fs.rmSync(dir, { recursive: true });
+  });
+  await test('one light: when it is off, every pick is sold (even one the scan has no data for), nothing is bought, and a stranger\'s coin is left alone', async () => {
+    const s = scanOf({ market: { coreUp: false }, picks: [{ sym: 'ETH', type: 'buy', entry: 3000, risk: 0.2, safety: 2000 }], coins: [{ sym: 'SOL', status: 'in', safety: 60 }, { sym: 'ETH', status: 'buy', safety: 2000 }] });
+    const p = plan({ scan: s, bal: { USDT: 500, BTC: 0.01, SOL: 2, OWN: 50, XYZ: 50 }, px: { BTC: 50000, SOL: 100, ETH: 3000, OWN: 1, XYZ: 1 }, own: ['SOL', 'OWN'], inst: INST, now: NOW });
+    assert.deepStrictEqual(p.orders.map(o => o.type + ' ' + o.symbol).sort(), ['sell BTC', 'sell OWN', 'sell SOL']); assert(!p.stops.length && !Object.keys(p.guard).length && !p.notes.some(n => /OWN/.test(n)), 'no stop, and no warning, for a coin being sold');
+    const fx = fakeAccount({ bal: { USDT: 500, SOL: 2 }, px: { BTC: 50000, SOL: 100 } }); fx.stops.SOLUSDT = [{ triggerPrice: '81', qty: '2' }];
+    const a = await run(scanOf({ market: { coreUp: false }, coins: [{ sym: 'SOL', status: 'in', safety: 60 }] }), fx, {}); assert(a.r.done && fx.bal.SOL * 100 < 1 && !(fx.stops.SOLUSDT || []).length && !/🔴 CHECK/.test(a.sent.join()), JSON.stringify([a.r.reason, fx.bal, a.sent]));
+    const { accountCheck } = require('./check'), left = accountCheck({ scan: s, before: { bal: { SOL: 2 }, stops: {} }, after: { bal: { SOL: 2 }, stops: { SOL: [{ triggerPrice: 81, qty: 2 }] } }, px: { BTC: 50000, SOL: 100 }, own: ['SOL'], value: 200, cfg: { scope: 'core+picks' } });
+    assert(left.red.some(x => /SOL should have been sold/.test(x)), 'a pick left behind was not noticed');
   });
   // ---- safety guards (autotrade/guard.js) ----
   const { keyCheck, tripCheck, coreCheck, commands } = require('./guard');

@@ -10,7 +10,7 @@ const usd = v => '$' + (Math.round(v * 100) / 100).toLocaleString('en-US');
 function accountCheck({ scan, before, after, px, inst = {}, open = [], own = [], value, cfg, buys = 0, maxBuys = 3 }) {
   const red = [], minor = [], coins = new Map([...(scan.followed || []), ...(scan.coins || [])].map(c => [c.sym, c])), mine = new Set(own);
   const worth = (bal, s) => (bal[s] || 0) * (px[s] || 0), all = bal => (bal.USDT || 0) + Object.keys(bal).filter(s => s !== 'USDT').reduce((a, s) => a + worth(bal, s), 0);
-  const picksOn = /picks/.test(cfg.scope), held = c => c && (c.status === 'in' || c.status === 'buy');
+  const picksOn = /picks/.test(cfg.scope), held = c => scan.market.coreUp && c && (c.status === 'in' || c.status === 'buy');
   Object.keys(after.bal).forEach(s => { if (after.bal[s] < -1e-9) red.push(`the ${s} balance is negative: something was borrowed. Send /stop and check Binance`); });
 
   // coin picks: each one has a full stop-loss at the right price, and exited ones are gone
@@ -19,7 +19,7 @@ function accountCheck({ scan, before, after, px, inst = {}, open = [], own = [],
     if (s === 'USDT' || s === 'BTC' || !(after.bal[s] > 0) || !(coins.has(s) || mine.has(s))) return;
     if (!(px[s] > 0)) { if (mine.has(s)) red.push(`Binance gave no price for ${s}, which the bot holds, so it couldn't be managed`); return; }
     const w = worth(after.bal, s), c = coins.get(s); if (w < 12) { picks += w; return; } // dust
-    if (c && !held(c)) { red.push(`${s} should have been sold but ${usd(w)} is still held`); }
+    if (!scan.market.coreUp || c && !held(c)) { red.push(`${s} should have been sold but ${usd(w)} is still held`); }
     else picks += w;
     const st = after.stops[s] || [], cover = st.reduce((a, x) => a + (+x.qty || 0), 0);
     if (!st.length) red.push(`${s} (${usd(w)}) has NO stop-loss on Binance`);
