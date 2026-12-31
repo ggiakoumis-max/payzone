@@ -13,11 +13,14 @@
 const ALLOWED = ['ipRestrict', 'enableReading', 'enableSpotAndMarginTrading', 'enableFixReadOnly'];
 function keyCheck(info, mode) {
   if (info && info.testnet) return mode === 'testnet' ? null : "couldn't read the Binance key's permissions";
-  if (!info || typeof info.enableWithdrawals !== 'boolean' || typeof info.enableSpotAndMarginTrading !== 'boolean') return "couldn't read the Binance key's permissions";
+  if (!info || typeof info.enableWithdrawals !== 'boolean' || typeof info.enableSpotAndMarginTrading !== 'boolean')
+    return "couldn't read the Binance key's permissions";
   const bad = Object.keys(info).filter(k => info[k] === true && !ALLOWED.includes(k));
-  if (bad.length) return `the Binance key has permissions the bot must never have (${bad.join(', ')}). Make a new key with Spot trading only`;
+  if (bad.length)
+    return `the Binance key has permissions the bot must never have (${bad.join(', ')}). Make a new key with Spot trading only`;
   if (!info.enableSpotAndMarginTrading) return 'the Binance key is read-only, so it cannot place trades';
-  if (info.ipRestrict !== true) return "the Binance key isn't locked to your server's IP address. Lock it, so a stolen key is useless anywhere else";
+  if (info.ipRestrict !== true)
+    return "the Binance key isn't locked to your server's IP address. Lock it, so a stolen key is useless anywhere else";
   return null;
 }
 
@@ -27,13 +30,26 @@ function keyCheck(info, mode) {
 function coreCheck(closes, M, tol = 0.01) {
   const none = "couldn't confirm Bitcoin's trend from Binance's own prices";
   if (!Array.isArray(closes) || closes.length < 150 || !closes.slice(-150).every(x => x > 0) || !M) return none;
-  const last = closes[closes.length - 1], gap = n => last / (closes.slice(-n).reduce((a, x) => a + x, 0) / n) - 1, slow = gap(150), fast = gap(50), low = Math.min(slow, fast);
+  const last = closes[closes.length - 1],
+    gap = n => last / (closes.slice(-n).reduce((a, x) => a + x, 0) / n) - 1,
+    slow = gap(150),
+    fast = gap(50),
+    low = Math.min(slow, fast);
   const says = `the scan says ${M.coreUp ? 'hold Bitcoin' : 'stay out of Bitcoin'}, but Binance's own prices put it ${(slow * 100).toFixed(1)}% from its 150-day and ${(fast * 100).toFixed(1)}% from its 50-day average. The scan may be wrong or tampered with`;
-  if (Math.abs(low) >= tol && (low > 0) !== !!M.coreUp) return says;
+  if (Math.abs(low) >= tol && low > 0 !== !!M.coreUp) return says;
   if (!M.coreUp) return null;
-  let sum = 0, sq = 0; for (let i = closes.length - 60; i < closes.length; i++) { const r = Math.log(closes[i] / closes[i - 1]); sum += r; sq += r * r; }
-  const swing = Math.sqrt(Math.max(0, sq / 60 - (sum / 60) ** 2) * 365), want = swing > 0.5 ? 0.5 / swing : 1;
-  return Math.abs(want - M.coreShare) <= 0.05 ? null : `the scan wants ${Math.round(M.coreShare * 100)}% of the core in Bitcoin, but Binance's own prices say ${Math.round(want * 100)}%. The scan may be wrong or tampered with`;
+  let sum = 0,
+    sq = 0;
+  for (let i = closes.length - 60; i < closes.length; i++) {
+    const r = Math.log(closes[i] / closes[i - 1]);
+    sum += r;
+    sq += r * r;
+  }
+  const swing = Math.sqrt(Math.max(0, sq / 60 - (sum / 60) ** 2) * 365),
+    want = swing > 0.5 ? 0.5 / swing : 1;
+  return Math.abs(want - M.coreShare) <= 0.05
+    ? null
+    : `the scan wants ${Math.round(M.coreShare * 100)}% of the core in Bitcoin, but Binance's own prices say ${Math.round(want * 100)}%. The scan may be wrong or tampered with`;
 }
 
 // state: { lastValue } from the previous run · value: managed value now · maxDrop: share that trips the breaker
@@ -41,7 +57,9 @@ function tripCheck(state, value, maxDrop) {
   const last = state && state.lastValue;
   if (!(last > 0) || !(value >= 0) || !(maxDrop > 0)) return null;
   const fall = 1 - value / last;
-  return fall > maxDrop ? `the managed value fell ${Math.round(fall * 100)}% since the last run (more than the ${Math.round(maxDrop * 100)}% limit). If you moved money out yourself, or the market really fell that much, send /resume` : null;
+  return fall > maxDrop
+    ? `the managed value fell ${Math.round(fall * 100)}% since the last run (more than the ${Math.round(maxDrop * 100)}% limit). If you moved money out yourself, or the market really fell that much, send /resume`
+    : null;
 }
 
 // Telegram updates → commands. Only messages from your own chat id count; anyone else is ignored.
@@ -50,12 +68,18 @@ function tripCheck(state, value, maxDrop) {
 function commands(updates, chatId, owner, now = Date.now()) {
   const out = [];
   for (const u of updates || []) {
-    const m = u.message || u.edited_message; if (!m || !m.chat || String(m.chat.id) !== String(chatId)) continue;
-    const text = String(m.text || '').trim().toLowerCase(), c = (text.match(/^\/[a-z]+/) || [''])[0], yes = /^\/sellall(@\w+)?\s*yes\b/.test(text);
+    const m = u.message || u.edited_message;
+    if (!m || !m.chat || String(m.chat.id) !== String(chatId)) continue;
+    const text = String(m.text || '')
+        .trim()
+        .toLowerCase(),
+      c = (text.match(/^\/[a-z]+/) || [''])[0],
+      yes = /^\/sellall(@\w+)?\s*yes\b/.test(text);
     const you = m.from && (String(m.from.id) === String(chatId) || (owner && String(m.from.id) === String(owner)));
     if (c === '/stop') out.push('stop');
     else if ((c === '/resume' || c === '/status') && you) out.push(c.slice(1));
-    else if ((c === '/sellall' || yes) && you) out.push(!yes ? 'sellall' : now - m.date * 1000 < 30 * 60000 ? 'sellall yes' : 'sellall late');
+    else if ((c === '/sellall' || yes) && you)
+      out.push(!yes ? 'sellall' : now - m.date * 1000 < 30 * 60000 ? 'sellall yes' : 'sellall late');
   }
   return out;
 }
