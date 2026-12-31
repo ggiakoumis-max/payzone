@@ -1,8 +1,11 @@
-// Pay Zone Rules v1.4 (30 Dec 2026): the one copy of the trading rules.
+// Pay Zone Rules v1.5 (31 Dec 2026): the one copy of the trading rules.
 // v1.2 = v1.1 plus sizing by strength: the strongest picks get 1.5x the risk, the weakest 0.5x (stress test, Dec 2026).
 // v1.3 = v1.2 plus the breadth filter: no new picks unless 40% of the 50 most-traded coins are above their 200-day average.
 // v1.4 = v1.3 with a calmer Bitcoin core: Bitcoin only while it closes above BOTH its 150-day and 50-day averages, and less of it the
-// more its price swings (coreShare below). The coin picks are unchanged.
+// more its price swings (coreShare below).
+// v1.5 = v1.4 with one light for everything: coin picks are bought and kept only while the core rule holds Bitcoin (light green). When it
+// turns off they are all sold, and each needs a new breakout to be bought again. engine/account.js and engine/botsim.js apply it; walk() below
+// still follows each coin on its own.
 // Used by the daily scan (engine/scan.js) and the stress test (scan/backtest.js), so the two can never drift apart.
 'use strict';
 
@@ -29,8 +32,8 @@ const RULES = Object.freeze({
   tilt: Object.freeze({ top: 1.5, upper: 1, lower: 0.5 }) // risk multiplier by momentum tier: strongest 20% of coins 1.5x, next 30% 1x, rest 0.5x ("tilt" test)
 });
 
-const VERSION = 'Pay Zone v1.4';
-const SAME_PICKS = ['Pay Zone v1.3', VERSION]; // versions with the same coin-pick rules: a scan from any of them carries over its open positions and record
+const VERSION = 'Pay Zone v1.5';
+const SAME_SIGNALS = ['Pay Zone v1.4', VERSION]; // versions with the same buy and sell signals for each coin: a scan from any of them carries over its open positions and record
 // Momentum tier of a pick: where its 90-day momentum ranks among the coins that day (0 = weakest, 1 = strongest)
 const tierOf = p => p >= 0.8 ? 'top' : p >= 0.5 ? 'upper' : 'lower';
 
@@ -108,4 +111,4 @@ function walk(d, ind, P = RULES, useRS = true) {
   return { trades, open: pos };
 }
 
-module.exports = { RULES, VERSION, SAME_PICKS, coreShare, lightOf, tierOf, DAY, indicators, walk };
+module.exports = { RULES, VERSION, SAME_SIGNALS, coreShare, lightOf, tierOf, DAY, indicators, walk };

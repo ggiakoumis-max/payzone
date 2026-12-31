@@ -3,7 +3,7 @@
 //
 // Money not in picks is the "idle" pot: held in Bitcoin as far as the core rule says (engine/rules.js), the rest as cash
 // earning cashYield. Picks are bought from the pot, sized so a stop-out loses `risk` of the account (at most maxWeight
-// of it), and sold when their trade exits. Costs: `cost` per trade, plus one more on the share of the pot in Bitcoin, because
+// of it), and sold when their trade exits or the core rule goes to cash (one light for everything, rules v1.5). Costs: `cost` per trade, plus one more on the share of the pot in Bitcoin, because
 // buying a pick then means selling Bitcoin first (and selling a pick means buying Bitcoin back).
 //
 // Each caller supplies its data through hooks, so the money rules live here once:
@@ -11,8 +11,8 @@
 //   coreUp(i)            the share of the pot to hold in Bitcoin, 0 to 1 (true = 1, false = 0)
 //   exitPrice(p, i)      the price a held pick sells at on day i, or null to keep holding
 //   markPrice(p, i)      today's price for valuing a held pick, or null to keep the last one
-//   candidates(i, s)     today's buy signals, best first: [{ key, entry, risk, size?, ...extra }] (size scales risk)
-//   record(p, i, value)  what to keep about a pick when it is sold
+//   candidates(i, s)     today's buy signals, best first (none unless the core rule held Bitcoin when they were given): [{ key, entry, risk, size?, ...extra }] (size scales risk)
+//   record(p, i, value, px)  what to keep about a pick when it is sold
 //   cashShare(i)         optional: share of the cash earning cashYield on day i (Earn recall rule); default all of it
 'use strict';
 const BAND = 0.05; // the Bitcoin share is only adjusted when it is more than 5% of the pot off
@@ -29,9 +29,9 @@ function runAccount(days, h, { start = 1000, cost, cashYield, risk, maxPicks, ma
     prevBc = bc;
     const up = +h.coreUp(i), off = Math.abs(up - s.parked);
     if (off > BAND || (off > 0 && up === 0)) { s.idle *= 1 - cost * off; s.parked = up; } // small drifts are left alone, as the bot does; out means all out
-    // 2. sell picks whose trade exits today
+    // 2. sell picks whose trade exits today, and all of them when the core rule is out of Bitcoin
     for (let k = s.pos.length - 1; k >= 0; k--) {
-      const p = s.pos[k], px = h.exitPrice(p, i); if (px == null) continue;
+      const p = s.pos[k], px = h.exitPrice(p, i) ?? (up > 0 ? null : h.markPrice(p, i) ?? p.last); if (px == null) continue;
       let v = p.q * px * (1 - cost); v *= 1 - cost * s.parked;
       s.idle += v; s.closed.push(h.record(p, i, v, px)); s.pos.splice(k, 1);
     }

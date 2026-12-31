@@ -6,7 +6,7 @@
 //   klines(sym)   -> Binance-format daily candles [openTime, open, high, low, close, vol, closeTime, quoteVol], or null
 // History: v18 standalone runner; v19 (Dec 2026) shares engine/rules.js with the stress test and drops unused code paths.
 'use strict';
-const { RULES: P, VERSION, SAME_PICKS, DAY, indicators, walk, tierOf, coreShare, lightOf } = require('./rules');
+const { RULES: P, VERSION, SAME_SIGNALS, DAY, indicators, walk, tierOf, coreShare, lightOf } = require('./rules');
 const { runAccount } = require('./account');
 const { earnNow } = require('./earn');
 const { DEFAULTS: BOT } = require('../autotrade/plan');
@@ -124,7 +124,7 @@ function liveRecord(rows, btcMap, extra = [], prevLive = null, minutes = new Map
   const pctArr = (arr, v) => arr.filter(x => x != null && x < v).length / Math.max(1, arr.filter(x => x != null).length - 1);
   const old = prevLive && Array.isArray(prevLive.log) && prevLive.days ? prevLive : null, through = old ? old.days[old.days.length - 1] : '';
   const bySym = new Map([...extra, ...rows].map(r => [r.sym, r])), memo = new Map(), log = old ? old.log.slice() : [];
-  // the signals accepted at day di's close, best first
+  // the signals accepted at day di's close, best first (whatever the light: the accounts below apply it, so the old rules can be compared)
   const signals = di => {
     if (memo.has(di)) return memo.get(di);
     const t = days[di], d = day(t); let out = [];
@@ -145,8 +145,9 @@ function liveRecord(rows, btcMap, extra = [], prevLive = null, minutes = new Map
       coreUp: di => btc.rec.cs[di],
       exitPrice: (p, di) => p.tr.xt === days[di] ? p.tr.xp : null,
       markPrice: (p, di) => pxOn(p.tr.row, days[di]),
-      record: (p, di, v) => ({ sym: p.tr.sym, in: day(p.tr.et), out: day(days[di]), ret: rd(p.tr.xp / p.tr.ep * (1 - cost) * (1 - cost) - 1, 3), usd: Math.round(v - p.cost) }),
+      record: (p, di, v, px) => ({ sym: p.tr.sym, in: day(p.tr.et), out: day(days[di]), ret: rd(px / p.tr.ep * (1 - cost) * (1 - cost) - 1, 3), usd: Math.round(v - p.cost) }),
       candidates: di => {
+        if (!(btc.rec.cs[di] > 0)) return []; // picks need the core rule to hold Bitcoin
         if (withPicks && key === 'trs') return signals(di).map(x => ({ key: x.tr.sym, tr: x.tr, entry: x.tr.ep, risk: x.tr.risk, size: x.size, sc: x.sc }));
         const t = days[di]; if (!(btc.rec.c[di] > btc.rec.s200[di]) || !breadthOn(t)) return [];
         const cand = T.filter(tr => tr.et === t); if (!cand.length) return [];
@@ -159,26 +160,26 @@ function liveRecord(rows, btcMap, extra = [], prevLive = null, minutes = new Map
       open: s.pos.map(p => ({ sym: p.tr.sym, in: day(p.tr.et), entry: rd(p.tr.ep, 6), now: rd(p.last, 6), ret: rd(p.last / p.tr.ep - 1, 3), usd: Math.round(p.q * p.last - p.cost) })) };
   }
   // Bot dry run: the auto-trader's exact protocol on paper from 1 Oct (engine/botsim.js, shared with the stress test).
-  function bot(withPicks, core = i => btc.rec.cs[i]) {
+  function bot(picksAnyLight = false) {
     const at = (r, k, t) => { const i = r.rec.t.indexOf(t); return i >= 0 ? r.rec[k][i] : null; };
     const adapt = tr => tr.x || (tr.x = { sym: tr.sym, ep: tr.ep, risk: tr.risk, xp: tr.xp, exitAt: i => tr.xt === days[i],
       open: i => at(tr.row, 'o', days[i]), low: i => at(tr.row, 'l', days[i]), close: i => pxOn(tr.row, days[i]), safety: i => tr.sf[days[i]], safetyNow: tr.row.safety, candles: i => minutes.get(tr.sym + '|' + days[i]),
       turnover: i => { const v = i > 0 ? at(tr.row, 'v', days[i - 1]) : null; return v; } });
-    const r = botSim({ n: days.length, cfg: BOT, cost, label: i => day(days[i]),
+    const r = botSim({ n: days.length, cfg: BOT, cost, picksAnyLight, label: i => day(days[i]),
       btcOpen: i => btc.rec.o[i], btcClose: i => i >= 0 ? btc.rec.c[i] : null,
-      coreUp: core, picksOn: i => btc.rec.c[i] > btc.rec.s200[i] && (signals(i).length > 0 || breadthOn(days[i])),
-      cands: i => withPicks ? signals(i).map(x => ({ x: adapt(x.tr), size: x.size, sc: x.sc })) : [] });
+      coreUp: i => btc.rec.cs[i], picksOn: i => btc.rec.c[i] > btc.rec.s200[i] && (signals(i).length > 0 || breadthOn(days[i])),
+      cands: i => signals(i).map(x => ({ x: adapt(x.tr), size: x.size, sc: x.sc })) });
     r.fills = r.fills.slice(-30); r.need = r.need.map(x => [x.sym, days[x.day]]);
     return r;
   }
   const main = sim('trs', true), noRS = sim('trsNoRS', true), core = sim('trs', false);
-  let dry = null; try { dry = bot(true); } catch (e) { dry = { error: String(e).slice(0, 120) }; }
-  // the same bot on the rules before v1.4 (all in Bitcoin above the 150-day average), so the two can be compared as time goes by
-  let botV13 = null; try { const b = bot(true, i => btc.rec.c[i] > btc.rec.s150[i]); botV13 = { eq: b.eq, need: b.need }; } catch { botV13 = null; }
+  let dry = null; try { dry = bot(); } catch (e) { dry = { error: String(e).slice(0, 120) }; }
+  // the same bot on the rules before v1.5 (picks whatever the light), so the two can be compared as time goes by
+  let botOld = null; try { const b = bot(true); botOld = { eq: b.eq, need: b.need }; } catch { botOld = null; }
   // the model at the bot's settings (1% risk, no interest on cash): what the dry run is compared with, so the gap shows only the bot's timing
   let botModel = null; try { botModel = sim('trs', true, { risk: BOT.risk, noYield: true, start: DRY_START }).eq; } catch { botModel = null; }
   return { start: day(LIVE0), rules: VERSION.replace('Pay Zone ', ''), days: days.map(day), eq: main.eq, btc: btc.rec.c.map(c => Math.round(1000 * c / btc.rec.c[0] * 100) / 100), core: core.eq, noRS: noRS.eq,
-    closed: main.closed, open: main.open, inBtc: main.inBtc, bot: dry, botV13, botModel, log };
+    closed: main.closed, open: main.open, inBtc: main.inBtc, bot: dry, botOld, botModel, log };
 }
 
 async function scan(TOP, opts) {
@@ -198,7 +199,7 @@ async function scan(TOP, opts) {
 
   // coins to keep watching although they are no longer in the top list: open positions (their stop must keep trailing and their
   // exit must still be signalled, whatever their rank) and coins with a signal in the live record
-  const prev = opts.prev && SAME_PICKS.includes(opts.prev.rules) ? opts.prev : null, inList = new Set(uni.map(c => c.symbol.toUpperCase())), extra = [];
+  const prev = opts.prev && SAME_SIGNALS.includes(opts.prev.rules) ? opts.prev : null, inList = new Set(uni.map(c => c.symbol.toUpperCase())), extra = [];
   const isOpen = r => r.status === 'in' || r.status === 'buy' || r.status === 'sell';
   const before = prev ? (prev.follow || prev.coins.filter(isOpen).map(c => ({ sym: c.sym, name: c.name, px: c.px, seen: c.asOf }))) : [];
   const want = new Map(before.map(f => [f.sym, f]));
@@ -266,7 +267,7 @@ async function scan(TOP, opts) {
       coin: { trades: r.tl.length, wins: r.tl.filter(x => x.ret > 0).length }, own: r.own, entryDate: r.entryDate,
       ...(P.tilt[tierOf(mp)] !== 1 ? { size: P.tilt[tierOf(mp)] } : {}) }); // size: risk multiplier by strength (left out when it is 1)
   });
-  // market: no new picks while Bitcoin is below its 200-day average; the core follows the rule in engine/rules.js (coreShare)
+  // market: no new picks unless the core rule holds Bitcoin and Bitcoin is above its 200-day average; the core follows the rule in engine/rules.js (coreShare)
   const btcRow = rows.find(r => r.sym === 'BTC');
   // breadth filter: share of the 50 most-traded coins (Bitcoin excluded) closing above their own 200-day average
   const top = rows.filter(r => r.sym !== 'BTC' && r.qv30 != null && r.vs200 != null).sort((a, b) => b.qv30 - a.qv30).slice(0, P.pickTop);
@@ -277,18 +278,18 @@ async function scan(TOP, opts) {
     sma50: K ? rd(K.sma50, 6) : null, sma150: btcRow ? rd(btcRow.sma150, 6) : null,
     earn: btcRow && btcRow._d && btcRow._d.c ? earnNow(btcRow._d.c) : null }; // how much waiting cash may sit in Binance Earn (engine/earn.js)
   const ranked = cands.sort((a, b) => b.score - a.score).slice(0, P.maxPicks);
-  const paused = market.btcUp === false || market.breadthOk === false; // new picks need Bitcoin above its 200-day AND enough breadth
+  const paused = !market.coreUp || market.btcUp === false || market.breadthOk === false; // new picks need the light green, Bitcoin above its 200-day AND enough breadth
   const picks = paused ? [] : ranked;
   const watch = paused ? ranked.map(k => k.sym) : [];
 
-  let live; const minutes = new Map(), needs = l => [...(l.bot.need || []), ...((l.botV13 || {}).need || [])];
+  let live; const minutes = new Map(), needs = l => [...(l.bot.need || []), ...((l.botOld || {}).need || [])];
   try {
     live = liveRecord(rows, btcMap, extra, prev && prev.live);
     for (let k = 0; k < 5 && opts.candles && live && live.bot && needs(live).length; k++) { // a coin fell far in one day: fetch that day and work out what the stop keeper would have done
       for (const [s, t] of needs(live)) minutes.set(s + '|' + t, await opts.candles(s, t).catch(() => null));
       if (!needs(live).some(([s, t]) => minutes.get(s + '|' + t))) break; live = liveRecord(rows, btcMap, extra, prev && prev.live, minutes);
     }
-    if (live && live.bot) { if ((live.bot.need || []).length) live.bot.unsure = live.bot.need.length; delete live.bot.need; } if (live && live.botV13) live.botV13 = live.botV13.eq; // unsure: days counted as the worse case
+    if (live && live.bot) { if ((live.bot.need || []).length) live.bot.unsure = live.bot.need.length; delete live.bot.need; } if (live && live.botOld) live.botOld = live.botOld.eq; // unsure: days counted as the worse case
   } catch (e) { live = { error: String(e).slice(0, 120) }; }
   const out = r => ({
     sym: r.sym, name: r.name, rank: r.rank, mcap: Math.round(r.mcap), px: rd(r.px, 6), chg7d: rd(r.chg7d, 3), src: r.src, days: r.days, asOf: r.asOf,

@@ -4,8 +4,8 @@
 //
 // Each morning, with the orders decided after the previous daily close and filled at the day's open (the bot runs at
 // 10:20 am Brisbane, just after the 10:00 am close):
-//   1. sell picks the model has exited
-//   2. buy new picks: at most 3 a day, 1% risk each (times the strength multiplier), max 40% in one coin, skipped if the
+//   1. sell picks the model has exited; all of them when the core rule says out of Bitcoin (one light for everything, rules v1.5)
+//   2. buy new picks, only while the core rule holds Bitcoin: at most 3 a day, 1% risk each (times the strength multiplier), max 40% in one coin, skipped if the
 //      price is more than 5% from the signal, or if it would take the picks past the managed value
 //   3. Bitcoin core: target = the core rule's share (engine/rules.js) of everything not in picks; traded only when
 //      more than 5% (and $10) off target, except that just enough Bitcoin is always sold to pay for the day's picks, and
@@ -22,6 +22,7 @@
 // cfg.stopSlip (stress test only): the safety stop sells this much below its price, as it might in a crash.
 // cfg.ratchetStop (stress test only): the Binance safety stop may only move up. By default it also widens when the coin's daily
 // swings grow; the exit stop, which decides the sale at the daily close, never falls in either case.
+// picksAnyLight (comparison only): the rules before v1.5, where picks ignored the core rule.
 // Not modelled (no history for them): the price impact of large orders and lot-size rounding.
 //
 // Days are numbered 0..n-1. The caller describes the market through these functions:
@@ -52,7 +53,7 @@ function keepStop(candles, stop, rule, cfg) {
   return { hit: null, stop };
 }
 
-function botSim({ n, btcOpen, btcClose, coreUp, picksOn, cands, label, cfg: B, cost, start = DRY_START }) {
+function botSim({ n, btcOpen, btcClose, coreUp, picksOn, cands, label, cfg: B, cost, start = DRY_START, picksAnyLight = false }) {
   let usdt = start, btcQ = 0, pend = null;
   const need = [], pos = [], eq = [], closed = [], fills = [];
   const fill = (i, order, ref, px) => fills.push({ date: label(i), order, ref: rd(ref, 6), fill: rd(px, 6), slip: rd(px / ref - 1, 4) });
@@ -111,8 +112,8 @@ function botSim({ n, btcOpen, btcClose, coreUp, picksOn, cands, label, cfg: B, c
       if (B.ratchetStop && st > 0) st = p.best = Math.max(p.best || 0, st); const l = p.x.low(i); if (st > 0 && l != null && l <= st) { const o = p.x.open(i); sellPick(p, i, (o != null ? Math.min(o, st) : st) * (1 - (B.stopSlip || 0)), 'safety', st); } });
     // after the close: what the scan tells the bot for tomorrow
     pos.forEach(p => { const c = p.x.close(i); if (c != null) p.last = c; });
-    const on = picksOn(i);
-    pend = { coreUp: +coreUp(i), picksOn: on, buys: on ? cands(i) : [], sells: pos.filter(p => p.x.exitAt(i)) };
+    const up = +coreUp(i), green = up > 0 || picksAnyLight, on = green && picksOn(i);
+    pend = { coreUp: up, picksOn: on, buys: on ? cands(i) : [], sells: pos.filter(p => !green || p.x.exitAt(i)) };
     eq.push(Math.round((usdt + btcQ * bc + pos.reduce((a, p) => a + p.q * p.last, 0)) * 100) / 100);
   }
 
