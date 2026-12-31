@@ -20,7 +20,7 @@ Places the model's orders on Binance spot after the daily scan. It runs on a sma
 ## Safety rails
 - **Can't move money out.** Every run reads the key's permissions from Binance and refuses to trade if it can withdraw,
   transfer, or trade anything but spot. In live mode the key must also be locked to the server's IP and come from a sub-account.
-- **Your off switch.** Telegram `/stop` pauses everything, `/resume` restarts it, `/status` replies, and `/sellall`, confirmed with `/sellall yes`, sells everything the bot holds to USDT and stops it. Only your own chat counts, and only you can `/resume` or `/sellall`.
+- **Your off switch.** Telegram `/stop` pauses everything, `/resume` restarts it, `/status` replies, and `/sellall`, confirmed with `/sellallyes`, sells everything the bot holds to USDT and stops it. Only your own chat counts, and only you can `/resume` or `/sellall`.
 - **Bitcoin's trend double-checked (live).** The 50-day and 150-day signal, and how much Bitcoin to hold, are recomputed from Binance's own prices; if a faked scan disagrees, nothing trades.
 - **Circuit breaker.** A fall of more than 30% in the account's value since the last run pauses the bot until you `/resume`.
 - **Never hangs.** Every Binance and Telegram call has a 20-second limit, and each run a 10-minute limit.

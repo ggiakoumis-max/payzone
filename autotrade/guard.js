@@ -46,16 +46,16 @@ function tripCheck(state, value, maxDrop) {
 
 // Telegram updates → commands. Only messages from your own chat id count; anyone else is ignored.
 // owner: your own Telegram user id (TG_OWNER), only needed if TG_CHAT is a group
-// "/sellall yes" counts for 30 minutes: Telegram keeps messages for a day, and an old one must never sell by surprise.
+// The confirmation, /sellallyes (one tap in Telegram) or "/sellall yes", counts for 30 minutes: Telegram keeps messages for a day, and an old one must never sell by surprise.
 function commands(updates, chatId, owner, now = Date.now()) {
   const out = [];
   for (const u of updates || []) {
     const m = u.message || u.edited_message; if (!m || !m.chat || String(m.chat.id) !== String(chatId)) continue;
-    const words = String(m.text || '').trim().toLowerCase().split(/\s+/), c = words[0].split('@')[0];
+    const text = String(m.text || '').trim().toLowerCase(), c = (text.match(/^\/[a-z]+/) || [''])[0], yes = /^\/sellall(@\w+)?\s*yes\b/.test(text);
     const you = m.from && (String(m.from.id) === String(chatId) || (owner && String(m.from.id) === String(owner)));
     if (c === '/stop') out.push('stop');
     else if ((c === '/resume' || c === '/status') && you) out.push(c.slice(1));
-    else if (c === '/sellall' && you) out.push(words[1] !== 'yes' ? 'sellall' : now - m.date * 1000 < 30 * 60000 ? 'sellall yes' : 'sellall late');
+    else if ((c === '/sellall' || yes) && you) out.push(!yes ? 'sellall' : now - m.date * 1000 < 30 * 60000 ? 'sellall yes' : 'sellall late');
   }
   return out;
 }

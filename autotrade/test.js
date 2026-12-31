@@ -517,12 +517,18 @@ const { fakeAccount, KEY, INST } = require('../dev/fakeaccount'); // the account
     for (const u of [tell('/sellall'), tell('/sellall yes', 1, 45), tell('/sellall yes', 1, 1, 7), tell('/sellall no'), Object.assign(tell('/sellall yes'), { message: { chat: { id: 9 }, from: { id: 9 }, text: '/sellall yes', date: (NOW + 36e5) / 1000 } })]) {
       const fx = held(); fs.writeFileSync(fx.stateFile, JSON.stringify(Object.assign(st0(fx), { asked: NOW + 35e5 }))); // the question was just asked
       const { sent } = await keep(fx, {}, { updates: [u] }); assert(fx.bal.BTC === 0.04 && fx.bal.SOL === 5 && at(fx).length === 1 && !st0(fx).paused, u.message.text + ' must not sell'); assert(!/Sold/.test(sent.join()), sent.join()); }
-    const a = await keep(held(), {}, { updates: [tell('/sellall')] }), b = await keep(held(), {}, { updates: [tell('/sellall yes', 1, 45)] }); assert(/ARE YOU SURE/.test(a.sent[0]) && /within 30 minutes: \/sellall yes/.test(a.sent[0]) && /Not for: a price drop/.test(a.sent[0]), a.sent.join()); assert(/nothing was sold/.test(b.sent[0]), b.sent.join());
+    const a = await keep(held(), {}, { updates: [tell('/sellall')] }), b = await keep(held(), {}, { updates: [tell('/sellall yes', 1, 45)] }); assert(/ARE YOU SURE/.test(a.sent[0]) && /tap \/sellallyes within 30 minutes/.test(a.sent[0]) && /Not for: a price drop/.test(a.sent[0]), a.sent.join()); assert(/nothing was sold/.test(b.sent[0]), b.sent.join());
   });
   await test('/sellall: takes two messages. "yes" alone only asks, and a "yes" long after the question asks again', async () => {
     const fx = held(), t0 = NOW + 36e5, step = (text, id, min) => { const now = t0 + min * 60000, u = msg(id, text); u.message.date = now / 1000 - 60; return keep(fx, {}, { updates: [u], now }); };
     let r = await step('/sellall yes', 1, 0); assert(/ARE YOU SURE/.test(r.sent[0]) && fx.bal.SOL === 5, '"yes" alone must only ask'); r = await step('/sellall yes', 2, 31); assert(/ARE YOU SURE/.test(r.sent[0]) && fx.bal.SOL === 5, 'the question was too long ago');
     r = await step('/sellall yes', 3, 40); assert(r.r.done && gone(fx), 'the second step must sell: ' + JSON.stringify(r)); assert(st0(fx).asked == null, 'one question, one sale');
+  });
+  await test('/sellall: every way of writing the confirmation counts, and nothing else does', async () => {
+    const read = t => require('./guard').commands([tell(t)], '42', undefined, NOW + 36e5)[0];
+    for (const t of ['/sellallyes', '/sellall yes', '/sellall yes .', '/SellAll  YES', '/sellallyes.', '/sellall@PayZoneBot yes', '/sellallyes@PayZoneBot']) assert.strictEqual(read(t), 'sellall yes', t);
+    for (const t of ['/sellall', '/sellall no', '/sellall@PayZoneBot', '/sellall yesterday']) assert.strictEqual(read(t), 'sellall', t); for (const t of ['yes', 'sellall yes', '/sellallyesterday', 'please /sellallyes']) assert(read(t) !== 'sellall yes', t);
+    const fx = held(), { r } = await keep(fx, {}, { updates: [tell('/sellall'), tell('/sellallyes', 2)] }); assert(r.done && gone(fx), 'one tap must sell');
   });
   await test('/sellall yes: Bitcoin and every pick go to USDT, their stops are cancelled, and nothing is bought until /resume', async () => {
     const fx = held(), a = await keep(fx, {}, { updates: both() }); assert(a.r.done && gone(fx) && !at(fx).length && fx.bal.USDT > 2490, JSON.stringify([a.r, fx.bal])); assert(/is finished/.test(a.sent.at(-1)), a.sent.join());

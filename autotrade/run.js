@@ -175,27 +175,29 @@ const readState = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } 
 const writeState = (f, st) => { try { fs.writeFileSync(f, JSON.stringify(st), { mode: 0o600 }); } catch (e) { log("Couldn't save the state file:", e.message); } };
 
 // Your Telegram commands, read by the morning run and by the stop keeper (so they work within 5 minutes, all day).
-const SELLALL = `🛑 ARE YOU SURE? /sellall sells everything the bot holds to USDT, straight away, and stops the bot.
+const SELLALL = `🛑 ARE YOU SURE? This sells everything the bot holds to USDT and stops the bot.
 Use it for: trouble at Binance, the bot misbehaving, or needing the money out.
 Not for: a price drop. After the 12 worst days it held Bitcoin since 2018, Bitcoin was higher a month later 10 times.
 If USDT itself is in trouble, don't use it.
-To go ahead, send this within 30 minutes: /sellall yes\nTo leave everything as it is, do nothing.`;
+
+To go ahead, tap /sellallyes within 30 minutes. The bot reads messages every 5 minutes, so it can take that long to act.
+To leave everything as it is, do nothing.`;
 async function readCommands({ st, env, send, updates, tag, now }) {
   try {
     const cmds = commands(await updates(st.offset || 0).then(u => { if (u.length) st.offset = u[u.length - 1].update_id + 1; return u; }), env.TG_CHAT, env.TG_OWNER, now);
     for (const c of cmds) {
       if (c === 'stop') { st.paused = 'you sent /stop'; await send(`${tag}\n⏸️ Paused by your /stop. No trades until you send /resume. Stop-losses already on Binance stay in place.`).catch(() => {}); }
-      const sure = c === 'sellall yes' && now - st.asked < 30 * 60000; // two steps: /sellall first, then /sellall yes within 30 minutes
+      const sure = c === 'sellall yes' && now - st.asked < 30 * 60000; // two steps: /sellall first, then /sellallyes within 30 minutes
       if (c === 'sellall' || c === 'sellall yes' && !sure) { st.asked = now; await send(SELLALL).catch(() => {}); }
-      if (c === 'sellall late') await send(`${tag}\nThat "/sellall yes" was more than 30 minutes old when it arrived, so nothing was sold. Send it again if you still want it.`).catch(() => {});
+      if (c === 'sellall late') await send(`${tag}\nYour confirmation was more than 30 minutes old when it arrived, so nothing was sold. Send /sellall to start again.`).catch(() => {});
       if (sure) { st.paused = 'you sent /sellall'; st.sellAll = true; st.asked = null; }
-      if (c === 'resume') { st.paused = null; st.lastValue = null; st.sellAll = false; st.asked = null; await send(`${tag}\n▶️ Resumed. Trading restarts on the next run.`).catch(() => {}); }
+      if (c === 'resume') { st.paused = null; st.lastValue = null; st.sellAll = false; st.asked = null; await send(`${tag}\n▶️ Resumed. The bot carries on as normal from the next morning run.`).catch(() => {}); }
       if (c === 'status') await send(`${tag}\n${st.paused ? `⏸️ Paused (${st.paused}). Send /resume to restart.` : '▶️ Running.'}${st.lastValue ? ` Last managed value ≈ ${usd(st.lastValue)}.` : ''}${st.check ? `\nLast check (${st.check.day}): ${st.check.red.length ? '🔴 ' + st.check.red.join('\n🔴 ') : '🟢 the account matches the plan'}${st.check.minor.length ? '\n🟡 ' + st.check.minor.join('\n🟡 ') : ''}` : ''}`).catch(() => {});
     }
   } catch (e) { log("Couldn't read Telegram commands:", e.message); }
 }
 
-// "/sellall yes": sells Bitcoin and every coin the bot manages. Run by whichever comes first, the stop keeper or the morning run, and tried
+// /sellall, confirmed: sells Bitcoin and every coin the bot manages. Run by whichever comes first, the stop keeper or the morning run, and tried
 // again on each run until nothing is left (st.sellAll). It needs no fresh scan and doesn't look at the key's permissions: getting out must
 // never wait for either. In check-only mode it only says what it would sell. A coin the bot doesn't manage is left alone, as always.
 async function sellAll({ st, env, mode, fetchFn, send, tag, day, wait, save, scanFile }) {
@@ -238,7 +240,7 @@ async function main({ env = process.env, fetchFn = fetch, send, updates, now = D
     return { done: false, reason };
   };
 
-  // 1. your Telegram commands: /stop pauses everything, /resume restarts it (also after the circuit breaker), /status replies, /sellall yes sells everything
+  // 1. your Telegram commands: /stop pauses everything, /resume restarts it (also after the circuit breaker), /status replies, /sellall then /sellallyes sells everything
   await readCommands({ st, env, send, updates, tag, now });
   if (st.sellAll) return sellAll({ st, env, mode, fetchFn, send, tag, day, wait, save, scanFile });
   if (st.paused) return halt(`paused (${st.paused}). Send /resume in Telegram to restart`);
