@@ -29,6 +29,7 @@ function tradeLines(scan, prev, mine) {
       else out.push([3, `🟡 WAITING ${sym}${pl}: bought before Pay Zone's signal${c.trigger ? ` (buy trigger: a close above ${price(c.trigger)})` : ''}. Use your own stop.`]);
       return;
     }
+    if (scan.market && scan.market.coreUp === false) { out.push([0, `🔴 SELL ${sym}${pl}: the market light isn't green, so coin picks go to USDT. Sell on Binance.`]); return; }
     const safe = c.safety, dist = c.stop ? (c.px - c.stop) / c.px : null;
     const ps = pcoins.find(x => x.sym === sym) || ((prev && prev.followed) || []).find(x => x.sym === sym), rose = ps && ps.safety && safe > ps.safety * 1.005;
     const raise = safe && (my ? safe > my * 1.005 : rose);
@@ -48,21 +49,20 @@ function buildAlert(scan, prev, siteUrl, mine, opts) {
   // sized at 1% risk. 'picks' = the original v1.1 plan with picks at 1.5% risk. Set with the GitHub variable PLAN.
   const core = opts.plan !== 'picks', riskK = core ? 0.01 : 0.015;
   const M = scan.market || {}, c = scan.coins || [];
-  // new picks pause while Bitcoin is below its 200-day average, or while too few top-50 coins are above theirs (breadth filter)
-  const off = M.btcUp === false || M.breadthOk === false, P = off ? [] : (scan.picks || []);
-  const why = M.btcUp === false ? `Bitcoin below its 200-day average (${price(M.sma200)})` : `only ${Math.round((M.breadth || 0) * 100)}% of the top-50 coins above their 200-day average, picks need ${Math.round((M.breadthMin || 0) * 100)}%`;
+  // new picks need the market light green, Bitcoin above its 200-day average, and enough top-50 coins above theirs (breadth filter)
+  const paused = m => !m.coreUp || m.btcUp === false || m.breadthOk === false, off = paused(M), P = off ? [] : (scan.picks || []);
+  const why = !M.coreUp ? "the market light isn't green" : M.btcUp === false ? `Bitcoin below its 200-day average (${price(M.sma200)})` : `only ${Math.round((M.breadth || 0) * 100)}% of the top-50 coins above their 200-day average, picks need ${Math.round((M.breadthMin || 0) * 100)}%`;
   const btc = c.find(x => x.sym === 'BTC'), L = [];
   const pm = prev && prev.market;
-  if (pm && pm.coreUp !== M.coreUp) L.push(M.coreUp ? `🟢 ACTION: Bitcoin is back above both its 50-day and 150-day averages. Move ${Math.round(M.coreShare * 100)}% of the idle cash into Bitcoin.` : `${M.light === 'choppy' ? '🟡' : '🔴'} ACTION: Bitcoin closed below its ${M.btcPx <= M.sma50 ? (M.btcPx <= M.sma150 ? '50-day and 150-day averages' : '50-day average') : '150-day average'}. Move the Bitcoin core to USDT.`);
-  if (pm && pm.btcUp !== M.btcUp) L.push(M.btcUp ? '🟢 Picks resume: Bitcoin closed back above its 200-day average.' : '🔴 No new picks: Bitcoin closed below its 200-day average.');
-  if (pm && pm.breadthOk != null && M.breadthOk != null && pm.breadthOk !== M.breadthOk) L.push(M.breadthOk ? `🟢 Breadth back to ${Math.round(M.breadth * 100)}%: enough coins are in uptrends for new picks.` : `🔴 Breadth filter: only ${Math.round(M.breadth * 100)}% of the top-50 coins are above their 200-day average. New picks pause.`);
+  if (pm && pm.coreUp !== M.coreUp) L.push(M.coreUp ? `🟢 ACTION: Bitcoin is back above both its 50-day and 150-day averages. Move ${Math.round(M.coreShare * 100)}% of the idle cash into Bitcoin.` : `${M.light === 'choppy' ? '🟡' : '🔴'} ACTION: Bitcoin closed below its ${M.btcPx <= M.sma50 ? (M.btcPx <= M.sma150 ? '50-day and 150-day averages' : '50-day average') : '150-day average'}. Move the Bitcoin core to USDT, and sell any coin picks.`);
+  if (pm && pm.coreUp && M.coreUp && paused(pm) !== off) L.push(off ? `🔴 No new picks: ${why}.` : '🟢 Picks resume: Bitcoin and enough coins are in uptrends.');
   const TL = tradeLines(scan, prev, mine);
   if (TL.length) L.push('YOUR TRADES', ...TL, '');
   L.push(`📅 ${day(btc.asOf)} daily close · ${c.filter(x => x.trend).length}/${c.length} coins in uptrend${M.breadth != null ? ` · breadth ${Math.round(M.breadth * 100)}% (picks need ${Math.round(M.breadthMin * 100)}%)` : ''}`);
   L.push(`${core ? 'THE PLAN · ' : ''}${coreHead(M)} · BTC ${price(M.btcPx)} (50-day ${price(M.sma50)}, 150-day ${price(M.sma150)})`);
   if (core) L.push(M.coreUp ? `Hold ${Math.round(M.coreShare * 100)}% in Bitcoin, the rest in USDT. Move it all to USDT if a daily close is below ${price(Math.max(M.sma50, M.sma150))}.` : `Hold USDT. Buy Bitcoin back when a daily close is above both averages, today ${price(Math.max(M.sma50, M.sma150))}.`);
   if (off) {
-    L.push((core ? 'No optional picks today' : 'No new picks today') + ` (${why}).` + ((scan.watch || []).length ? ' Watching: ' + scan.watch.join(', ') + '.' : '') + ' Open positions follow their own stops.');
+    L.push((core ? 'No optional picks today' : 'No new picks today') + ` (${why}).` + ((scan.watch || []).length ? ' Watching: ' + scan.watch.join(', ') + '.' : '') + (M.coreUp ? ' Open positions follow their own stops.' : ''));
   } else if (!P.length) {
     L.push(core ? 'No optional picks today.' : 'No picks today.');
   } else {
@@ -93,7 +93,7 @@ function buildAlert(scan, prev, siteUrl, mine, opts) {
   // Quiet day: nothing to do, so one short line instead of the full summary (you still get a message, so silence means a problem)
   const prevBuys = new Set(((prev && prev.picks) || []).filter(k => k.type !== 'pending').map(k => k.sym));
   const newBuys = P.filter(k => k.type !== 'pending' && !prevBuys.has(k.sym));
-  const action = !prev || (pm && (pm.coreUp !== M.coreUp || pm.btcUp !== M.btcUp || (pm.breadthOk != null && M.breadthOk != null && pm.breadthOk !== M.breadthOk) || (pm.earn && M.earn && pm.earn.stage !== M.earn.stage))) || newBuys.length || sells.length || TL.some(x => /^(🔴|🟠|🟡 RAISE)/.test(x));
+  const action = !prev || (pm && (pm.coreUp !== M.coreUp || paused(pm) !== off || (pm.earn && M.earn && pm.earn.stage !== M.earn.stage))) || newBuys.length || sells.length || TL.some(x => /^(🔴|🟠|🟡 RAISE)/.test(x));
   if (!opts.full && !action) {
     const holdN = TL.filter(x => x.startsWith('🟢')).length, otherN = TL.length - holdN;
     const q = [`PAY ZONE · ${day(btc.asOf)} · ✅ no action today`,

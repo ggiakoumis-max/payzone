@@ -32,7 +32,7 @@ function runExperiments({ M, run, BASE, S19, S22, end }) {
   const tilt = TILTS.map(([label, t]) => row(label, Object.assign({}, BOT, { tilt: t }), { tilt: t }));
 
   // breadth filter: share of the 50 most-traded coins above their own 200-day average needed for new picks
-  const breadth = [['v1.4 as now (breadth ≥ 40%)', {}], ['No breadth filter (v1.2)', { breadth: 0 }], ['Breadth ≥ 50%', { breadth: 0.5 }],
+  const breadth = [['As now (breadth ≥ 40%)', {}], ['No breadth filter (v1.2)', { breadth: 0 }], ['Breadth ≥ 50%', { breadth: 0.5 }],
     ['Breadth ≥ 60%', { breadth: 0.6 }]].map(([label, o]) => row(label, Object.assign({}, BOT, o)));
 
   // Earn recall: how much interest it gives up, and whether the cash was out of Earn in time for every core buy

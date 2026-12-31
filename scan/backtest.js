@@ -137,17 +137,17 @@ function simulate(M, tradesByCoin, P, from, to, withPicks) {
   const bmin = P.breadth ?? RULES.breadthMin, tilt = P.tilt || RULES.tilt;
   const s = runAccount(g1 - g0 + 1, {
     btcClose: i => { const b = btcAt(g0 + i); return b ? b.bc : null; },
-    coreUp: i => { const { bi, bc } = btcAt(g0 + i); return P.coreOld ? isFinite(btc.sma150[bi]) && bc > btc.sma150[bi] : btc.share[bi]; }, // coreOld: the v1.3 rule, everything in Bitcoin above the 150-day
+    coreUp: i => btc.share[btcAt(g0 + i).bi],
     cashShare: P.earn ? i => { if (P.earn === 'none') return 0; const b = btcAt(g0 + i), e = b && M.btcEarn[b.bi]; return e ? e.share : 0; } : null,
     exitPrice: (p, i) => p.tr.xt != null && p.tr.xt - G0 <= g0 + i ? p.tr.xp : null,
     markPrice: (p, i) => close(coins[p.ci], g0 + i),
-    record: p => ({ ret: p.tr.xp / p.tr.ep * (1 - cost) * (1 - cost) - 1, delisted: !!p.tr.delisted }),
+    record: (p, i, v, px) => ({ ret: px / p.tr.ep * (1 - cost) * (1 - cost) - 1, delisted: !!p.tr.delisted }),
     candidates: i => {
       const g = g0 + i, cand = byDay.get(g); if (!cand) return [];
       // Every check uses the SIGNAL day's close (sg), the last close known when the order is placed. With fills at the signal
       // close that is the fill day itself; with next-open fills it is the day before (using the fill day's close would peek ahead).
-      // New picks need Bitcoin above its 200-day average and enough breadth.
-      const okOn = h => { const b = btcAt(h); if (!b || !(isFinite(btc.sma[b.bi]) && b.bc > btc.sma[b.bi])) return false;
+      // New picks need the core rule to hold Bitcoin, Bitcoin above its 200-day average and enough breadth.
+      const okOn = h => { const b = btcAt(h); if (!b || !(btc.share[b.bi] > 0 && isFinite(btc.sma[b.bi]) && b.bc > btc.sma[b.bi])) return false;
         if (bmin > 0 && !(M.breadth[h] != null && M.breadth[h] >= bmin)) return false;
         return true; };
       const ranks = new Map(), rankOn = h => { if (!ranks.has(h)) { const ms = [], vs = [];
@@ -183,7 +183,7 @@ function botTrades(M) {
   });
   return BOT_TR;
 }
-function botRun(M, from, to, over = {}) { // over: { coreOld: the v1.3 Bitcoin rule, start: capital, noTurnover: ignore Binance's trading volume, cfg: bot settings to change, noSafety: ignore the Binance safety stop, cost: fee and slippage per trade } (to measure what each bot rule costs)
+function botRun(M, from, to, over = {}) { // over: { picksAnyLight: the rules before v1.5, start: capital, noTurnover: ignore Binance's trading volume, cfg: bot settings to change, noSafety: ignore the Binance safety stop, cost: fee and slippage per trade } (to measure what each bot rule costs)
   const { coins, btc, top50, top100 } = M;
   const g0 = Math.max(gOf(from), G0) - G0, g1 = Math.min(gOf(to), M.lastG) - G0, n = g1 - g0 + 1, bmin = RULES.breadthMin;
   const byDay = new Map();
@@ -200,10 +200,10 @@ function botRun(M, from, to, over = {}) { // over: { coreOld: the v1.3 Bitcoin r
       turnover: i => { const k = over.noTurnover ? -1 : j(i - 1); return k < 0 ? null : c.d.v[k]; } };
     xs.set(tr, x); return x; };
   const start = over.start || DRY_START;
-  const r = botSim({ n, start, cfg: Object.assign({}, BOT, over.noSafety ? { stopFar: 1 } : {}, over.cfg || {}), cost: over.cost || FIX.cost, label: i => iso(G0 + g0 + i),
+  const r = botSim({ n, start, cfg: Object.assign({}, BOT, over.noSafety ? { stopFar: 1 } : {}, over.cfg || {}), cost: over.cost || FIX.cost, picksAnyLight: over.picksAnyLight, label: i => iso(G0 + g0 + i),
     btcOpen: i => { const k = btc.idx[g0 + i]; return k >= 0 && btc.d.o ? btc.d.o[k] : null; },
     btcClose: i => { const k = bi(i); return k >= 0 ? btc.d.c[k] : null; },
-    coreUp: i => { const k = bi(i); return k < 0 ? 0 : over.coreOld ? isFinite(btc.sma150[k]) && btc.d.c[k] > btc.sma150[k] : btc.share[k]; },
+    coreUp: i => { const k = bi(i); return k < 0 ? 0 : btc.share[k]; },
     picksOn: i => { const k = bi(i), g = g0 + i; return k >= 0 && isFinite(btc.sma[k]) && btc.d.c[k] > btc.sma[k] && M.breadth[g] != null && M.breadth[g] >= bmin; },
     cands: i => { const g = g0 + i, cand = byDay.get(g); if (!cand) return [];
       const ms = [], vs = [];
@@ -279,14 +279,14 @@ function summary(eq, closed, g0, start = 1000) { // start: the capital the run b
   const coreE = Object.assign({}, BASE, { earn: 'none' }); // no interest here either, so the comparison is fair
   const k = DRY_START / 1000, scale = x => Object.assign({}, x, { final: Math.round(x.final * k), monthly: x.monthly.map(([d, v]) => [d, Math.round(v * k)]) }); // core and Bitcoin scale exactly
   const botTests = () => {
-  const botHist = BOTSTARTS.map(([from, label]) => { const b = botRun(M, from, end), old = botRun(M, from, end, { coreOld: true }), c = scale(run(coreE, from, end, false)), h = scale(btcHold(M, from, end));
+  const botHist = BOTSTARTS.map(([from, label]) => { const b = botRun(M, from, end), old = botRun(M, from, end, { picksAnyLight: true }), c = scale(run(coreE, from, end, false)), h = scale(btcHold(M, from, end));
     return { from, label, start: DRY_START, bot: Object.assign(slim(b), { safety: b.safety, years: b.years }), old: Object.assign(slim(old), { years: old.years }), core: slim(c), btc: slim(h), botCurve: b.monthly, coreCurve: c.monthly, btcCurve: h.monthly }; });
 
   // what each bot rule costs: the bot with its rules switched off one at a time, then all together (which should come close to
   // the model at the bot's settings: if it doesn't, something is wrong). Per $1,000, like the rest of the stress test.
   const half = x => Math.round(x / (DRY_START / 1000));
   const botModel = Object.assign({}, BASE, { risk: BOT.risk, exec: 'nextOpen', earn: 'none' });
-  const GAP = [['The bot, as it trades', {}], ['With the v1.3 Bitcoin rule (all in above the 150-day)', { coreOld: true }], ['Without the 3-buys-a-day cap', { cfg: { maxBuys: BOT.maxPicks } }], ['Without the Binance safety stop', { noSafety: true }],
+  const GAP = [['The bot, as it trades', {}], ['Picks whatever the light (v1.4)', { picksAnyLight: true }], ['Without the 3-buys-a-day cap', { cfg: { maxBuys: BOT.maxPicks } }], ['Without the Binance safety stop', { noSafety: true }],
     ['If Binance had no 20% limit on stops', { cfg: { stopFar: 1 } }], ['Without the 5-minute stop keeper', { cfg: { stopKeep: null } }], ['Binance safety stop never lowered', { cfg: { ratchetStop: true } }], ['Safety stops sell 10% below their price', { cfg: { stopSlip: 0.1 } }],
     ['Without the 5% core band', { cfg: { driftPct: 0, minUsd: 0.01 } }], ['Without the 5% price check', { cfg: { priceTol: 1 } }],
     ['Without the Binance volume limits ($2m a day, 1% of it)', { noTurnover: true }],
@@ -329,7 +329,7 @@ function summary(eq, closed, g0, start = 1000) { // start: the capital the run b
   log(`Done in ${out.seconds}s.`);
   { const w = watch.coreV14; [['2019', w.s2019], ['2022', w.s2022], ['31 Dec 2026 (unseen)', w.unseen]].forEach(([l, x]) => log(`Watch, the v1.4 Bitcoin core from ${l} (${x.days} days): $${x.v14.final} (worst ${Math.round(x.v14.dd * 100)}%, ${x.v14.trades} trades) against v1.3 $${x.v13.final} (${Math.round(x.v13.dd * 100)}%, ${x.v13.trades} trades)`)); }
   [['Bot fills', exec.picks], ['Sizing by strength', tilt], ['Breadth', breadth]].forEach(([n, rows]) => rows.forEach(r => log(`${n}, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022} (worst ${Math.round(r.dd2022 * 100)}%)`)));
-  botHist.forEach(r => log(`Bot dry run from ${r.label}: $${r.bot.final} (worst ${Math.round(r.bot.dd * 100)}%, ${r.bot.trades} picks, ${r.bot.safety} safety stops), v1.3 bot $${r.old.final} (worst ${Math.round(r.old.dd * 100)}%), Bitcoin core $${r.core.final} (worst ${Math.round(r.core.dd * 100)}%), Bitcoin $${r.btc.final} (worst ${Math.round(r.btc.dd * 100)}%)`));
+  botHist.forEach(r => log(`Bot dry run from ${r.label}: $${r.bot.final} (worst ${Math.round(r.bot.dd * 100)}%, ${r.bot.trades} picks, ${r.bot.safety} safety stops), v1.4 bot $${r.old.final} (worst ${Math.round(r.old.dd * 100)}%), Bitcoin core $${r.core.final} (worst ${Math.round(r.core.dd * 100)}%), Bitcoin $${r.btc.final} (worst ${Math.round(r.btc.dd * 100)}%)`));
   botSizes.forEach(r => log(`Bot from ${r.label} with $${r.start}: $${r.now.final}, no volume limits $${r.noVolumeLimit.final}, model $${r.model.final}`));
   botGap.forEach(r => log(`Bot rule cost, ${r.label}: from 2019 $${r.s2019} (worst ${Math.round(r.dd2019 * 100)}%), from 2022 $${r.s2022}, ${r.trades} picks, ${r.stops2019 ?? '-'} / ${r.stops2022 ?? '-'} safety stops`));
   earn.runs.forEach(r => log(`Earn, ${r.label}: with picks $${r.s2019} / $${r.s2022}, core only $${r.core2019} / $${r.core22}`));

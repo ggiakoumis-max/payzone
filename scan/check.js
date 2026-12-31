@@ -7,14 +7,14 @@
 //           keeps any it holds, with its stop-loss on Binance, and warns
 //   level   'red' = Telegram · 'yellow' = shown on the page only
 'use strict';
-const { SAME_PICKS } = require('../engine/rules'); // only the list of version names, none of the calculations
+const { SAME_SIGNALS } = require('../engine/rules'); // only the list of version names, none of the calculations
 const DAY = 864e5;
 const iso = t => new Date(t).toISOString().slice(0, 10);
 const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
 const near = (a, b, tol = 2e-4) => a == null || b == null ? a == null && b == null : Math.abs(a - b) <= tol * Math.max(Math.abs(a), Math.abs(b), 1e-12);
 const isOpen = c => c.status === 'in' || c.status === 'buy';
 
-// The rulebook (v1.4), written out a second time. k: raw candles · btc: Bitcoin's close by day · returns today's reading
+// The rulebook (v1.5), written out a second time. k: raw candles · btc: Bitcoin's close by day · returns today's reading
 function secondOpinion(k, btc, isBtc, now) {
   const d = k.filter(x => +x[6] < now).map(x => ({ t: +x[0], h: +x[2], l: +x[3], c: +x[4], q: +x[7] })), n = d.length;
   if (n < 220) return null;
@@ -95,14 +95,14 @@ function checkScan(scan, prev, raw, now = Date.now()) {
   const top = (scan.coins || []).filter(c => c.sym !== 'BTC' && view.has(c.sym)).map(c => view.get(c.sym)).sort((x, y) => y.vol30 - x.vol30).slice(0, 50);
   const breadth = top.length >= 10 ? top.filter(o => o.px > o.sma200).length / top.length : null;
   if (breadth != null && (M.breadth == null || Math.abs(M.breadth - breadth) > 0.021 || M.breadthOk !== breadth >= 0.4 && Math.abs(breadth - 0.4) > 0.021)) stopAll(`market breadth doesn't match the second calculation (scan ${M.breadth}, check ${breadth.toFixed(3)})`);
-  if (picks.length && (!M.btcUp || M.breadthOk === false)) stopAll('there are picks although the market filters are closed');
+  if (picks.length && (!M.coreUp || !M.btcUp || M.breadthOk === false)) stopAll('there are picks although the market filters are closed');
   if (picks.length > 8 || new Set(picks.map(p => p.sym)).size !== picks.length) stopAll('the picks list is too long or repeats a coin');
   picks.forEach(p => { const c = all.find(x => x.sym === p.sym);
     if (!c) return drop({ sym: p.sym }, 'picked, but not among the scanned coins');
     if (!(p.stop < p.entry && p.safety < p.stop && p.safety > 0 && p.risk > 0 && p.risk <= 0.35) || p.type === 'buy' && (c.status !== 'buy' || !near(p.stop, c.stop) || !near(p.safety, c.safety)) || !c.top50 || c.listed === false) drop(c, "its pick details don't add up"); });
 
   // 4. against the previous scan: nothing may vanish, and an exit stop only ever rises
-  if (prev && Array.isArray(prev.coins) && SAME_PICKS.includes(prev.rules)) {
+  if (prev && Array.isArray(prev.coins) && SAME_SIGNALS.includes(prev.rules)) {
     const now1 = new Map(all.map(c => [c.sym, c])), follow = new Set((scan.follow || []).map(f => f.sym));
     [...prev.coins, ...(prev.followed || [])].filter(p => p.sym !== 'BTC' && isOpen(p) && (p.top50 || (prev.followed || []).includes(p))).forEach(p => {
       const c = now1.get(p.sym);
