@@ -9,6 +9,7 @@ Daily crypto trend scanner. Runs on GitHub Actions every morning after the 10:00
 | Path | What it does |
 |---|---|
 | `engine/rules.js` | **The one copy of the trading rules**: settings, indicators, and the buy/sell walk through a coin's history |
+| `engine/coins.js` | Which coins are scanned: the biggest by market cap plus the most-traded on Binance, without stablecoins and copies (shared by the scan and the stress test) |
 | `engine/account.js` | **The one copy of the money rules**: the model account day by day (shared by the live record and the stress test) |
 | `engine/scan.js` | The daily scan: picks, stops, Bitcoin core, breadth, past-signal odds, the live record and the bot dry run |
 | `engine/earn.js` | The Earn recall rule: how much waiting cash may sit in an Earn product |
