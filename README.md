@@ -2,7 +2,7 @@
 
 Daily crypto trend scanner. Runs on GitHub Actions every morning after the 10:00 am Brisbane daily close, sends a Telegram message, and publishes the page at https://ggiakoumis-max.github.io/payzone/. No Mac and no Claude needed.
 
-**The rules: Pay Zone v1.4 (30 Dec 2026).** The Bitcoin core holds Bitcoin only while it closes above both its 50-day and 150-day averages, less of it when its price swings more than 50% a year, and USDT the rest of the time. Coin picks: 55-day breakouts above the 200-day average that beat Bitcoin, sized by strength, only while Bitcoin is above its 200-day and at least 40% of the 50 most-traded coins are above theirs. The full rulebook, with every idea tested and why it was kept or rejected, is the Pay Zone rulebook doc on claude.ai.
+**The rules: Pay Zone v1.5 (31 Dec 2026).** The Bitcoin core holds Bitcoin only while it closes above both its 50-day and 150-day averages, less of it when its price swings more than 50% a year, and USDT the rest of the time. Coin picks: 55-day breakouts above the 200-day average that beat Bitcoin, sized by strength, bought and kept only while the core rule holds Bitcoin; new ones also need Bitcoin above its 200-day and at least 40% of the 50 most-traded coins above theirs. The full rulebook, with every idea tested and why it was kept or rejected, is the Pay Zone rulebook doc on claude.ai.
 
 ## How the code is laid out
 
