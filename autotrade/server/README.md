@@ -53,7 +53,10 @@ The scan, the page and the alerts stay on GitHub. Each morning the server downlo
 ## Everyday use
 
 - `payzone-check` on the server: a full test without trading, whatever `AUTOTRADE` is set to.
-- Telegram: `/status` for the state, `/stop` to pause, `/resume` to restart. When the bot is live they are answered within 5 minutes.
+- Telegram: `/status` for the state, `/stop` to pause, `/resume` to restart. They are answered within 5 minutes.
+- Telegram: the emergency button takes two messages. `/sellall` asks if you are sure; `/sellall yes` within 30 minutes sells everything the bot
+  holds to USDT and stops it. In check-only
+  mode it only says what it would sell.
 - `payzone-keys` on the server: enter or change a key. Press Enter to keep one as it is.
 - Updates: `payzone-update <commit> <fingerprint>` with the two values Claude gives you.
 - Emergency: delete the API key on Binance. The bot can do nothing without it.
