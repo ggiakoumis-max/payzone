@@ -35,12 +35,12 @@ async function part2(count = 4000) {
     const trouble = () => k < 3; // Binance misbehaves for the first three runs of the morning, then works again: the bot must recover by itself
     const fx = fakeAccount({ bal, px, partial: () => trouble() && mode < 0.3 && R() < 0.4 ? R() : 1, lost: () => trouble() && mode > 0.7 && R() < 0.1 && (R() < 0.5 ? 'silent' : true), fail: b => trouble() && mode > 0.3 && mode < 0.5 && !b.orderFilter && R() < 0.2 });
     if (solHeld) fx.stops.SOLUSDT = [{ triggerPrice: '80', qty: String(Math.floor(bal.SOL * 1000) / 1000) }];
-    const s = { rules: 'Pay Zone v1.4', ranAt: new Date(NOW - 3e5).toISOString(), market: { coreUp: up, coreShare: share, btcUp: up, btcPx: 50000 }, coins: [{ sym: 'SOL', status: !solHeld ? 'buy' : solOut ? 'sell' : 'in', safety: solHeld ? 82 : 60 }, { sym: 'ETH', status: 'sell' }, ...Array.from({ length: 60 }, (_, i) => ({ sym: 'F' + i, status: 'out' }))],
+    const s = { rules: 'Pay Zone v1.5', ranAt: new Date(NOW - 3e5).toISOString(), market: { coreUp: up, coreShare: share, btcUp: up, btcPx: 50000 }, coins: [{ sym: 'SOL', status: !solHeld ? 'buy' : solOut ? 'sell' : 'in', safety: solHeld ? 82 : 60 }, { sym: 'ETH', status: 'sell' }, ...Array.from({ length: 60 }, (_, i) => ({ sym: 'F' + i, status: 'out' }))],
       picks: !solHeld && up ? [{ sym: 'SOL', type: 'buy', entry: 100, risk: 0.05 + R() * 0.28, safety: 60 }] : [] };
     let x; for (; k < 6; k++) { try { x = await bot(s, fx, NOW); } catch (e) { flag('the bot crashed', e.message); break; } runs++; if (Object.values(fx.bal).some(v => v < -1e-6)) flag('negative balance', V); if (x.r.done) break; }
     if (!x || !x.r.done) { flag('trades not finished after 6 runs', [Math.round(V), x && x.r.reason]); continue; }
     const sol = fx.bal.SOL * 100, B = fx.bal.BTC * 50000, total = fx.bal.USDT + B + sol, cover = (fx.stops.SOLUSDT || []).reduce((a, o) => a + +o.qty, 0) * 100;
-    const wrong = sol > 12 && cover < sol * 0.97 - 1 ? 'coin without a full stop-loss' : !up && B > 12 ? 'Bitcoin left after the sell signal' : fx.bal.ETH * 3000 > 12 || solHeld && solOut && sol > 12 ? 'exited coin still held' : up && Math.abs(B - (total - sol) * share) > Math.max(10, total * 0.05) + total * 0.02 + 10 ? 'the wrong amount of Bitcoin' : null;
+    const wrong = sol > 12 && cover < sol * 0.97 - 1 ? 'coin without a full stop-loss' : !up && B > 12 ? 'Bitcoin left after the sell signal' : fx.bal.ETH * 3000 > 12 || solHeld && solOut && sol > 12 ? 'exited coin still held' : !up && sol > 12 ? 'a pick left after the light turned off' : up && Math.abs(B - (total - sol) * share) > Math.max(10, total * 0.05) + total * 0.02 + 10 ? 'the wrong amount of Bitcoin' : null;
     if (wrong) flag(wrong, Math.round(V)); if (x.alarms.length && !wrong && k === 0) flag("false alarm from the bot's own check", x.alarms[0]);
   } });
   console.log(`random accounts: ${count} accounts, ${runs} runs, ${faults('random accounts', F)}`);
@@ -67,7 +67,7 @@ async function part3(N = 200) {
     const x = await bot(r, fx, now); T.days++; if (!x.r.done) flag('the bot stopped', x.r.reason); x.alarms.forEach(a => flag("false alarm from the bot's own check", a));
     for (const s of Object.keys(fx.bal)) if (s !== 'USDT' && s !== 'BTC' && fx.bal[s] * px[s] > 10 && !held[s]) { held[s] = g; T.buys++; }
     for (const s of Object.keys(held)) { const w = mine(by.get(s), held[s], g), left = fx.bal[s] * px[s] > 10, st = (fx.stops[s + 'USDT'] || [])[0];
-      if (w.out) { if (left) flag('not sold at the exit stop', [s, g - w.out]); else { T.exits++; delete held[s]; } continue; }
+      if (w.out || !r.market.coreUp) { if (left) flag(w.out ? 'not sold at the exit stop' : 'not sold when the light turned off', [s, g]); else { T.exits++; delete held[s]; } continue; }
       if (!left) { flag('sold too early', s); delete held[s]; continue; }
       T.stops++; if (!st) flag('no stop-loss', s); else if (Math.abs(+st.triggerPrice / Math.max(w.safety, 0.81 * px[s]) - 1) > (0.81 * px[s] > w.safety ? 0.0301 : 0.0052)) flag('stop at the wrong price', [s, +st.triggerPrice, w.safety, px[s]]); else if (+st.qty < fx.bal[s] * 0.98) flag('stop covers too little', s); }
   } });

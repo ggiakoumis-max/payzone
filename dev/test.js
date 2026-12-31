@@ -132,7 +132,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
       const had = [...prev.live.closed, ...prev.live.open].map(t => t.sym + t.in), has = new Set([...r.live.closed, ...r.live.open].map(t => t.sym + t.in)); had.forEach(x => ok(has.has(x), 'the live record lost ' + x));
       prev = r; }
     ok(sold > 0, 'no exit was signalled for a followed coin');
-    { const up = prev.live; ok(up.botV13.length === up.bot.eq.length && up.botV13.at(-1) !== up.bot.eq.at(-1), 'the old v1.3 bot must be worked out by its own rule'); }
+    { const up = prev.live; ok(up.botOld.length === up.bot.eq.length, 'the v1.4 bot is missing'); }
   });
   // ---- the shared bot engine (engine/botsim.js) on hand-made markets with known answers ----
   const simBase = (o = {}) => Object.assign({ n: 365, start: 1000, cfg: BOT, cost: 0.001, label: i => 'd' + i,
@@ -160,7 +160,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
   await test('bot engine: the Binance safety stop sells at the stop, or at the open when the coin opens below it', () => {
     const mk = (openDay2) => { const x = { sym: 'AAA', ep: 10, risk: 0.2, xp: null, exitAt: () => false, safetyNow: 7.5,
       open: i => i === 1 ? 10 : i === 2 ? openDay2 : 6, low: i => i === 2 ? 5 : 9.5, close: i => i >= 2 ? 6 : 10, safety: () => 7.5 };
-      return botSim(simBase({ n: 4, picksOn: () => true, cands: i => i === 0 ? [{ x, size: 1 }] : [] })); };
+      return botSim(simBase({ n: 4, picksAnyLight: true, picksOn: () => true, cands: i => i === 0 ? [{ x, size: 1 }] : [] })); };
     const a = mk(9), b = mk(6.5);
     const sa = a.fills.find(f => /safety/.test(f.order)), sb = b.fills.find(f => /safety/.test(f.order));
     ok(sa && sa.fill === 7.5 && sa.date === 'd2', 'stop fill: ' + JSON.stringify(sa));
@@ -173,11 +173,11 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
       const n = 40, o = [100], rule = [], low = []; for (let i = 0; i < n; i++) { rule.push(o[i] * (0.55 + 0.4 * R())); low.push(o[i] * (1 - 0.24 * R() ** 2)); o.push(o[i] * (0.9 + 0.2 * R())); }
       // the bot: one plan each morning, its stop kept between days
       let rest = null, sold = null; for (let i = 1; i < n && !sold; i++) {
-        const scan = { rules: 'Pay Zone v1.4', ranAt: new Date(Date.UTC(2026, 11, 23, 0, 15)).toISOString(), market: { coreUp: false, coreShare: 0, btcUp: false, btcPx: 5e4 }, picks: [], coins: [{ sym: 'AAA', status: 'in', safety: rule[i] }, ...Array.from({ length: 60 }, (_, k) => ({ sym: 'F' + k, status: 'out' }))] };
+        const scan = { rules: BOT.rules, ranAt: new Date(Date.UTC(2026, 11, 23, 0, 15)).toISOString(), market: { coreUp: true, coreShare: 1e-9, btcUp: false, btcPx: 5e4 }, picks: [], coins: [{ sym: 'AAA', status: 'in', safety: rule[i] }, ...Array.from({ length: 60 }, (_, k) => ({ sym: 'F' + k, status: 'out' }))] };
         const p = plan({ scan, bal: { USDT: 100, AAA: 1 }, px: { BTC: 5e4, AAA: o[i] }, stops: { AAA: rest ? [{ triggerPrice: rest, qty: 1 }] : [] }, now: Date.UTC(2026, 11, 23, 0, 20) }); ok(p.ok, p.reason);
         if (p.stops[0]) { rest = p.stops[0].trigger; if (p.stops[0].limit) limits++; } if (low[i] <= rest) sold = [i, Math.min(o[i], rest)]; }
       const x = { sym: 'AAA', ep: 100, risk: 0.2, xp: null, exitAt: () => false, safetyNow: null, open: i => o[i], low: i => low[i], close: i => o[i + 1], safety: i => rule[i] };
-      const f = botSim(simBase({ n, picksOn: () => true, cfg: Object.assign({}, DEFAULTS, { priceTol: 1, stopMove: 0 }), cands: i => i === 0 ? [{ x, size: 1 }] : [] })).fills.find(f => /safety/.test(f.order));
+      const f = botSim(simBase({ n, picksAnyLight: true, picksOn: () => true, cfg: Object.assign({}, DEFAULTS, { priceTol: 1, stopMove: 0 }), cands: i => i === 0 ? [{ x, size: 1 }] : [] })).fills.find(f => /safety/.test(f.order));
       if (!sold && !f) continue; hits++; ok(sold && f && f.date === 'd' + sold[0] && Math.abs(f.fill / sold[1] - 1) < 0.006, `path ${t}: bot ${sold}, dry run ${JSON.stringify(f)}`);
     }
     ok(hits > 100 && limits > 1000, `too few to prove anything: ${hits} stops hit, ${limits} at the limit`);
@@ -188,12 +188,12 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     r = keepStop([[100, 95, 95], [95, 85, 85], [85, 80, 80], [80, 73.5, 73.5], [73.5, 69, 69]], 81, 70, cfg); ok(r.hit === 70 || near(r.hit, 70), 'must sell at the rule price, not lower: ' + JSON.stringify(r));
     r = keepStop([[100, 70, 75]], 81, 60, cfg); ok(r.hit === 81, 'a crash inside one candle sells at the resting stop'); r = keepStop([[78, 77, 78]], 81, 60, cfg); ok(r.hit === 78, 'opening below it sells at the open');
     // day 2 falls slowly from 100 to 86: the keeper leaves the stop at 68.4. Day 3 opens at 86, where the limit is 69.7: within 3%, so 68.4 stays
-    const mk = c3 => { const x = { sym: 'AAA', ep: 100, risk: 0.2, xp: null, exitAt: () => false, safetyNow: null, open: i => i < 2 ? 100 : i === 2 ? 100 : 86, low: i => i === 2 ? 80 : i === 3 ? 68 : 99, close: i => i < 2 ? 100 : 86, safety: () => 50, candles: i => i === 2 ? [[100, 95, 95], [95, 90, 90], [90, 85, 85], [85, 80, 84], [84, 84, 86]] : c3 }; return botSim(simBase({ n: 5, cfg: Object.assign({}, cfg, { priceTol: 1 }), picksOn: () => true, cands: i => i === 0 ? [{ x, size: 1 }] : [] })); };
+    const mk = c3 => { const x = { sym: 'AAA', ep: 100, risk: 0.2, xp: null, exitAt: () => false, safetyNow: null, open: i => i < 2 ? 100 : i === 2 ? 100 : 86, low: i => i === 2 ? 80 : i === 3 ? 68 : 99, close: i => i < 2 ? 100 : 86, safety: () => 50, candles: i => i === 2 ? [[100, 95, 95], [95, 90, 90], [90, 85, 85], [85, 80, 84], [84, 84, 86]] : c3 }; return botSim(simBase({ n: 5, picksAnyLight: true, cfg: Object.assign({}, cfg, { priceTol: 1 }), picksOn: () => true, cands: i => i === 0 ? [{ x, size: 1 }] : [] })); };
     const s = mk([[86, 68, 80]]).fills.find(f => /safety/.test(f.order)); ok(s && s.date === 'd3' && Math.abs(s.fill - 0.81 * 84.5) < 0.01, 'the lowered stop was forgotten overnight: ' + JSON.stringify(s));
     ok(mk(null).need.some(x => x.sym === 'AAA' && x.day === 3), 'a day without candles must be asked for');
   });
-  await test('scan: picks on a day with buy signals (made-up market cut 1,200 days earlier)', async () => {
-    const cut = LAST - 1200;
+  await test('scan: picks on a day with buy signals (made-up market cut 1,136 days earlier)', async () => {
+    const cut = LAST - 1136;
     const early = market.map(c => { const k = c.d.t.findIndex(g => g > cut); if (k === 0) return null; const n = k < 0 ? c.d.t.length : k;
       return { sym: c.sym, live: c.live || c.d.t[c.d.t.length - 1] > cut, d: { t: c.d.t.slice(0, n), h: c.d.h.slice(0, n), l: c.d.l.slice(0, n), c: c.d.c.slice(0, n), v: c.d.v.slice(0, n) } }; }).filter(Boolean);
     const r = await scan(100, Object.assign({}, scanInputs(early), { pause: 0 }));
@@ -201,6 +201,27 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     r.picks.forEach(k => ok(k.stop < k.entry, k.sym + ' stop above entry'));
     const x = JSON.parse(JSON.stringify(r)); delete x.ranAt; if (x.live) delete x.live.bot; if (x.market) delete x.market.earn;
     same('scan-with-picks', plain(x));
+  });
+
+  // ---- one light for everything (rules v1.5) ----
+  await test('one light: when it turns off every pick is sold the next morning, none is bought, and an old signal is not bought again', () => {
+    const x = (sym, day) => ({ day, x: { sym, ep: 10, risk: 0.2, xp: null, exitAt: () => false, safetyNow: 6, open: () => 10, low: () => 9, close: () => 10, safety: () => 6 } }), all = [x('AAA', 1), x('BBB', 6), x('CCC', 9)];
+    const go = old => botSim(simBase({ n: 14, picksAnyLight: old, coreUp: i => i < 5 || i >= 8 ? 0.5 : 0, picksOn: () => true, cands: i => all.filter(a => a.day === i).map(a => ({ x: a.x, size: 1 })) })), trades = r => r.fills.filter(f => !/BTC/.test(f.order)).map(f => f.date + ' ' + f.order).join();
+    ok(trades(go(false)) === 'd2 Buy AAA,d6 Sell AAA,d10 Buy CCC', trades(go(false))); ok(trades(go(true)) === 'd2 Buy AAA,d7 Buy BBB,d10 Buy CCC', 'the old rules: ' + trades(go(true)));
+  });
+  await test('one light: the model account sells every pick at that day\'s close', () => {
+    const { runAccount } = require('../engine/account'), rec = [];
+    const s = runAccount(4, { btcClose: () => 100, coreUp: i => i < 2 ? 1 : 0, exitPrice: () => null, markPrice: (p, i) => [10, 11, 12, 13][i], candidates: i => i === 0 ? [{ key: 'A', entry: 10, risk: 0.2 }] : [], record: (p, i, v, px) => { rec.push([i, px]); return {}; } }, { cost: 0, cashYield: 0, risk: 0.02, maxPicks: 8, maxWeight: 0.4 });
+    ok(JSON.stringify(rec) === '[[2,12]]' && !s.pos.length && Math.abs(s.eq[3] - 1020) < 1e-9, JSON.stringify([rec, s.eq]));
+  });
+
+  await test('one light: the live record and the dry run buy nothing while Bitcoin is below its 50-day average', async () => {
+    const { coreShare } = require('../engine/rules'), LIVE0 = Date.UTC(2026, 9, 1) / DAY, G1 = LIVE0 - 260, m = fakeMarket({ last: Date.UTC(2026, 11, 20) / DAY });
+    m.forEach((c, n) => { if (!c.live) return; const btc = c.sym === 'BTC', extra = n % 5 === 1 ? 0.012 : 0; // Bitcoin rises, then slips slowly from 8 October while many coins keep breaking out
+      c.d.t.forEach((g, i) => { if (g < G1) return; const f = btc ? Math.exp(0.007 * (Math.min(g, LIVE0 + 8) - G1) - 0.003 * Math.max(0, g - LIVE0 - 8)) : Math.exp(0.004 * (g - G1) + extra * Math.max(0, g - LIVE0 - 3)); c.d.c[i] *= f; c.d.h[i] *= f; c.d.l[i] *= f; }); });
+    const L = (await scan(100, Object.assign({}, scanInputs(m), { pause: 0 }))).live, B = m.find(c => c.sym === 'BTC').d, sh = coreShare(B.c).share, dark = new Set(B.t.filter((t, i) => sh[i] === 0).map(t => new Date(t * DAY).toISOString().slice(0, 10)));
+    ok(L.log.some(x => dark.has(x.d)) && L.closed.length > 5 && L.botOld.at(-1) !== L.bot.eq.at(-1), 'this market is no good for the test'); const wrong = [...L.open, ...L.closed].filter(t => dark.has(t.in)); ok(!wrong.length, 'bought with the light off: ' + JSON.stringify(wrong));
+    const before = d => new Date(Date.parse(d) - 864e5).toISOString().slice(0, 10); ok(!L.bot.fills.some(f => /^Buy/.test(f.order) && dark.has(before(f.date))), 'the dry run bought with the light off');
   });
 
   // ---- the stress test ----
@@ -225,7 +246,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     ok(r.botSizes.length === 4 && Math.abs(r.botSizes[1].now.final - r.botHist[1].bot.final) <= 1 && r.botSizes.every(x => [x.now, x.noVolumeLimit, x.model].every(y => y.final > 0)), 'account-size table missing, or it differs from the historic run');
 { const w = r.watch.coreV14; ok(w.s2019.days > w.s2022.days && w.unseen.days === 0 && w.s2019.v14.trades > 0, 'watch list missing');
       ok(Math.abs(w.s2019.v13.final / r.earn.runs[2].core2019 - 1) > 1e-6 && Math.abs(w.s2019.v14.final / r.earn.runs[2].core2019 - 1) < 0.002, `the watch list should match the account's Bitcoin core: ${w.s2019.v14.final} / ${r.earn.runs[2].core2019}`); }
-    ok(r.botHist.every(x => x.old && x.old.final > 0) && Math.abs(r.botGap[1].s2019 * 2 - r.botHist[1].old.final) <= 1 && r.botHist[1].old.final !== r.botHist[1].bot.final, 'the old v1.3 bot is missing or the same'); delete r.watch;
+    ok(r.botHist.every(x => x.old && x.old.final > 0) && Math.abs(r.botGap[1].s2019 * 2 - r.botHist[1].old.final) <= 1 && r.botHist[1].old.final !== r.botHist[1].bot.final, 'the v1.4 bot is missing or the same'); delete r.watch;
     delete r.botHist; delete r.botGap; delete r.botSizes;
     delete r.ranAt; delete r.seconds; delete r.exec; delete r.tilt; delete r.breadth; delete r.earn;
     same('stress-test', r);
@@ -291,10 +312,10 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
         ok(Math.abs(f.btc - btc * px[i]) < 12 + btc * px[i] * 0.003 && Math.abs(f.usdt - usdt) < 12 + usdt * 0.003 + btc * px[i] * 0.003, `path ${t} day ${i}: bot ${(btc * px[i]).toFixed(2)} BTC ${usdt.toFixed(2)} USDT, dry run ${JSON.stringify(f)}`); } }
     ok(trades > 1500, 'too few trades to prove anything: ' + trades);
   });
-  await test('moving to v1.4: a v1.3 scan still passes on its open positions and its record; an older one does not', async () => {
+  await test('moving to v1.5: a v1.4 scan still passes on its open positions and its record; an older one does not', async () => {
     const same = async rules => { const p = JSON.parse(JSON.stringify(result)); p.rules = rules; p.follow = [{ sym: 'C7', name: 'x', px: 1, seen: '2026-11-30' }]; p.live.log = [{ s: 'C3', d: '2026-10-05', z: 1, c: 0.5 }]; return (await scan(100, Object.assign({}, inputs, { pause: 0, prev: p }))).live.log.some(x => x.s === 'C3' && x.d === '2026-10-05'); };
-    ok(await same('Pay Zone v1.3'), 'the record was lost'); ok(!await same('Pay Zone v1.2'), 'an older record must not carry over');
-    ok(result.live.botV13 && result.live.botV13.length === result.live.bot.eq.length, 'the v1.3 bot is missing from the dry run');
+    ok(await same('Pay Zone v1.4'), 'the record was lost'); ok(!await same('Pay Zone v1.3'), 'an older record must not carry over');
+    ok(result.live.botOld && result.live.botOld.length === result.live.bot.eq.length, 'the v1.4 bot is missing from the dry run');
   });
   await test('account: one shared implementation for the live record and the stress test', () => {
     const { runAccount } = require('../engine/account');
@@ -339,8 +360,13 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     const t = buildAlert(s, s, '', null, { account: 2000, full: true }).text;
     ok(/only 30% of the top-50 coins/.test(t) && !/AAA: buy/.test(t), 'alert should pause picks and give the breadth reason');
   });
+  await test('alert: with the light off it offers no picks and says why, and picks resume only on a green light', () => {
+    const y = JSON.parse(JSON.stringify(coreUpScan)), k = { sym: 'C3', type: 'buy', entry: 10, stop: 8, safety: 7, risk: 0.2 }; Object.assign(y.market, { coreUp: false, coreShare: 0, light: 'choppy' }); y.picks = [k];
+    const t = buildAlert(y, coreUpScan, '', [], { full: true }).text; ok(/No optional picks today \(the market light isn't green\)/.test(t) && !t.includes('OPTIONAL PICKS') && /sell any coin picks/.test(t), t);
+    const still = JSON.parse(JSON.stringify(y)); still.market.btcUp = false; ok(!/Picks resume/.test(buildAlert(y, still, '', [], { full: true }).text), 'picks must not resume on a yellow light');
+  });
   await test('alert: your trades get SELL / NEAR STOP / RAISE STOP / HOLD / WAITING / CHECK', () => {
-    const s = JSON.parse(JSON.stringify(result));
+    const s = JSON.parse(JSON.stringify(result)); s.market.coreUp = true;
     const mk = (sym, o) => Object.assign(s.coins.find(c => c.sym === sym) || (s.coins.push({ sym }), s.coins[s.coins.length - 1]), o);
     mk('C1', { px: 10, status: 'sell', asOf: '2026-11-30', sellRet: -0.1 });
     mk('C2', { px: 10, status: 'in', stop: 9.8, safety: 9 });
@@ -350,6 +376,7 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
     const L = tradeLines(s, s, [{ s: 'C1', d: '2026-11-01', p: 11 }, { s: 'C2', d: '2026-11-01', p: 9 }, { s: 'C3', d: '2026-11-01', p: 9, st: 6 }, { s: 'C4', d: '2026-11-01', p: 9, st: 7 }, { s: 'C5', d: '2026-11-01', p: 9 }, { s: 'ZZZ9', d: '2026-11-01', p: 1 }]);
     const want = ['SELL C1', 'NEAR STOP C2', 'RAISE STOP C3', 'WAITING C5', 'ZZZ9: not in', 'HOLD C4'];
     want.forEach((w, i) => ok(L[i] && L[i].includes(w), `line ${i + 1}: expected "${w}", got "${L[i]}"`));
+    s.market.coreUp = false; const off = tradeLines(s, s, [{ s: 'C4', d: '2026-11-01', p: 9, st: 7 }]); ok(/SELL C4.*market light isn't green/.test(off[0]), 'light off: ' + off[0]);
   });
 
   // ---- the daily runner, end to end ----
@@ -379,6 +406,10 @@ const quietLog = async fn => { const orig = console.log, lines = []; console.log
   await test('health check: a normal day raises no alarm, and every coin is calculated twice', () => {
     ok(dayB.s.picks.length > 0 && dayB.s.coins.filter(c => c.status === 'in' && c.top50).length > 3, 'this day is no good for the test');
     const h = checkScan(dayB.s, dayA.s, dayB.raw, dayB.now); ok(!h.block && !h.aside.length && !reds(h), 'false alarm: ' + JSON.stringify(h)); ok(h.checked === dayB.s.coins.length, 'not every coin was checked');
+  });
+  await test('one light: no picks on a yellow day even when every other filter is open, and a scan that offers one is blocked', async () => {
+    const c = await hc(LAST - 677), M = c.s.market; ok(M.light === 'choppy' && M.btcUp && M.breadthOk && !c.s.picks.length && c.s.watch.length > 0, 'this day is no good for the test: ' + JSON.stringify(M));
+    const x = again(c); ok(!checkScan(x.s, null, x.raw, x.now).block, 'false alarm'); x.s.picks = [dayB.s.picks[0]]; ok(/filters are closed/.test(checkScan(x.s, null, x.raw, x.now).block), 'a pick on a yellow day got through');
   });
   const held = c => c.status === 'in' && c.top50 && c.sym !== 'BTC' && !dayB.s.picks.some(p => p.sym === c.sym);
   const FAULTS = [ // [what is broken, how, what must happen]
