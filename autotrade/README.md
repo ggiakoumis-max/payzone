@@ -23,6 +23,11 @@ Places the model's orders on Binance spot after the daily scan. It runs on a sma
 - **Your off switch.** Telegram `/stop` pauses everything, `/resume` restarts it, `/status` replies, and `/sellall`, confirmed with `/sellallyes`, sells everything the bot holds to USDT and stops it. Only your own chat counts, and only you can `/resume` or `/sellall`.
 - **Bitcoin's trend double-checked (live).** The 50-day and 150-day signal, and how much Bitcoin to hold, are recomputed from Binance's own prices; if a faked scan disagrees, nothing trades.
 - **Circuit breaker.** A fall of more than 30% in the account's value since the last run pauses the bot until you `/resume`.
+- **Settings checked.** A typing mistake (such as a 30 instead of 0.3), or no money cap in live mode, means no orders and a Telegram message naming the setting.
+- **Never forgets a `/stop`.** The memory file is saved in one go with a copy kept. If it is ever damaged, the bot stays paused until you `/resume`.
+- **Never without a stop-loss.** The stop keeper is told about a coin before it is bought, so a crash or a lost connection straight after the order is repaired within 5 minutes. While paused, a missing stop-loss is still put back; nothing else is touched.
+- **Your own Bitcoin is not sold.** If the account holds more Bitcoin than `AT_CAP_USD` and the bot didn't buy it, the bot refuses to trade and says so.
+- **Switching to `AT_SCOPE=core`** buys no new picks; the ones held are looked after until their exit.
 - **Never hangs.** Every Binance and Telegram call has a 20-second limit, and each run a 10-minute limit.
 - **Tamper checks on the scan.** At most 3 new picks per day. Every new pick needs $2m+ traded on Binance in 24 hours
   (checked on Binance, not taken from the scan), a price within 5% of the signal and a real stop-loss below today's price.
@@ -37,7 +42,7 @@ Places the model's orders on Binance spot after the daily scan. It runs on a sma
   anything part-filled is sent again. A sale is never cut short. To limit the money at risk use `AT_CAP_USD`.
 - **New picks fit the coin's market.** At most 1% of the coin's own 24-hour trading on Binance.
 - **Leaves other coins alone.** Anything in the account that the scan doesn't cover is not sold and not counted.
-- **A failed order** stops further buying and alerts you; the other sells and all stop-losses still go through, and the next
+- **A failed order** alerts you, and the other orders and all stop-losses still go through. Only an order Binance didn't confirm stops further buying. The next
   run that morning tries again. A repeated notice goes to Telegram once a day at most.
 - **Earn.** Not used on Binance: waiting USDT stays in the account, ready to buy.
 

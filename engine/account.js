@@ -22,29 +22,52 @@ function runAccount(days, h, { start = 1000, cost, cashYield, risk, maxPicks, ma
   let prevBc = null;
   for (let i = 0; i < days; i++) {
     const bc = h.btcClose(i);
-    if (bc == null) { s.eq.push(s.eq.length ? s.eq[s.eq.length - 1] : start); continue; }
+    if (bc == null) {
+      s.eq.push(s.eq.length ? s.eq[s.eq.length - 1] : start);
+      continue;
+    }
     // 1. the pot moves with Bitcoin, or earns interest as cash; switching costs one trade
-    const move = prevBc ? bc / prevBc : 1, grow = s.parked * move + (1 - s.parked) * (1 + cashYield / 365 * (h.cashShare ? h.cashShare(i) : 1));
-    s.idle *= grow; s.parked = s.parked === 1 ? 1 : s.parked * move / grow;
+    const move = prevBc ? bc / prevBc : 1,
+      grow = s.parked * move + (1 - s.parked) * (1 + (cashYield / 365) * (h.cashShare ? h.cashShare(i) : 1));
+    s.idle *= grow;
+    s.parked = s.parked === 1 ? 1 : (s.parked * move) / grow;
     prevBc = bc;
-    const up = +h.coreUp(i), off = Math.abs(up - s.parked);
-    if (off > BAND || (off > 0 && up === 0)) { s.idle *= 1 - cost * off; s.parked = up; } // small drifts are left alone, as the bot does; out means all out
+    const up = +h.coreUp(i),
+      off = Math.abs(up - s.parked);
+    if (off > BAND || (off > 0 && up === 0)) {
+      s.idle *= 1 - cost * off;
+      s.parked = up;
+    } // small drifts are left alone, as the bot does; out means all out
     // 2. sell picks whose trade exits today, and all of them when the core rule is out of Bitcoin
     for (let k = s.pos.length - 1; k >= 0; k--) {
-      const p = s.pos[k], px = h.exitPrice(p, i) ?? (up > 0 ? null : h.markPrice(p, i) ?? p.last); if (px == null) continue;
-      let v = p.q * px * (1 - cost); v *= 1 - cost * s.parked;
-      s.idle += v; s.closed.push(h.record(p, i, v, px)); s.pos.splice(k, 1);
+      const p = s.pos[k],
+        px = h.exitPrice(p, i) ?? (up > 0 ? null : (h.markPrice(p, i) ?? p.last));
+      if (px == null) continue;
+      let v = p.q * px * (1 - cost);
+      v *= 1 - cost * s.parked;
+      s.idle += v;
+      s.closed.push(h.record(p, i, v, px));
+      s.pos.splice(k, 1);
     }
     // 3. value the account, then buy today's signals in order while there are free slots and money
     let val = s.idle;
-    s.pos.forEach(p => { const x = h.markPrice(p, i); if (x != null) p.last = x; val += p.q * p.last; });
+    s.pos.forEach(p => {
+      const x = h.markPrice(p, i);
+      if (x != null) p.last = x;
+      val += p.q * p.last;
+    });
     h.candidates(i, s).forEach(c => {
       if (s.pos.length >= maxPicks || s.pos.some(p => p.key === c.key)) return;
-      const amt = Math.min(val * Math.min(maxWeight, (c.size ?? 1) * risk / c.risk), s.idle); if (amt < 1) return;
-      s.idle -= amt; let net = amt * (1 - cost); net *= 1 - cost * s.parked;
+      const amt = Math.min(val * Math.min(maxWeight, ((c.size ?? 1) * risk) / c.risk), s.idle);
+      if (amt < 1) return;
+      s.idle -= amt;
+      let net = amt * (1 - cost);
+      net *= 1 - cost * s.parked;
       s.pos.push(Object.assign({ q: net / c.entry, q0: net / c.entry, last: c.entry, cost: amt, day: i }, c));
     });
-    let v2 = s.idle; s.pos.forEach(p => v2 += p.q * p.last); s.eq.push(v2);
+    let v2 = s.idle;
+    s.pos.forEach(p => (v2 += p.q * p.last));
+    s.eq.push(v2);
   }
   return s;
 }

@@ -27,7 +27,6 @@ fi
 [ -e /var/lib/payzone/.lock ] || install -m 600 -o payzone -g payzone /dev/null /var/lib/payzone/.lock   # it must belong to the bot, or the bot could never run
 exec 9<>/var/lib/payzone/.lock; flock -w 600 9 || { echo "The bot is busy. Try again in a few minutes."; exit 1; }   # never swap the code under a running bot
 for f in $files; do case "$f" in autotrade/*.js) install -m 644 -o root -g root "$tmp/$f" "/opt/payzone/$f";; esac; done
-rm -f /opt/payzone/autotrade/bybit.js   # retired
 install -m 755 -o root -g root "$tmp/autotrade/server/daily.sh" /opt/payzone/daily.sh
 install -m 755 -o root -g root "$tmp/autotrade/server/keys.sh" /usr/local/bin/payzone-keys
 # the schedule: the bot at 00:20, 00:40 ... 02:40 UTC (10:20 am to 12:40 pm Brisbane), and its stop keeper every 5 minutes, all day

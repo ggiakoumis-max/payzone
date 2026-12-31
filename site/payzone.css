@@ -12,7 +12,7 @@ h1,h2{font-family:var(--display);margin:0;text-wrap:balance;letter-spacing:.005e
 h1{font-size:clamp(30px,5vw,42px);font-weight:700;line-height:1.05}
 h2{font-size:21px;font-weight:600}
 p{margin:0}
-.mono,.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
 .muted{color:var(--ink-3)}
 .label{font-family:var(--mono);font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
 header{background:linear-gradient(135deg,var(--brand) 0%,var(--brand-2) 100%);color:var(--on-brand);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
@@ -50,14 +50,6 @@ h2.sec::before{content:"";width:4px;height:18px;border-radius:2px;background:var
 .sub{font-size:13px;color:var(--ink-2)}
 /* signals */
 .signals{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
-.sig{background:var(--surface);border:1px solid var(--rule);border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:6px;border-top:3px solid var(--rule);box-shadow:0 6px 16px -12px var(--shadow)}
-.sig.buy{border-top-color:var(--buy);background:linear-gradient(180deg,var(--buy-soft),var(--surface) 60%)}
-.sig.sell{border-top-color:var(--sell);background:linear-gradient(180deg,var(--sell-soft),var(--surface) 60%)}
-.sig .top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
-.sig .sym{font-family:var(--display);font-size:20px;font-weight:700}
-.sig dl{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:0;font-size:13px}
-.sig dt{color:var(--ink-3)}
-.sig dd{margin:0;text-align:right;font-family:var(--mono);font-size:12.5px}
 .empty{background:var(--surface);border:1px dashed var(--rule);border-radius:8px;padding:16px;color:var(--ink-2);font-size:14px}
 /* picks */
 .picks{display:grid;grid-template-columns:repeat(auto-fit,minmax(208px,1fr));gap:12px}
@@ -188,7 +180,6 @@ tbody tr:hover td{background:var(--surface-2)}
 .bt .w{font-size:11px;padding:1px 6px;border-radius:4px}
 .w.even{color:var(--cash);background:var(--cash-soft)}
 /* lower */
-.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:20px;align-items:start}
 .card{background:var(--surface);border:1px solid var(--rule);border-radius:8px;padding:16px 18px;display:flex;flex-direction:column;gap:12px;border-top:3px solid var(--hold);box-shadow:0 8px 22px -16px var(--shadow)}
 .log{display:flex;flex-direction:column}
 .log div{display:grid;grid-template-columns:92px 1fr auto;gap:10px;padding:7px 0;border-bottom:1px solid var(--grid);font-size:13px;align-items:baseline}
@@ -221,7 +212,6 @@ footer{font-size:12.5px;color:var(--ink-3);padding-top:14px;border-top:3px solid
 .tabs button:hover{border-color:var(--gold)}
 .tbl tbody tr:nth-child(even) td{background:var(--wash)}
 .tbl tbody tr:hover td{background:var(--gold-soft)}
-.cols>.card:first-child{border-top-color:var(--violet)}
 .card .card{border-top-color:var(--gold)}
 /* grade scale: g1 strong → g4 weak */
 .g1{color:var(--g1)}
@@ -423,7 +413,6 @@ tr.hl td{background:var(--gold-soft)!important;font-weight:600}
 .cyc .z2{background:color-mix(in srgb,var(--g2) 42%,transparent)} .cyc .z2k{background:var(--g2)}
 .cyc .z3{background:color-mix(in srgb,var(--g3) 42%,transparent)} .cyc .z3k{background:var(--g3)}
 .cyc .z4{background:color-mix(in srgb,var(--g4) 42%,transparent)} .cyc .z4k{background:var(--g4)}
-.cyc .z0{background:var(--surface-2)} .cyc .z0k{background:var(--ink-3)}
 .cyc details summary{cursor:pointer;font-size:13px;color:var(--ink-2)}
 .cyc .tbl td,.cyc .tbl th{white-space:nowrap}
 .cyc .trend{font-size:13px;border-radius:6px;padding:8px 12px;border:1px solid var(--rule)}
