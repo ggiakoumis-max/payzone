@@ -490,12 +490,21 @@ const { fakeAccount, KEY, INST } = require('../dev/fakeaccount'); // the account
     assert(!c.r.done, 'still paused on the next run (the old /stop is not re-read)');
     const d = await run(scanOf(), fx2, {}, NOW, [msg(1, '/stop'), msg(2, '/resume')]);
     assert(d.r.done && fx2.bal.BTC > 0, 'resumed and traded');
-    assert.deepStrictEqual(commands([msg(5, '/STATUS'), msg(6, 'hello'), msg(7, '/resume', 1)], '42'), ['status']);
+    assert.deepStrictEqual(commands([msg(5, '/STATUS'), msg(6, 'hello'), msg(7, '/resume', 1)], '42'), ['status', 'unknown']);
     // a group chat: anyone in it may /stop (always safe); only you (TG_OWNER) may /resume
     assert.deepStrictEqual(
       commands([msg(8, '/stop', -100, 555), msg(9, '/resume', -100, 555), msg(10, '/resume', -100, 7)], '-100', '7'),
       ['stop', 'resume']
     );
+  });
+  await test('a message the bot doesn\'t know gets one answer and changes nothing; talk in a group and strangers get none', async () => {
+    const fx = fakeAccount({ bal: { USDT: 2000 }, px: { BTC: 50000 } });
+    const a = await run(scanOf(), fx, {}, NOW, [msg(1, 'sell it all'), msg(2, '/selall'), msg(3, 'hi', 999)]);
+    assert(a.r.done && a.sent.filter(t => /didn't understand.*\/withdraw/s.test(t)).length === 1, JSON.stringify(a.sent));
+    const g = t => commands([msg(1, t, -100, 7)], '-100', '7');
+    assert.deepStrictEqual([g('lunch?'), g('/statuss'), commands([msg(1, '/statuss', -100, 555)], '-100', '7')], [[], ['unknown'], []]);
+    assert.deepStrictEqual(commands([msg(1, '/ stop'), msg(2, '`/sellallyes`'), msg(3, '/ sellall yes')], '42'), ['stop', 'unknown']);
+    assert.deepStrictEqual(commands([{ update_id: 1, message: { chat: { id: 42 }, from: { id: 42 }, date: 1 } }], '42'), [], 'a photo');
   });
   await test('circuit breaker: a sudden fall in managed value pauses trading until /resume', async () => {
     assert(/fell 40%/.test(tripCheck({ lastValue: 1000 }, 600, 0.3)));
@@ -1896,7 +1905,11 @@ const { fakeAccount, KEY, INST } = require('../dev/fakeaccount'); // the account
       ['/withdrawcancel', 'withdraw cancel'], ['/withdraw cancel.', 'withdraw cancel'],
       ['/withdraw 25.000', 'withdraw ?'], ['/withdraw 25,5', 'withdraw ?'], ['/withdraw -5', 'withdraw ?'], ['/withdraw 0', 'withdraw ?'],
       ['/withdraw 101%', 'withdraw ?'], ['/withdraw 500 aud', 'withdraw ?'], ['/withdraw all', 'withdraw ?'], ['/withdraw 1e9', 'withdraw ?'],
-      ['/withdraw 10 20', 'withdraw ?'], ['/withdrawyesterday', undefined], ['withdraw 500', undefined], ['please /withdraw 500', undefined]
+      ['/withdraw 10 20', 'withdraw ?'], ['/withdrawyesterday', 'withdraw ?'], ['withdraw 500', 'unknown'], ['please /withdraw 500', 'unknown'],
+      // small slips that used to be met with silence
+      ['/withdraw50%', 'withdraw 50%'], ['/withdraw$500', 'withdraw 500'], ['/ withdraw 50%', 'withdraw 50%'], ['`/withdraw 50%`', 'withdraw 50%'],
+      ['\u200e“/withdraw 50%”', 'withdraw 50%'], ['/withdrawl 50%', 'withdraw ?'], ['/withdraw .50', 'withdraw ?'], ['/withdraw.50', 'withdraw ?'],
+      ['/withdraw. 500', 'withdraw 500'], ['/withdrawyes5', 'withdraw ?'], ['/ withdrawyes', 'unknown'], ['`/withdrawyes`', 'unknown']
     ])
       assert.strictEqual(read(t), want, t);
     assert.strictEqual(read('/withdrawyes', 45), 'withdraw late');
