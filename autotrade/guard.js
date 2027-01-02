@@ -4,7 +4,7 @@
 //               out or trade anything but spot: so even a stolen key, or a hacked bot, can't withdraw or transfer funds.
 // 2. tripCheck  circuit breaker: a sudden fall in the managed value since the last run pauses the bot until you resume it.
 // 3. coreCheck  Bitcoin's trend and the amount to hold, recomputed from Binance's own daily prices: a faked scan can't flip the core.
-// 4. telegram commands from YOUR chat only: /stop pauses all trading; /resume, /status and /sellall only from you yourself
+// 4. telegram commands from YOUR chat only: /stop pauses all trading; /resume, /status, /sellall and /withdraw only from you yourself
 //               (in a group chat, anyone in it may /stop, which is always safe, but only you can /resume).
 'use strict';
 
@@ -65,6 +65,21 @@ function tripCheck(state, value, maxDrop) {
 // Telegram updates → commands. Only messages from your own chat id count; anyone else is ignored.
 // owner: your own Telegram user id (TG_OWNER), only needed if TG_CHAT is a group
 // The confirmation, /sellallyes (one tap in Telegram) or "/sellall yes", counts for 30 minutes: Telegram keeps messages for a day, and an old one must never sell by surprise.
+// /withdraw 25000 · /withdraw 50% · then /withdrawyes (fresh, like /sellallyes) · /withdrawcancel · /withdraw alone shows how it stands.
+// An amount that could be read two ways ("25.000", "25,5") is never guessed at: it comes back as "withdraw ?".
+const AMOUNT = /^\$?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(k|%)?\s*(?:usdt?)?$/;
+function withdrawCommand(text, fresh) {
+  const m = /^\/withdraw(?:al)?(yes|cancel)?(?:@\w+)?(?:[\s.!]+(.*))?$/s.exec(text);
+  if (!m) return null;
+  const word = m[1] || (m[2] || '').trim().replace(/[\s.!]+$/, '');
+  if (!word) return 'withdraw';
+  if (word === 'yes') return fresh ? 'withdraw yes' : 'withdraw late';
+  if (word === 'cancel') return 'withdraw cancel';
+  const a = AMOUNT.exec(word),
+    n = a ? Number(a[1].replace(/,/g, '')) * (a[2] === 'k' ? 1000 : 1) : 0;
+  if (!(n > 0) || (a[2] === '%' && n > 100)) return 'withdraw ?';
+  return `withdraw ${n}${a[2] === '%' ? '%' : ''}`;
+}
 function commands(updates, chatId, owner, now = Date.now()) {
   const out = [];
   for (const u of updates || []) {
@@ -76,10 +91,13 @@ function commands(updates, chatId, owner, now = Date.now()) {
       c = (text.match(/^\/[a-z]+/) || [''])[0],
       yes = /^\/sellall(@\w+)?\s*yes\b/.test(text);
     const you = m.from && (String(m.from.id) === String(chatId) || (owner && String(m.from.id) === String(owner)));
+    const fresh = now - m.date * 1000 < 30 * 60000,
+      wd = withdrawCommand(text, fresh);
     if (c === '/stop') out.push('stop');
+    else if (wd && you) out.push(wd);
     else if ((c === '/resume' || c === '/status') && you) out.push(c.slice(1));
     else if ((c === '/sellall' || yes) && you)
-      out.push(!yes ? 'sellall' : now - m.date * 1000 < 30 * 60000 ? 'sellall yes' : 'sellall late');
+      out.push(!yes ? 'sellall' : fresh ? 'sellall yes' : 'sellall late');
   }
   return out;
 }

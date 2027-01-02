@@ -310,6 +310,37 @@ async function rehearse({ botDir, dir, key, secret, fetchFn = fetch, print = con
       need(!read().check.red.length, read().check.red.join(' · '));
     });
 
+    await step('/withdraw: shows it first, gets the cash ready, and the money leaving is no alarm', async () => {
+      let n = posts.length,
+        m = sent.length;
+      await fiveMinutes([message('/withdraw 50%')]);
+      need(said(/WITHDRAW \$/, m), "it didn't show what it would do");
+      need(posts.length === n && !read().wd, 'it acted before the yes');
+      await fiveMinutes([message('/withdrawyes', { minutesAgo: 40 })]);
+      need(posts.length === n && !read().wd, 'it acted on an old yes');
+      await fiveMinutes([message('/withdrawyes')]);
+      need(said(/is ready to withdraw/, m), 'the cash was not made ready');
+      const amt = read().wd.amt,
+        a = await look();
+      need(a.bal.USDT >= amt - 0.01, `only $${a.bal.USDT.toFixed(0)} of $${amt.toFixed(0)} is there`);
+      need(posts.slice(n).length > 0 && posts.slice(n).every(p => p.symbol === 'BTCUSDT' && p.side === 'SELL'), 'it did more than sell Bitcoin');
+      need(a.worth.XRP > 30 && covered(a, 'XRP'), 'the coin pick was touched');
+      let r = await morning(1, scanOf(1, a.px, { held: { XRP: 0.85 } }));
+      need(r.done && (await look()).bal.USDT >= amt - 0.01, `the morning run spent money set aside (${r.reason || 'done'})`);
+      base.USDT += amt; // nothing can really be withdrawn from the practice exchange: hide the money, as if it had left
+      try {
+        m = sent.length;
+        await fiveMinutes();
+        need(said(/withdrawal is complete/, m) && !read().wd, 'it did not notice the money leaving');
+        r = await morning(1, scanOf(1, a.px, { held: { XRP: 0.85 } }));
+        need(r.done && !read().paused, `the withdrawal was taken for a loss (${r.reason})`);
+        need(!read().check.red.length, read().check.red.join(' · '));
+      } finally {
+        base.USDT -= amt; // and back again, for the steps that follow
+      }
+      return `$${amt.toFixed(0)} made ready`;
+    });
+
     await step('Emergency brake: a sudden 50% loss pauses it', async () => {
       const { px } = await look(),
         n = posts.length;

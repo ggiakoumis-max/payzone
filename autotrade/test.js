@@ -1844,6 +1844,303 @@ const { fakeAccount, KEY, INST } = require('../dev/fakeaccount'); // the account
     const b = await keep(fx, { AUTOTRADE: 'check' }, { updates: [msg(3, '/status')] });
     assert(/Paused/.test(b.sent[0]), b.sent.join());
   });
+  await test('a crumb left over from an earlier sale does not stop the same coin from being bought again', async () => {
+    const t = buySol(),
+      fx = fakeAccount({ bal: { USDT: 2000, SOL: 0.0005 }, px: { BTC: 50000, SOL: 100 } }),
+      a = await run(t.scan, fx);
+    assert(a.r.done && Math.abs(fx.bal.SOL * 100 - 100) < 2 && at(fx).length === 1, JSON.stringify(fx.bal));
+    const thin = fakeAccount({ bal: { USDT: 2000, SOL: 0.0005 }, px: { BTC: 50000, SOL: 100 } });
+    thin.turnover = { SOL: 1000 };
+    await run(t.scan, thin);
+    assert(thin.bal.SOL === 0.0005, 'a thinly traded coin is still refused');
+  });
+  // ---- /withdraw: money made ready for you to take out (run.js) ----
+  const LATER = NOW + 36e5,
+    wsay = (text, id, now = LATER, ageMin = 1, from = 42) => {
+      const u = msg(id, text, 42, from);
+      u.message.date = now / 1000 - ageMin * 60;
+      return u;
+    },
+    big = (bal, o = {}) => {
+      const px = { BTC: 50000, SOL: 100 },
+        fx = fakeAccount(Object.assign({ bal: Object.assign({}, bal), px, key: KEY }, o));
+      fx.px = px;
+      if (bal.SOL) fx.stops.SOLUSDT = [{ triggerPrice: '81', qty: String(bal.SOL) }];
+      const worth = (bal.USDT || 0) + (bal.BTC || 0) * 50000 + (bal.SOL || 0) * 100;
+      fs.writeFileSync(
+        fx.stateFile,
+        JSON.stringify(
+          Object.assign(
+            { mode: 'testnet', btc: bal.BTC || 0, lastValue: worth },
+            bal.SOL ? { picks: ['SOL'], guard: { SOL: { rule: 75, low: 0.8, qty: bal.SOL } } } : {}
+          )
+        )
+      );
+      let id = 100;
+      fx.tell = (text, o = {}) =>
+        keep(fx, Object.assign({ AUTOTRADE: 'testnet' }, o.env), Object.assign({ updates: text ? [wsay(text, ++id, o.now, o.age, o.from)] : [] }, o));
+      fx.ask = async amount => [await fx.tell('/withdraw ' + amount), await fx.tell('/withdrawyes')];
+      return fx;
+    },
+    sells = fx => fx.calls.filter(c => c.p === '/v5/order/create' && c.body.side === 'Sell' && !c.body.orderFilter),
+    buysOf = fx => fx.calls.filter(c => c.p === '/v5/order/create' && c.body.side === 'Buy'),
+    SOLIN = (o = {}) => scanOf(Object.assign({ market: { coreUp: true, coreShare: 0.8 }, coins: [{ sym: 'SOL', status: 'in', safety: 75 }] }, o)),
+    FIFTY = { USDT: 9000, BTC: 0.72, SOL: 50 }; // $50,000
+  await test('/withdraw: every way of writing it is understood, and an unclear amount is never guessed at', async () => {
+    const read = (t, age = 1, from = 42) => require('./guard').commands([wsay(t, 1, LATER, age, from)], '42', undefined, LATER)[0];
+    for (const [t, want] of [
+      ['/withdraw 25000', 'withdraw 25000'], ['/withdraw 25,000', 'withdraw 25000'], ['/withdraw $25,000.50', 'withdraw 25000.5'],
+      ['/withdraw 25k', 'withdraw 25000'], ['/Withdraw 500 USDT', 'withdraw 500'], ['/withdrawal 500', 'withdraw 500'],
+      ['/withdraw 50%', 'withdraw 50%'], ['/withdraw 50 %', 'withdraw 50%'], ['/withdraw@PayZoneBot 500.', 'withdraw 500'],
+      ['/withdraw', 'withdraw'], ['/withdrawyes', 'withdraw yes'], ['/withdraw yes', 'withdraw yes'], ['/withdrawyes@PayZoneBot', 'withdraw yes'],
+      ['/withdrawcancel', 'withdraw cancel'], ['/withdraw cancel.', 'withdraw cancel'],
+      ['/withdraw 25.000', 'withdraw ?'], ['/withdraw 25,5', 'withdraw ?'], ['/withdraw -5', 'withdraw ?'], ['/withdraw 0', 'withdraw ?'],
+      ['/withdraw 101%', 'withdraw ?'], ['/withdraw 500 aud', 'withdraw ?'], ['/withdraw all', 'withdraw ?'], ['/withdraw 1e9', 'withdraw ?'],
+      ['/withdraw 10 20', 'withdraw ?'], ['/withdrawyesterday', undefined], ['withdraw 500', undefined], ['please /withdraw 500', undefined]
+    ])
+      assert.strictEqual(read(t), want, t);
+    assert.strictEqual(read('/withdrawyes', 45), 'withdraw late');
+    assert.strictEqual(read('/withdraw 500', 1, 7), undefined, 'someone else in the chat');
+  });
+  await test('/withdraw 50%: says what it would do, sells only after the yes, and only the Bitcoin it needs', async () => {
+    const fx = big(FIFTY),
+      a = await fx.tell('/withdraw 50%');
+    assert(/WITHDRAW \$25,000/.test(a.sent[0]) && /sell about \$16,000 of Bitcoin/.test(a.sent[0]) && /carries on with about \$25,000/.test(a.sent[0]), a.sent.join());
+    assert(!sells(fx).length && !st0(fx).wd, 'sold before the yes');
+    const b = await fx.tell('/withdrawyes');
+    assert(/\$25,000 is ready to withdraw/.test(b.sent.join()), b.sent.join());
+    assert(fx.bal.USDT >= 25000 && fx.bal.USDT < 25100 && fx.bal.SOL === 50 && at(fx)[0] === 81, JSON.stringify(fx.bal));
+    assert(sells(fx).every(c => c.body.symbol === 'BTCUSDT' && +c.body.qty * 50000 <= 10001), 'orders are split');
+    const n = sells(fx).length,
+      c = await fx.tell('/withdrawyes');
+    assert(sells(fx).length === n && /set aside/.test(c.sent[0]), 'a second tap must not sell again');
+  });
+  await test('/withdraw: the whole way through. No breaker, no /resume, and the bot goes on with the smaller account', async () => {
+    const fx = big(FIFTY);
+    await fx.ask('25000');
+    const a = await run(SOLIN(), fx); // the next morning, money not taken out yet
+    assert(a.r.done && fx.bal.USDT >= 24999 && !st0(fx).paused, a.r.reason + JSON.stringify(fx.bal));
+    assert(Math.abs(fx.bal.BTC * 50000 - 16000) < 1300, 'Bitcoin fits the smaller account: ' + fx.bal.BTC * 50000);
+    assert(!/CHECK(?!: the 5-minute)/.test(a.sent.join()), a.sent.join());
+    fx.bal.USDT -= 25000;
+    const b = await fx.tell();
+    assert(/\$25,000 has left .* complete/.test(b.sent.join()) && !st0(fx).wd, b.sent.join());
+    const c = await run(SOLIN(), fx);
+    assert(c.r.done && !st0(fx).paused && Math.abs(st0(fx).lastValue - 25000) < 200, c.r.reason);
+    assert(!/CHECK(?!: the 5-minute)|fell/.test(c.sent.join()), c.sent.join());
+  });
+  await test('/withdraw: taken out just before the morning run, which then sees it by itself', async () => {
+    const fx = big(FIFTY);
+    await fx.ask('25000');
+    fx.bal.USDT -= 25000;
+    const a = await run(SOLIN(), fx);
+    assert(a.r.done && /complete/.test(a.sent.join()) && !st0(fx).paused, a.r.reason);
+  });
+  await test('/withdraw with the market light off: nothing to sell, and it is noticed although plenty of cash stays', async () => {
+    const fx = big({ USDT: 50000 }),
+      off = scanOf({ market: { coreUp: false } });
+    const [a, b] = await fx.ask('20000');
+    assert(/already there/.test(a.sent[0]) && /is ready/.test(b.sent[0]) && !sells(fx).length, a.sent + b.sent);
+    await run(off, fx); // the morning run must not forget what it last saw
+    fx.bal.USDT -= 20000;
+    const c = await run(off, fx);
+    assert(c.r.done && /complete/.test(c.sent.join()) && !st0(fx).wd && !st0(fx).paused, c.sent.join());
+  });
+  await test('/withdraw: the market turns green while the money waits, and not a cent of it is spent', async () => {
+    const fx = big({ USDT: 50000 });
+    await fx.ask('30000');
+    const t = buySol(),
+      a = await run(t.scan, fx);
+    assert(a.r.done && buysOf(fx).length && fx.bal.USDT >= 30000 && fx.bal.BTC * 50000 > 15000, JSON.stringify(fx.bal));
+    fx.bal.USDT -= 30000;
+    const b = await fx.tell();
+    assert(/complete/.test(b.sent.join()), 'not noticed after the trades: ' + b.sent.join());
+    assert((await run(t.scan, fx)).r.done && !st0(fx).paused);
+  });
+  await test('/withdraw: a failed Bitcoin sale in the morning run never lets a new pick eat the money set aside', async () => {
+    const fx = big({ USDT: 10000, BTC: 0.8 }, { fail: b => b.symbol === 'BTCUSDT' && b.side === 'Sell' });
+    await fx.ask('10000');
+    const a = await run(buySol().scan, fx);
+    process.exitCode = 0;
+    assert(fx.bal.USDT >= 9999.99, 'spent: ' + fx.bal.USDT + a.sent.join());
+  });
+  await test('/withdraw: a real crash still trips the breaker, and so does money beyond the planned amount', async () => {
+    const fx = big(FIFTY);
+    await fx.ask('25000');
+    await run(SOLIN(), fx);
+    fx.bal.USDT -= 25000;
+    await fx.tell();
+    fx.px.BTC = 20000;
+    fx.px.SOL = 45;
+    const a = await run(SOLIN({ market: { coreUp: true, coreShare: 0.8, btcPx: 20000 } }), fx);
+    assert(!a.r.done && st0(fx).paused === 'circuit breaker', a.r.reason);
+    const g = big({ USDT: 50000 });
+    await g.ask('5000');
+    g.bal.USDT -= 30000;
+    const b = await g.tell();
+    assert(/\$25,000 more than planned/.test(b.sent.join()), b.sent.join());
+    const c = await run(scanOf({ market: { coreUp: false } }), g);
+    assert(!c.r.done && st0(g).paused === 'circuit breaker', 'only the planned amount is excused');
+  });
+  await test('/withdraw: taken out in parts (a small test first), then the rest', async () => {
+    const fx = big({ USDT: 50000 });
+    await fx.ask('20000');
+    fx.bal.USDT -= 50;
+    const a = await fx.tell();
+    assert(/\$50 has left .*\$19,950 is still set aside/.test(a.sent.join()), a.sent.join());
+    assert(!(await fx.tell()).sent.length, 'said twice');
+    fx.bal.USDT -= 19950;
+    assert(/complete/.test((await fx.tell()).sent.join()));
+    assert.strictEqual(st0(fx).lastValue, 30000);
+  });
+  await test('/withdraw: changed to Australian dollars first. Neither step looks like a loss', async () => {
+    const fx = big({ USDT: 50000 }, { anyCoin: true }),
+      off = scanOf({ market: { coreUp: false } });
+    fx.px.AUD = 0.65;
+    await fx.ask('25000');
+    fx.bal.USDT -= 25000;
+    fx.bal.AUD = 25000 / 0.65;
+    assert(/complete/.test((await fx.tell()).sent.join()));
+    assert((await run(off, fx)).r.done);
+    fx.bal.AUD = 0;
+    const a = await run(off, fx);
+    assert(a.r.done && !st0(fx).paused, a.r.reason);
+  });
+  await test('/withdraw: too much, too little, unclear or none at all gets an answer and changes nothing', async () => {
+    const fx = big({ USDT: 1000, BTC: 0.02, SOL: 50 });
+    for (const [t, re] of [
+      ['/withdraw 5000', /The most right now is \$1,990.*\$5,000 is in coin picks.*\/sellall/s],
+      ['/withdraw 5', /too small/],
+      ['/withdraw 25.000', /couldn't read that amount/],
+      ['/withdraw', /for example \/withdraw 500/],
+      ['/withdrawyes', /no withdrawal to confirm/],
+      ['/withdrawcancel', /no withdrawal to cancel/]
+    ]) {
+      const { sent } = await fx.tell(t);
+      assert(sent.length === 1 && re.test(sent[0]), t + ': ' + sent.join());
+      assert(!st0(fx).wd && !st0(fx).wdAsk && !sells(fx).length, t);
+    }
+  });
+  await test('/withdraw: a yes counts only for an answer you have seen, and only for 30 minutes', async () => {
+    const fx = big(FIFTY);
+    await keep(fx, { AUTOTRADE: 'testnet' }, { updates: [wsay('/withdraw 25000', 1), wsay('/withdrawyes', 2)] });
+    assert(!st0(fx).wd && !sells(fx).length, 'both at once: the amount was never shown');
+    const a = await fx.tell('/withdrawyes', { now: LATER + 31 * 60000 });
+    assert(/more than 30 minutes ago/.test(a.sent[0]) && !st0(fx).wd && !sells(fx).length, a.sent.join());
+    await fx.tell('/withdraw 25000');
+    const b = await fx.tell('/withdrawyes', { age: 45 });
+    assert(/nothing was done/.test(b.sent[0]) && !sells(fx).length, b.sent.join());
+    const c = await fx.tell('/withdrawyes', { from: 7 });
+    assert(!c.sent.length && !sells(fx).length, 'someone else said yes');
+  });
+  await test('/withdrawcancel: the money goes back to work the next morning', async () => {
+    const fx = big({ USDT: 50000 });
+    await fx.ask('30000');
+    assert(/cancelled/.test((await fx.tell('/withdrawcancel')).sent[0]) && !st0(fx).wd);
+    await run(scanOf(), fx);
+    assert(fx.bal.BTC * 50000 > 49000, JSON.stringify(fx.bal));
+  });
+  await test('/withdrawcancel after the money already left, while Binance could not be reached: still not taken for a loss', async () => {
+    const fx = big({ USDT: 50000 }),
+      down = async () => { throw new Error('fetch failed'); };
+    await fx.ask('25000');
+    fx.bal.USDT -= 25000;
+    const a = await fx.tell('/withdrawcancel', { fetch: down });
+    assert(a.sent.length === 1 && /cancelled/.test(a.sent[0]), a.sent.join());
+    assert(/WITHDRAW \$5,000/.test((await fx.tell('/withdraw 5000')).sent[0]), 'a new one is answered straight away');
+    await run(scanOf({ market: { coreUp: false } }), fx);
+    assert(!st0(fx).paused && !st0(fx).wd, JSON.stringify(st0(fx)));
+  });
+  await test('/withdraw: a morning run cut short after buying is not mistaken for money that left', async () => {
+    const fx = big({ USDT: 50000 });
+    await fx.ask('20000');
+    const real = fx.fetch;
+    fx.fetch = async (u, o) => {
+      if (buysOf(fx).length && /wallet-balance/.test(u)) throw new Error('fetch failed');
+      return real(u, o);
+    };
+    await run(scanOf(), fx);
+    process.exitCode = 0;
+    fx.fetch = real;
+    assert(buysOf(fx).length, 'the test needs a buy');
+    const a = await fx.tell();
+    assert(!/left/.test(a.sent.join()) && st0(fx).wd.amt === 20000 && fx.bal.USDT >= 20000, a.sent.join());
+  });
+  await test('/withdraw: the morning plan sells Bitcoin for it even when the gap is small', () => {
+    const p = plan({ scan: scanOf({ market: { coreUp: true, coreShare: 1 } }), bal: { USDT: 100, BTC: 0.2 }, px: { BTC: 50000 }, inst: INST, cfg: { reserve: 300 }, now: NOW });
+    assert(p.orders.length === 1 && p.orders[0].type === 'sell' && Math.abs(p.orders[0].qty * 50000 - 201) < 2 && /withdrawal/.test(p.orders[0].why), JSON.stringify(p.orders));
+  });
+  await test('/withdraw: a sale that fails is tried again every 5 minutes with one warning, and the stop-losses are still looked after', async () => {
+    let broken = true;
+    const fx = big(FIFTY, { fail: b => broken && b.symbol === 'BTCUSDT' });
+    const [, a] = await fx.ask('25000');
+    assert(/isn't ready yet/.test(a.sent.join()) && st0(fx).wd && !st0(fx).wd.ready, a.sent.join());
+    fx.stops.SOLUSDT = [];
+    const b = await fx.tell();
+    assert(!/isn't ready/.test(b.sent.join()) && at(fx).length === 1, 'the stop must go back on: ' + b.sent.join());
+    broken = false;
+    const c = await fx.tell();
+    assert(/is ready/.test(c.sent.join()) && fx.bal.USDT >= 25000, c.sent.join());
+  });
+  await test('/withdraw: Binance down, an order nobody confirmed, or a price fall halfway never sells twice or too much', async () => {
+    const fx = big(FIFTY),
+      down = async () => { throw new Error('fetch failed'); };
+    const a = await fx.tell('/withdraw 25000', { fetch: down });
+    assert(/can't be answered yet/.test(a.sent[0]) && st0(fx).wdAsk, a.sent.join());
+    assert(/WITHDRAW/.test((await fx.tell()).sent[0]), 'answered when Binance is back');
+    await fx.tell('/withdrawyes', { fetch: down });
+    assert(st0(fx).wd && !st0(fx).wd.ready && !sells(fx).length);
+    assert(/is ready/.test((await fx.tell()).sent.join()) && fx.bal.USDT < 25100);
+    const g = big(FIFTY, { lost: () => 'silent' }); // it went through, but Binance never says so
+    await g.ask('25000');
+    for (let i = 0; i < 6; i++) await g.tell();
+    assert(st0(g).wd.ready && g.bal.USDT >= 24999 && g.bal.USDT < 30100, JSON.stringify(g.bal));
+    const h = big({ USDT: 0, BTC: 0.2 });
+    await h.tell('/withdraw 9900');
+    h.px.BTC = 40000;
+    const r = await h.tell('/withdrawyes');
+    assert(/less than you asked for/.test(r.sent.join()) && st0(h).wd.amt <= h.bal.USDT, r.sent.join());
+  });
+  await test('/withdraw with real money: works the same, and a key that could withdraw sells nothing', async () => {
+    const env = { AUTOTRADE: 'live' },
+      fx = big(FIFTY);
+    await fx.tell('/withdraw 25000', { env });
+    assert(/LIVE.*\$25,000 is ready/s.test((await fx.tell('/withdrawyes', { env })).sent.join()) && fx.bal.USDT >= 25000);
+    const g = big(FIFTY, { key: Object.assign({}, KEY, { permissions: Object.assign({}, KEY.permissions, { Wallet: ['Withdraw'] }) }) });
+    await g.tell('/withdraw 25000', { env });
+    const b = await g.tell('/withdrawyes', { env });
+    assert(/isn't ready yet/.test(b.sent.join()) && !sells(g).length, b.sent.join());
+  });
+  await test('/withdraw while paused: no sale, but cash that is there can be taken out', async () => {
+    const fx = big(FIFTY);
+    await fx.tell('/stop');
+    assert(/can't sell Bitcoin.*\$9,000/s.test((await fx.tell('/withdraw 25000')).sent[0]) && !st0(fx).wdAsk);
+    const [, b] = await fx.ask('5000');
+    assert(/is ready/.test(b.sent[0]) && !sells(fx).length, b.sent.join());
+    fx.bal.USDT -= 5000;
+    assert(/complete/.test((await fx.tell()).sent.join()) && st0(fx).paused);
+  });
+  await test('/withdraw in check-only mode: shows what it would do, and sends and remembers nothing', async () => {
+    const fx = big(FIFTY),
+      { sent } = await fx.tell('/withdraw 50%', { env: { AUTOTRADE: 'check' } });
+    assert(/\$25,000/.test(sent[0]) && /Nothing was sold or set aside/.test(sent[0]) && !/withdrawyes/.test(sent[0]), sent.join());
+    assert(!st0(fx).wdAsk && !st0(fx).wd && !sells(fx).length);
+  });
+  await test('/withdraw: /status shows it, a reminder comes after a week, /sellall replaces it, and it never crosses from practice to live', async () => {
+    const fx = big({ USDT: 50000 });
+    await fx.ask('20000');
+    assert(/\$20,000 is set aside/.test((await fx.tell('/status')).sent[0]));
+    assert(!(await fx.tell(null, { now: LATER + 6 * 864e5 })).sent.length);
+    const late = { now: LATER + 8 * 864e5 };
+    assert(/⏰ .*still|⏰ .*set aside/.test((await fx.tell(null, late)).sent.join()) && !(await fx.tell(null, late)).sent.length, 'one reminder');
+    const g = big({ USDT: 50000 });
+    await g.ask('20000');
+    await g.tell(null, { env: { AUTOTRADE: 'live' } });
+    assert(!st0(g).wd);
+    await fx.tell('/sellall');
+    await fx.tell('/sellallyes');
+    assert(!st0(fx).wd && st0(fx).paused);
+  });
   await test('stop keeper: follows a fall down in steps, never below the rule, never up, and says nothing about it', async () => {
     const fx = held(60),
       seen = [];
@@ -2069,7 +2366,7 @@ const { fakeAccount, KEY, INST } = require('../dev/fakeaccount'); // the account
       const deaf = { deaf: 1 },
         { got, codes } = await looks(fx, [deaf, deaf, {}, deaf, deaf, deaf, deaf, deaf, { says: [msg(1, '/stop')] }, {}], { AUTOTRADE });
       assert.strictEqual(got.length, 3, got.join('\n---\n'));
-      assert(/can't read your Telegram messages, so \/stop, \/resume and \/sellall don't work/.test(got[0]), got[0]);
+      assert(/can't read your Telegram messages, so \/stop, \/resume, \/sellall and \/withdraw don't work/.test(got[0]), got[0]);
       assert(/can read your Telegram messages again/.test(got[1]) && /Paused by your \/stop/.test(got[2]), got.join('\n---\n'));
       assert.deepStrictEqual(codes, [0, 0, 0, 0, 0, 1, 1, 1, 0, 0]);
       assert(st0(fx).paused && !st0(fx).deaf);

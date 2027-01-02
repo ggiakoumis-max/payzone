@@ -5,7 +5,7 @@
 //                     money) · live
 //   BINANCE_KEY       API key: Spot trading only. The bot REFUSES to trade with a key that can withdraw or transfer, and in
 //   BINANCE_SECRET    live mode with a key not locked to the server's IP
-//   TG_TOKEN, TG_CHAT Telegram: reports, and your commands /stop, /resume, /status, /sellall (only from your own chat)
+//   TG_TOKEN, TG_CHAT Telegram: reports, and your commands /stop, /resume, /status, /sellall, /withdraw (only from your own chat)
 //   TG_OWNER          your own Telegram user id: only needed if TG_CHAT is a group (then only you can /resume)
 //   AT_SCOPE          core+picks (default: Bitcoin core and coin picks) · core (Bitcoin core only)
 //   AT_CAP_USD        most money the bot may manage (required in live mode) · AT_MAX_ORDER_USD largest single
@@ -93,7 +93,7 @@ async function gather(bx, scan, cfg, { wait = pause, anyway = false } = {}) {
       try {
         px[s] = await bx.ticker(pair(s));
         inst[s] = await bx.instrument(pair(s));
-        if (s !== 'BTC' && !(bal[s] > 0)) turnover[s] = await bx.turnover(pair(s)); // for new buys: Binance's own volume check
+        if (s !== 'BTC' && !((bal[s] || 0) * px[s] >= DEFAULTS.minUsd)) turnover[s] = await bx.turnover(pair(s)); // for new buys (a crumb left from an earlier sale is no holding): Binance's own volume check
         if (s !== 'BTC' && bal[s] > 0) stops[s] = await bx.openStops(pair(s));
         break;
       } catch (e) {
@@ -201,7 +201,8 @@ async function trade(bx, o, total, day, wait) {
 // Carries out the plan: all the sells, then the buys from the USDT really free. A sell that fails never stops the other sells;
 // a buy Binance refused doesn't stop the others, but after one it didn't confirm there are no more buys. `done` can be handed in, so the
 // caller knows what was traded even if this stops halfway. `restore`: picks that should have been sold but weren't, which need their stop-loss back.
-async function execute(bx, orders, px, day, { stops = {}, wait = pause, done = [] } = {}) {
+// reserve: USDT that is set aside for a withdrawal and never spent, even if a sale failed.
+async function execute(bx, orders, px, day, { stops = {}, wait = pause, done = [], reserve = 0 } = {}) {
   const failed = [],
     restore = [];
   const bought = [],
@@ -214,7 +215,7 @@ async function execute(bx, orders, px, day, { stops = {}, wait = pause, done = [
         done.push(`⚠️ Skipped buying ${o.symbol} after an order Binance didn't confirm`);
         continue;
       }
-      if (free == null) free = (await bx.freeBalances()).USDT || 0;
+      if (free == null) free = Math.max(0, ((await bx.freeBalances()).USDT || 0) - reserve);
       total = Math.min(o.usdt, Math.floor(free * 0.999 * 100) / 100);
       // Paid for by a sale that failed: buying with what little is there would leave a tiny pick that is never topped up. The next run does both
       if (o.symbol !== 'BTC' && total < o.usdt * 0.9 && failed.some(f => !f.buy)) {
@@ -435,6 +436,8 @@ async function readCommands({ st, env, send, updates, tag, now }) {
         st.paused = 'you sent /sellall';
         st.sellAll = true;
         st.asked = null;
+        delete st.wd; // everything turns into cash and the bot stops, so nothing needs to be set aside
+        delete st.wdAsk;
       }
       if (c === 'resume') {
         st.paused = null;
@@ -444,9 +447,10 @@ async function readCommands({ st, env, send, updates, tag, now }) {
         st.asked = null;
         await send(`${tag}\n▶️ Resumed. The bot carries on as normal from the next morning run.`).catch(() => {});
       }
+      if (c.startsWith('withdraw')) await withdrawCommand(c, { st, send, tag, now });
       if (c === 'status')
         await send(
-          `${tag}\n${st.paused ? `⏸️ Paused (${st.paused}). Send /resume to restart.` : '▶️ Running.'}${st.lastValue ? ` Last managed value ≈ ${usd(st.lastValue)}.` : ''}${st.check ? `\nLast check (${st.check.day}): ${st.check.red.length ? '🔴 ' + st.check.red.join('\n🔴 ') : '🟢 the account matches the plan'}${st.check.minor.length ? '\n🟡 ' + st.check.minor.join('\n🟡 ') : ''}` : ''}`
+          `${tag}\n${st.paused ? `⏸️ Paused (${st.paused}). Send /resume to restart.` : '▶️ Running.'}${st.lastValue ? ` Last managed value ≈ ${usd(st.lastValue)}.` : ''}${st.check ? `\nLast check (${st.check.day}): ${st.check.red.length ? '🔴 ' + st.check.red.join('\n🔴 ') : '🟢 the account matches the plan'}${st.check.minor.length ? '\n🟡 ' + st.check.minor.join('\n🟡 ') : ''}` : ''}${st.wd && !st.wd.cancel ? `\n💵 ${setAside(st.wd)}` : ''}`
         ).catch(() => {});
     }
   } catch (e) {
@@ -456,7 +460,7 @@ async function readCommands({ st, env, send, updates, tag, now }) {
     if (st.deaf.n >= DEAF && !st.deaf.told) {
       st.deaf.told = true;
       await send(
-        `${tag}\n🔴 The bot can't read your Telegram messages, so /stop, /resume and /sellall don't work right now. It keeps trying, and says so when they work again. To stop it before then, delete its API key on Binance.`
+        `${tag}\n🔴 The bot can't read your Telegram messages, so /stop, /resume, /sellall and /withdraw don't work right now. It keeps trying, and says so when they work again. To stop it before then, delete its API key on Binance.`
       ).catch(() => {});
     }
   }
@@ -524,6 +528,201 @@ async function sellAll({ st, env, mode, fetchFn, send, tag, day, wait, save, sca
     );
     return { done: false, reason: e.message };
   } finally {
+    save();
+  }
+}
+
+// /withdraw: gets money ready for you to take out. The bot can't send money anywhere (its key isn't allowed to): it only sells enough Bitcoin,
+// keeps that USDT aside (st.wd, never spent by the morning run) and watches it leave, so the circuit breaker doesn't take it for a loss.
+// Coin picks are never sold for it. Two steps: an amount first, which is answered with what would happen, then /withdrawyes.
+//   st.wdAsk { want, quoted: time, amt }   the question   ·   st.wd { amt: still to go, of: asked for, at, mode, ready, seen: USDT at the last look }
+// Run by the stop keeper and by the morning run, whichever comes first. It never throws: the stop-losses must not wait for it.
+const ASK_MIN = 30 * 60000;
+const WITHDRAW = `To take money out, send the amount in US dollars (USDT), for example /withdraw 500, or a share of the account, for example /withdraw 50%.
+The bot first shows what it would do. Nothing is sold until you confirm. You make the withdrawal itself on Binance.`;
+const setAside = w =>
+  w.ready
+    ? `${usd(w.amt)} is set aside for your withdrawal. Take it out on Binance, or send /withdrawcancel to give it back to the bot.`
+    : `The bot is getting ${usd(w.amt)} ready for your withdrawal. Send /withdrawcancel to call it off.`;
+async function withdrawCommand(c, { st, send, tag, now }) {
+  const say = t => send(`${tag}\n${t}`).catch(() => {});
+  const what = c.slice(9);
+  if (what === 'cancel') {
+    const had = st.wd || st.wdAsk;
+    delete st.wdAsk;
+    if (st.wd) st.wd.cancel = true; // let go of once withdrawal() has looked whether any of it already left
+    return say(
+      had
+        ? '↩️ Withdrawal cancelled. Any money set aside goes back to the bot, which uses it from the next morning run.'
+        : 'There is no withdrawal to cancel.'
+    );
+  }
+  if (what === 'late')
+    return say('Your confirmation was more than 30 minutes old when it arrived, so nothing was done. Send the amount again to start over.');
+  if (what === 'yes') {
+    const a = st.wdAsk;
+    if (!a && st.wd && !st.wd.cancel) return say(setAside(st.wd)); // tapped twice
+    if (!a) return say(`There is no withdrawal to confirm.\n${WITHDRAW}`);
+    if (!a.quoted) return; // not answered yet: the question goes out first, and needs its own yes
+    delete st.wdAsk;
+    if (now - a.quoted >= ASK_MIN) return say('That was more than 30 minutes ago and prices move, so nothing was done. Send the amount again.');
+    st.wd = { amt: a.amt, of: a.amt, at: now, mode: a.mode, ready: false };
+    return;
+  }
+  if (st.wd && !st.wd.cancel) return say(setAside(st.wd)); // one at a time
+  if (!what || what === '?') return say(`${what ? "I couldn't read that amount.\n" : ''}${WITHDRAW}`);
+  st.wdAsk = { want: what };
+}
+async function withdrawal({ st, env, mode, fetchFn, send, tag, day, wait, save, now }) {
+  if (st.wd && st.wd.mode !== mode) delete st.wd; // from the practice exchange: says nothing about the real account
+  const ask = st.wdAsk && !st.wdAsk.quoted && !st.wd ? st.wdAsk : null; // a cancelled one is settled first
+  if (!ask && !st.wd) return;
+  const say = t => send(`${tag}\n${t}`).catch(() => {}),
+    once = t => {
+      if (st.notified.said.includes(t)) return;
+      st.notified.said.push(t);
+      return say(t);
+    };
+  const cents = v => Math.floor(v * 100 + 1e-6) / 100;
+  try {
+    const bx = connect(env, mode, fetchFn),
+      cfg = Object.assign({}, DEFAULTS, settings(env)),
+      bal = await bx.balances(),
+      price = (bal.BTC || 0) > 0 || (st.wd && !st.wd.ready) ? await bx.ticker(pair('BTC')) : 0;
+    const cash = bal.USDT || 0,
+      btc = (bal.BTC || 0) * price;
+    if ((bal.BTC || 0) > 0 && !(price > 0)) throw new Error('Binance gave no Bitcoin price');
+
+    if (ask) {
+      let coins = 0;
+      for (const s of new Set([...(st.picks || []), ...Object.keys(st.guard || {})]))
+        if (s !== 'BTC' && bal[s] > 0) coins += bal[s] * ((await bx.ticker(pair(s))) || 0);
+      const total = cash + btc + coins,
+        most = cents(cash + btc * 0.99), // 1% spare for the fee and the price moving
+        amt = cents(/%$/.test(ask.want) ? (total * parseFloat(ask.want)) / 100 : +ask.want),
+        short = amt - cash;
+      delete st.wdAsk;
+      if (amt < DEFAULTS.minUsd) return await say(`${usd(amt)} is too small: the least is ${usd(DEFAULTS.minUsd)}.`);
+      if (amt > most)
+        return await say(
+          `${usd(amt)} is more than the bot can get ready. The most right now is ${usd(most)}.${coins >= DEFAULTS.minUsd ? ` Another ${usd(coins)} is in coin picks, which the bot doesn't sell early. To take everything out, use /sellall.` : ''}`
+        );
+      if (st.paused && short > 0)
+        return await say(
+          `The bot is paused (${st.paused}), so it can't sell Bitcoin for this. Ready without selling: ${usd(cents(cash))}. Send /resume first if you need more.`
+        );
+      const left = total - amt;
+      const text = [
+        `💵 WITHDRAW ${usd(amt)} (US dollars, in USDT)`,
+        short > 0
+          ? `The bot would sell about ${usd(Math.max(short, DEFAULTS.minUsd))} of Bitcoin now, and maybe a little more at the next morning run.`
+          : 'The cash is already there, so nothing needs to be sold now. If it holds Bitcoin, the bot may sell some at the next morning run to fit the smaller account.',
+        `It keeps the ${usd(amt)} aside and carries on with about ${usd(left)}.`,
+        ...(left < 100 ? ['⚠️ That is very little to trade with.'] : []),
+        ...(coins >= DEFAULTS.minUsd ? [`Your coin picks (${usd(coins)}) and their stop-losses stay as they are.`] : [])
+      ];
+      if (mode === 'check') return await say([...text, 'Check-only: this is what it would do. Nothing was sold or set aside.'].join('\n'));
+      const shown = await send(`${tag}\n${[...text, '', 'To go ahead, tap /withdrawyes within 30 minutes. To leave everything as it is, do nothing.'].join('\n')}`).then(
+        x => x !== 'kept for later',
+        () => false
+      );
+      if (shown) st.wdAsk = { want: ask.want, quoted: now, amt, mode }; // only an answer you could see can be confirmed
+      return;
+    }
+
+    // has money left since the last look? Only the planned amount is excused to the circuit breaker, never more.
+    // seen is missing after a morning run that traded: then only cash below the amount set aside proves anything, because the bot never spends it
+    const w = st.wd,
+      out = w.seen != null ? w.seen - cash : w.ready ? w.amt - cash : 0;
+    w.seen = cash;
+    if (out >= 1) {
+      const counted = Math.min(out, w.amt);
+      w.amt = cents(w.amt - counted);
+      if (st.lastValue > 0) st.lastValue = st.lastValue - counted > 0 ? st.lastValue - counted : null;
+      if (!w.cancel && w.amt <= Math.max(DEFAULTS.minUsd, w.of * 0.02)) {
+        delete st.wd;
+        save();
+        return await say(
+          `✅ ${usd(out)} has left the bot's USDT, so your withdrawal is complete.${out > counted + 1 ? ` That is ${usd(out - counted)} more than planned.` : ''} The bot carries on with what is left. Nothing else to do.`
+        );
+      }
+      if (!w.cancel) save();
+      if (!w.cancel) await say(`💵 ${usd(out)} has left the bot's USDT. ${usd(w.amt)} is still set aside. Send /withdrawcancel if you don't need the rest.`);
+    }
+
+    if (w.cancel) {
+      delete st.wd;
+      save();
+      return await withdrawal({ st, env, mode, fetchFn, send, tag, day, wait, save, now }); // and now a new question, if there is one
+    }
+    if (!w.ready) {
+      save(); // the command is remembered before anything is sold
+      let free = (await bx.freeBalances()).USDT || 0,
+        have = bal.BTC || 0,
+        sold = [];
+      for (let k = 0; k < 3 && free < w.amt - 0.01; k++) {
+        if (st.paused) return await once(`The bot is paused (${st.paused}), so it can't sell Bitcoin for your withdrawal. Send /resume, or /withdrawcancel.`);
+        if (!k) {
+          const bad = keyCheck(await bx.apiKeyInfo(), mode);
+          if (bad) throw new Error(bad);
+        }
+        const inst = await bx.instrument(pair('BTC')),
+          usdt = Math.max((w.amt - free) * 1.003, cfg.minUsd * 1.02, (inst.minAmt || 0) * 1.02), // 0.3% extra for the fee and the price moving
+          qty = have * price - usdt < cfg.minUsd ? have : Math.ceil(usdt / price / (inst.basePrecision || 1e-8)) * (inst.basePrecision || 1e-8);
+        const o = applyLimits(
+          { type: 'sell', symbol: 'BTC', qty: Math.min(have, qty), why: 'for your withdrawal' },
+          { BTC: inst },
+          { BTC: price },
+          cfg
+        );
+        if (!o) break; // no Bitcoin left to sell
+        const ex = await execute(bx, [o], { BTC: price }, day, { wait });
+        sold.push(...ex.done);
+        const after = await bx.balances();
+        have = after.BTC || 0;
+        w.seen = after.USDT || 0;
+        free = (await bx.freeBalances()).USDT || 0;
+        save();
+        if (ex.failed.length) {
+          if (sold.length) await say(sold.join('\n'));
+          throw new Error(ex.failed[0].text);
+        }
+      }
+      const less = free < w.amt - 0.01;
+      if (less && have * price >= cfg.minUsd * 2) {
+        if (sold.length) await say(sold.join('\n'));
+        throw new Error('not enough Bitcoin is sold so far'); // the next run goes on from here
+      }
+      if (less) w.amt = cents(Math.min(w.amt, free));
+      if (!(w.amt >= DEFAULTS.minUsd)) {
+        delete st.wd;
+        save();
+        return await say('⚠️ There is no cash or Bitcoin left to withdraw, so the withdrawal is cancelled.');
+      }
+      w.ready = true;
+      w.told = now;
+      save();
+      await say(
+        [
+          ...sold,
+          `✅ ${usd(w.amt)} is ready to withdraw.${less ? ` That is less than you asked for, because Bitcoin's price fell.` : ''}`,
+          'Make the withdrawal yourself on Binance. The bot leaves this money alone, and tells you when it has seen it go. No /stop or /resume needed.',
+          'Changed your mind? Send /withdrawcancel.'
+        ].join('\n')
+      );
+    } else if (now - w.told > 7 * 864e5) {
+      w.told = now;
+      await say(`⏰ ${setAside(w)}`);
+    }
+    save();
+  } catch (e) {
+    log('Withdrawal: not finished (details in Telegram).');
+    process.exitCode = 1;
+    if (ask || !(st.wd.ready || st.wd.cancel)) await once( // once it is ready there is nothing to warn about: it looks again in 5 minutes
+      ask
+        ? `🟡 Your /withdraw can't be answered yet: ${e.message}. The bot tries again every 5 minutes.`
+        : `🔴 Your withdrawal isn't ready yet: ${e.message}. The bot tries again every 5 minutes. Send /withdrawcancel to call it off.`
+    );
     save();
   }
 }
@@ -611,9 +810,10 @@ async function main({
     return { done: false, reason };
   };
 
-  // 1. your Telegram commands: /stop pauses everything, /resume restarts it (also after the circuit breaker), /status replies, /sellall then /sellallyes sells everything
+  // 1. your Telegram commands: /stop pauses everything, /resume restarts it (also after the circuit breaker), /status replies, /sellall then /sellallyes sells everything, /withdraw gets money ready to take out
   await readCommands({ st, env, send, updates, tag, now });
   if (st.sellAll) return sellAll({ st, env, mode, fetchFn, send, tag, day, wait, save, scanFile });
+  await withdrawal({ st, env, mode, fetchFn, send, tag, day, wait, save, now });
   if (st.paused) return halt(`paused (${st.paused}). Send /resume in Telegram to restart`);
 
   let scan;
@@ -684,6 +884,7 @@ async function main({
     if (notMine) return halt(notMine);
     // the picks this bot bought and still holds, so one the scan loses sight of is never mistaken for someone else's coin
     st.picks = (st.picks || []).filter(s => (bal[s] || 0) * (px[s] ?? Infinity) >= 1);
+    cfg.reserve = st.wd && !st.wd.cancel ? st.wd.amt : 0;
     const p = plan({ scan, bal, px, inst, stops, turnover, own: st.picks, cfg, now });
     if (!p.ok) return halt(p.reason);
     if (leaving && st.picks.length)
@@ -705,6 +906,7 @@ async function main({
     st.picks = [...new Set([...st.picks, ...buying])];
     st.guard = Object.assign({}, st.guard);
     st.mode = mode;
+    if (st.wd && p.orders.length) delete st.wd.seen; // trades change the cash: a run cut short must not look like money that left
     delete st.btc; // known again once this run has finished (capProblem)
     Object.keys(p.guard).forEach(s => {
       st.guard[s] = Object.assign({}, p.guard[s], bal[s] > 0 ? { qty: bal[s] } : {});
@@ -712,7 +914,7 @@ async function main({
     if (!save() && (p.orders.length || p.stops.length))
       return halt("the bot's memory file can't be saved (is the server's disk full?), so it won't trade");
     trading = [];
-    const ex = await execute(bx, p.orders, px, day, { stops, wait, done: trading });
+    const ex = await execute(bx, p.orders, px, day, { stops, wait, done: trading, reserve: cfg.reserve });
     st.buys.n += ex.bought.length;
     save(); // saved at once, so a crash later in the run can't lose the day's count
     // stop-losses always go on, even after a failed order: coins just bought must never be left without one
@@ -722,6 +924,7 @@ async function main({
       if (after) {
         st.guard = {};
         st.btc = after.BTC || 0;
+        if (st.wd && (after.USDT || 0) >= st.wd.amt - 1) st.wd.seen = after.USDT || 0; // lower: some of it left during this run, and the keeper says so
       }
       ex.restore.forEach(w => {
         st.guard[w.symbol] = {
@@ -793,7 +996,7 @@ async function main({
     }
     if (done.length)
       await send(
-        `${tag}\n${done.join('\n')}\nManaged value ≈ ${usd(p.value)} · core ${p.coreUp ? `${Math.round(p.coreShare * 100)}% in Bitcoin` : 'in USDT'}\nSend /stop to pause the bot.`
+        `${tag}\n${done.join('\n')}\nManaged value ≈ ${usd(p.value)} · core ${p.coreUp ? `${Math.round(p.coreShare * 100)}% in Bitcoin` : 'in USDT'}${cfg.reserve ? ` · ${usd(st.wd.amt)} set aside for your withdrawal` : ''}\nSend /stop to pause the bot.`
       ).catch(() => {});
     save();
     log(done.length ? `Auto-trade done: ${done.length} action(s).` : 'Auto-trade: already in line with the model.');
@@ -817,6 +1020,7 @@ module.exports = {
   writeState,
   readCommands,
   sellAll,
+  withdrawal,
   setStop,
   trade,
   log
