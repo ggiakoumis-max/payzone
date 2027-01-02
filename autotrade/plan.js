@@ -17,6 +17,7 @@ const DEFAULTS = {
   maxSlices: 40, // most orders one trade is split into (above that the orders get bigger instead)
   maxTurnoverPct: 0.01, // a new pick is at most 1% of the coin's own 24-hour trading on Binance, so the order can't move its price much
   capUsd: Infinity, // most money the bot may manage
+  reserve: 0, // USDT set aside for your /withdraw: never spent, not managed, and Bitcoin is sold if the cash isn't there (run.js sets it)
   maxLateMin: 180, // refuse to trade later than this after the 00:05 UTC close (late trades cost ~30% in testing)
   minUsd: 10, // ignore anything smaller (dust)
   driftPct: 0.05, // only rebalance the core when it is this far from target
@@ -219,12 +220,13 @@ function plan({
         )
       );
   const total = (bal.USDT || 0) + value('BTC') + pickCoins.reduce((a, s) => a + value(s), 0);
-  const V = Math.min(total, cfg.capUsd);
+  const V = Math.min(Math.max(0, total - cfg.reserve), cfg.capUsd);
   // everything in the account that has a price, managed or not: what the circuit breaker watches
+  // (not Australian dollars: that is money on its way out or in, and its leaving is no loss)
   const account =
     (bal.USDT || 0) +
     Object.keys(bal)
-      .filter(s => s !== 'USDT' && px[s] > 0)
+      .filter(s => s !== 'USDT' && s !== 'AUD' && px[s] > 0)
       .reduce((a, s) => a + value(s), 0);
   if (!(V >= cfg.minUsd)) return refuse('nothing to trade: the account is empty');
 
@@ -235,7 +237,7 @@ function plan({
   // the 5% band is for rebalancing only: when today's picks need more USDT than is free (cash plus today's sales), sell just
   // enough Bitcoin to pay for them (0.5% extra for fees and price moves). Without this, a pick smaller than 5% of the account
   // was never bought while the core held Bitcoin.
-  const pickNeed = P.buys.reduce((a, o) => a + o.usdt, 0);
+  const pickNeed = P.buys.reduce((a, o) => a + o.usdt, 0) + cfg.reserve; // the money set aside for a withdrawal comes first
   const have =
     (bal.USDT || 0) +
     P.sells.reduce((a, o) => a + o.qty * (px[o.symbol] || 0), 0) +
@@ -251,13 +253,16 @@ function plan({
       type: 'sell',
       symbol: 'BTC',
       qty: q,
-      why: core && core.type === 'sell' ? core.why : "free cash for today's picks"
+      why: core && core.type === 'sell' ? core.why : P.buys.length ? "free cash for today's picks" : 'cash for your withdrawal'
     };
   }
 
   // sells first, then buys paid from USDT plus the sale proceeds
   const sells = [...(core && core.type === 'sell' ? [core] : []), ...P.sells];
-  let usdt = Math.min((bal.USDT || 0) + sells.reduce((a, o) => a + o.qty * (px[o.symbol] || 0), 0), V);
+  let usdt = Math.min(
+    Math.max(0, (bal.USDT || 0) + sells.reduce((a, o) => a + o.qty * (px[o.symbol] || 0), 0) - cfg.reserve),
+    V
+  );
   const wanted = [...P.buys, ...(core && core.type === 'buy' ? [core] : [])];
   const buys = wanted.map(o => {
     const u = Math.min(o.usdt, usdt);

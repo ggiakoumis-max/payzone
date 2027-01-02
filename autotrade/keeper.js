@@ -5,7 +5,7 @@
 //   It only ever: lowers a stop · puts back one that is missing · sells a coin that is already below the rule's price and has no stop.
 //   While the bot is paused (/stop, circuit breaker) it only puts back a missing stop.
 //   It never buys, never raises a stop (the morning run does), and never touches Bitcoin or a coin the bot doesn't hold.
-// It also reads your Telegram commands, so /stop and /sellall work within 5 minutes, all day.
+// It also reads your Telegram commands, so /stop, /sellall and /withdraw work within 5 minutes, all day. Those two are the only times it sells Bitcoin.
 'use strict';
 const {
   MODES,
@@ -19,6 +19,7 @@ const {
   readCommands,
   isDeaf,
   sellAll,
+  withdrawal,
   setStop,
   trade,
   log
@@ -68,6 +69,7 @@ async function keeper({
   if (isDeaf(st)) process.exitCode = 1; // no "still here" ping: Healthchecks.io is then the only one that can still tell you
   if (st.sellAll)
     return sellAll({ st, env, mode, fetchFn, send, tag, day, wait, save: () => writeState(stateFile, st), scanFile });
+  await withdrawal({ st, env, mode, fetchFn, send, tag, day, wait, save: () => writeState(stateFile, st), now });
   if (mode === 'check') return end({ done: true, reason: 'check-only: nothing to keep' });
   if (st.damaged)
     once(`🔴 The bot is paused: ${st.paused}, then send /resume. Stop-losses already on Binance stay in place.`);
