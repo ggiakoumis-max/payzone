@@ -53,7 +53,7 @@ The scan, the page and the alerts stay on GitHub. Each morning the server downlo
 ## Everyday use
 
 - `payzone-check` on the server: a full test without trading, whatever `AUTOTRADE` is set to.
-- Telegram: `/status` for the state, `/stop` to pause, `/resume` to restart. They are answered within 5 minutes.
+- Telegram: `/status` for the state, `/stop` to pause, `/resume` to restart. They are answered within 5 minutes, and so is a message the bot doesn't understand.
 - Telegram: the emergency button takes two messages. `/sellall` asks if you are sure; `/sellallyes` within 30 minutes sells
 - Telegram: `/withdraw 500` gets money ready to take out. It takes two messages as well (`/withdrawyes` within 30 minutes). In check-only mode it only shows what it would do. Taking money out without it still works as before: more than 30% at once pauses the bot until `/resume`
   all the Bitcoin in the account, and every coin the bot holds, to USDT and stops it. In check-only mode it only says what it would sell.
