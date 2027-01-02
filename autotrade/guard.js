@@ -69,7 +69,7 @@ function tripCheck(state, value, maxDrop) {
 // An amount that could be read two ways ("25.000", "25,5") is never guessed at: it comes back as "withdraw ?".
 const AMOUNT = /^\$?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(k|%)?\s*(?:usdt?)?$/;
 function withdrawCommand(text, fresh) {
-  const m = /^\/withdraw(?:al)?(yes|cancel)?(?:@\w+)?(?:[\s.!]+(.*))?$/s.exec(text);
+  const m = /^\/withdraw(?:al)?(?:(yes|cancel)(?![a-z\d]))?(?:@\w+)?(?:[.!]+(?=\s|$))?(.*)$/s.exec(text); // a missing space is fine: "/withdraw50%"
   if (!m) return null;
   const word = m[1] || (m[2] || '').trim().replace(/[\s.!]+$/, '');
   if (!word) return 'withdraw';
@@ -80,14 +80,23 @@ function withdrawCommand(text, fresh) {
   if (!(n > 0) || (a[2] === '%' && n > 100)) return 'withdraw ?';
   return `withdraw ${n}${a[2] === '%' ? '%' : ''}`;
 }
+// What copying and phone keyboards add: quote marks around it, invisible characters, a space after the slash. A yes has to arrive exactly as written.
+const tidy = t => {
+  const x = t.replace(/[\u200b-\u200f\u2060\ufeff]/g, '').replace(/^[\s`'"‘’“”]+|[\s`'"‘’“”]+$/g, '').replace(/^\/\s+/, '/');
+  return /yes/.test(x) ? t : x;
+};
+// "unknown": a message from you that is no command. It is answered (run.js), so a typing mistake is never met with silence. In a group only
+// if it starts with a slash, because people talk there.
 function commands(updates, chatId, owner, now = Date.now()) {
   const out = [];
   for (const u of updates || []) {
     const m = u.message || u.edited_message;
     if (!m || !m.chat || String(m.chat.id) !== String(chatId)) continue;
-    const text = String(m.text || '')
-        .trim()
-        .toLowerCase(),
+    const text = tidy(
+        String(m.text || '')
+          .trim()
+          .toLowerCase()
+      ),
       c = (text.match(/^\/[a-z]+/) || [''])[0],
       yes = /^\/sellall(@\w+)?\s*yes\b/.test(text);
     const you = m.from && (String(m.from.id) === String(chatId) || (owner && String(m.from.id) === String(owner)));
@@ -98,6 +107,7 @@ function commands(updates, chatId, owner, now = Date.now()) {
     else if ((c === '/resume' || c === '/status') && you) out.push(c.slice(1));
     else if ((c === '/sellall' || yes) && you)
       out.push(!yes ? 'sellall' : fresh ? 'sellall yes' : 'sellall late');
+    else if (you && text && (text[0] === '/' || String(m.from.id) === String(chatId)) && !out.includes('unknown')) out.push('unknown');
   }
   return out;
 }

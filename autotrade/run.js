@@ -402,6 +402,13 @@ If USDT itself is in trouble, don't use it.
 
 To go ahead, tap /sellallyes within 30 minutes. The bot reads messages every 5 minutes, so it can take that long to act.
 To leave everything as it is, do nothing.`;
+const UNKNOWN = `I didn't understand that message, so nothing was done. Every command starts with / and these are the ones I know:
+/status: how the bot is doing
+/stop: pause all trading
+/resume: start again
+/withdraw 500 or /withdraw 50%: get money ready to take out
+/withdrawcancel: call that off
+/sellall: sell everything and stop (it asks first)`;
 const DEAF = 3; // this many failed tries in a row (15 minutes) before saying that messages can't be read
 async function readCommands({ st, env, send, updates, tag, now }) {
   try {
@@ -447,6 +454,7 @@ async function readCommands({ st, env, send, updates, tag, now }) {
         st.asked = null;
         await send(`${tag}\n▶️ Resumed. The bot carries on as normal from the next morning run.`).catch(() => {});
       }
+      if (c === 'unknown') await send(`${tag}\n${UNKNOWN}`).catch(() => {});
       if (c.startsWith('withdraw')) await withdrawCommand(c, { st, send, tag, now });
       if (c === 'status')
         await send(
